@@ -6,8 +6,11 @@ y reactiva.
 
 El proyecto está en sus primeras fases. El plan y las decisiones técnicas
 están en [`plan`](plan/architecture-engine-foundation-1.md) y
-[`docs`](docs/). El renderizador y la integración del motor siguen en
-desarrollo; el ragdoll activo es una propuesta para evaluar, no un requisito.
+[`docs`](docs/).
+
+Los experimentos aislados de [ragdoll](crates/ragdoll/README.md) y
+[deformables](crates/deformables/README.md) documentan resultados y límites.
+El ragdoll no es un requisito de aceptación de la base rígida.
 
 ## Física
 
