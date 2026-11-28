@@ -1,24 +1,25 @@
 # Dependencias y política de actualización
 
-Registro consultado el 28 de noviembre de 2026. Existe un fork local y un
-arnés independiente validado con su manifiesto y lockfile; todavía no hay manifiesto
-ni integración de dependencias del motor.
+Registro consultado el 28 de noviembre de 2026. El manifiesto y lockfile de la
+raíz fijan la resolución de la aplicación; los crates y experimentos
+autónomos tienen sus propios lockfiles. Rapier se consume desde el fork local
+preparado con el parche versionado, no desde crates.io.
 
 ## Versiones y compatibilidad
 
 | Dependencia | Versión | Estado | Rust mínimo declarado |
 |---|---|---|---|
-| `rapier3d` | `0.36.1` | Base acordada; corrección del fork local validada, integración en el motor pendiente. | 1.86, edición 2024. |
-| `wgpu` | `30.0.2` | Candidata; renderer y Vulkan aún son propuestas. | 1.87. |
-| `winit` | `0.30.13` | Candidata estable; no se propone la beta 0.31. | 1.70. |
-| `egui`, `egui-wgpu`, `egui-winit` | `0.37.0` | Candidatas para herramientas opcionales. | 1.95 en los tres paquetes. |
-| `parry3d` | `0.31.1` en el arnés | Requisito `^0.31.1`; resolución fijada en friction-harness\Cargo.lock, no en el motor. | MSRV transitivo no validado. |
-| Tipos matemáticos | Sin selección directa. | Rapier declara `nalgebra ^0.35`; falta decidir la frontera de tipos del motor. | Pendiente de selección. |
+| `rapier3d` | `0.36.1` | Fork local corregido integrado por ruta. | 1.86, edición 2024. |
+| `wgpu` | `30.0.2` | Renderer Vulkan integrado; DX12 no habilitado ni evaluado como fallback. | 1.87. |
+| `winit` | `0.30.13` | Integrado en la ventana Windows. | 1.70. |
+| `egui`, `egui-wgpu`, `egui-winit` | `0.37.0` | Integrados; interfaz desactivada por defecto. | 1.95 en los tres paquetes. |
+| `parry3d` | `0.31.1` | Requisito `^0.31.1`; resolución fijada por cada lockfile. | MSRV transitivo no validado. |
+| Tipos matemáticos | `glam 0.30.9` en renderer | La frontera con física usa arrays 3D y cuaterniones XYZW. | MSRV transitivo no validado. |
 
 Los metadatos de `egui-wgpu 0.37.0` requieren `wgpu ^30.0`, y los de
 `egui-winit 0.37.0` requieren `winit ^0.30.13`. Esto hace compatibles las
-versiones candidatas a nivel de restricciones declaradas, pero no sustituye
-un build y pruebas de integración.
+versiones a nivel de restricciones declaradas. El build y las pruebas de
+integración se han ejecutado con MSVC 1.99.1 en el equipo registrado.
 
 El perfil candidato sin egui tiene un mínimo declarado de al menos Rust
 1.87; el perfil completo con egui exige al menos 1.95. Las dependencias
@@ -27,8 +28,8 @@ transitivas resueltas pueden elevar esos límites. El objetivo acordado es
 
 ## Features
 
-Las siguientes features son datos del registro y propuestas para revisión,
-no una configuración ya aprobada:
+La tabla conserva las features predeterminadas y las consideraciones de la
+evaluación inicial. La configuración implementada se resume después de ella.
 
 | Dependencia | Features predeterminadas de la versión indicada | Consideración inicial |
 |---|---|---|
@@ -39,8 +40,10 @@ no una configuración ya aprobada:
 | `egui-wgpu` | `fragile-send-sync-non-atomic-wasm`, `macos-window-resize-jitter-fix`, `wgpu/default`, `wgpu/webgl`. | Sus valores por defecto pueden reactivar features de wgpu; revisar la unión de features de Cargo. |
 | `egui-winit` | `clipboard`, `links`, `wayland`, `winit/default`, `x11`. | Revisar si portapapeles, enlaces y valores por defecto de winit son necesarios. |
 
-La selección final y el uso de `default-features = false` están pendientes de
-confirmación y validación. Las features de Cargo se unifican entre
+La aplicación usa `wgpu` con `std`, `parking_lot`, `vulkan` y `wgsl`, y
+`winit` con `rwh_06`, sin features predeterminadas. Las herramientas usan
+`default_fonts` y desactivan los valores predeterminados de sus integraciones.
+Los perfiles exactos están en los manifiestos y lockfiles. Las features de Cargo se unifican entre
 dependientes: desactivar valores por defecto en una dependencia directa no
 garantiza que otra no vuelva a activarlos.
 
@@ -54,10 +57,9 @@ explícitamente incluso con la configuración predeterminada.
 ## Base y procedencia del fork
 
 La versión de referencia acordada es el crate `rapier3d = 0.36.1` de
-crates.io. Para un manifiesto futuro se fijará la versión exacta y se
-registrarán la fuente efectiva y el `Cargo.lock` resuelto; una dependencia
-local del fork también debe identificar su commit y sus cambios, no solo el
-número de versión.
+crates.io. Los manifiestos consumen el fork por ruta y los lockfiles fijan
+las dependencias resueltas; la ruta mutable no queda fijada por Cargo y debe
+verificarse contra el commit y el parche documentados aquí.
 
 La base seleccionada para el fork local es el tag `v0.36.1`, commit
 `3406750a38286a0d3c7d0f4be2f9d53153e81d90`, en

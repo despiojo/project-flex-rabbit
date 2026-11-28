@@ -33,6 +33,31 @@ La procedencia, los resultados y las limitaciones se detallan en
 [`docs/dependencias.md`](docs/dependencias.md). La corrección no se ha
 publicado en Rapier upstream.
 
+## Motor
+
+Después de preparar el fork anterior:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\physics\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\tools\Cargo.toml --features integration
+```
+
+La aplicación requiere Vulkan y muestra un error si no hay adaptador
+compatible; todavía no hay fallback DX12. F1 activa o desactiva el inspector;
+`--tools` lo activa al inicio. Espacio o P pausa/reanuda, S ejecuta un paso
+en pausa, R reinicia, N añade una caja y Escape cierra la ventana.
+
+El escenario inicial usa física 3D con movimiento restringido a XY. El
+inspector modifica parámetros mediante comandos explícitos y permite dibujar
+colliders, contactos, velocidades, sueño y ejes de centros de masa. No hay joints en
+la escena base. La grabación de escenario solo vive en memoria, la semilla es
+una etiqueta sin generación aleatoria y la selección se limita a la primera
+caja. La captura de profundidad y el procedimiento visual están en
+[`baseline`](baseline/renderer-depth-baseline.png) y
+[`docs/validacion-visual.md`](docs/validacion-visual.md).
+
 ## Código de terceros
 
 El parche modifica código de [Rapier](https://github.com/dimforge/rapier),

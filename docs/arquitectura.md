@@ -1,20 +1,20 @@
 # Arquitectura inicial del motor
 
-El diagrama describe límites y flujo de datos, no componentes ya
-implementados. winit, wgpu sobre Vulkan y egui siguen siendo propuestas;
-egui y la animación procedural son capas opcionales o posteriores.
+El diagrama describe límites y flujo de datos. La base actual integra winit,
+wgpu sobre Vulkan, física Rapier y egui activable; la animación procedural
+se evalúa aparte y no está integrada en la escena.
 
 ```mermaid
 flowchart LR
-    Window["Ventana y entrada<br/>winit: propuesta"]
+    Window["Ventana y entrada<br/>winit"]
     Loop["Núcleo<br/>reloj fijo y frame pacing"]
     Scene["Escena y recursos<br/>poses 3D y geometría"]
     Physics["Física 3D<br/>Rapier 0.36.1<br/>fork local validado"]
     Animation["Animación procedural<br/>evaluación posterior"]
     Interpolation["Interpolación visual<br/>estado anterior y actual"]
     Camera["Cámara lateral<br/>plano X/Y; profundidad Z"]
-    Renderer["Renderizador<br/>wgpu y Vulkan: propuesta"]
-    Tools["Herramientas de depuración<br/>egui: propuesta opcional"]
+    Renderer["Renderizador<br/>wgpu y Vulkan"]
+    Tools["Herramientas de depuración<br/>egui: opcional"]
 
     Window -->|eventos| Loop
     Tools -->|comandos explícitos| Loop

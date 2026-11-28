@@ -44,7 +44,7 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 | TASK-001 | Confirm the `x86_64-pc-windows-msvc` Rust toolchain, Vulkan runtime/driver, and repository layout; record all host-specific exceptions in D:\project-flex-rabbit\docs\toolchain.md. | Yes | 2026-11-28 |
 | TASK-002 | Create an architecture diagram showing winit, egui, wgpu, scene data, Rapier, procedural animation, and the lateral camera. | Yes | 2026-11-28 |
 | TASK-003 | Define fixed-timestep, interpolation, frame pacing, and 3D-to-lateral-plane conventions in ADR-0002. | Yes | 2026-11-28 |
-| TASK-004 | Record dependency versions, feature flags, and fork/update policy before the first implementation phase. | Partial: fork base provenance reviewed; candidate renderer/tools stack and features await confirmation. |  |
+| TASK-004 | Record dependency versions, feature flags, and fork/update policy before the first implementation phase. | Yes: implementation profiles and resolved lockfiles recorded. | 2026-11-28 |
 
 ### Implementation Phase 2
 
@@ -52,10 +52,10 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-005 | Define a minimal scene containing a camera, ground plane, and one colored box mesh. |  |  |
-| TASK-006 | Define a wgpu Vulkan-backend probe that reports adapter, device, surface format, and backend; retain DX12 as a fallback only after evaluation. |  |  |
-| TASK-007 | Define a lateral camera transform with a 3D scene, depth, and constrained motion on a selected X/Y plane. |  |  |
-| TASK-008 | Define a screenshot or frame-capture acceptance procedure for visual stability and shader/format correctness. |  |  |
+| TASK-005 | Define a minimal scene containing a camera, ground plane, and one colored box mesh. | Yes: implemented in the Vulkan application. | 2026-11-28 |
+| TASK-006 | Define a wgpu Vulkan-backend probe that reports adapter, device, surface format, and backend; retain DX12 as a fallback only after evaluation. | Yes: Vulkan reports diagnostics or a controlled error; DX12 is not enabled. | 2026-11-28 |
+| TASK-007 | Define a lateral camera transform with a 3D scene, depth, and constrained motion on a selected X/Y plane. | Yes: 3D XY scene and +Z camera integrated. | 2026-11-28 |
+| TASK-008 | Define a screenshot or frame-capture acceptance procedure for visual stability and shader/format correctness. | Yes: procedure in docs\validacion-visual.md; full endurance evidence remains pending. | 2026-11-28 |
 
 ### Implementation Phase 3
 
@@ -66,10 +66,10 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-009 | Add a Rapier3D dynamic box, static ground colliders, gravity, and a fixed 60 Hz or 120 Hz simulation step. | Pending: TASK-026 passed; the friction gate is unblocked, engine integration is not implemented. |  |
-| TASK-010 | Add safe input to reset, add, pause, and step physics bodies one step at a time. |  |  |
-| TASK-011 | Add debug rendering for colliders, joints, contacts, sleeping states, velocities, and center-of-mass frames. |  |  |
-| TASK-012 | Capture at least 10,000 simulated steps for stability, penetration, drift, NaN, and frame-pacing evidence. |  |  |
+| TASK-009 | Add a Rapier3D dynamic box, static ground colliders, gravity, and a fixed 60 Hz or 120 Hz simulation step. | Yes: patched fork integrated, default 60 Hz. | 2026-11-28 |
+| TASK-010 | Add safe input to reset, add, pause, and step physics bodies one step at a time. | Yes: keyboard and egui commands integrated. | 2026-11-28 |
+| TASK-011 | Add debug rendering for colliders, joints, contacts, sleeping states, velocities, and center-of-mass frames. | Partial: collider, contact, sleep, velocity and center-of-mass frames; no joints in the base scene. | 2026-11-28 |
+| TASK-012 | Capture at least 10,000 simulated steps for stability, penetration, drift, NaN, and frame-pacing evidence. | Partial: 10,000-step physics thresholds pass; integrated frame-pacing endurance evidence is pending. | 2026-11-28 |
 | TASK-026 | After explicit authorization and completion of TASK-004's base-commit review, create the Rapier fork on D:; review upstream PR #1048 without adopting its diagonal fallback; implement the friction correction and run TEST-003-F and TEST-004-F in the fork's independent regression harness, plus light-body, oblique-normal, and unlocked-reference cases in both friction models. Record the base commit, patch, test results, and upstream decision in docs\dependencias.md. TASK-009 remains blocked until all criteria pass. | Yes: local fork, reviewed correction, frozen patch, and all 12 friction regressions validated. | 2026-11-28 |
 
 ### Implementation Phase 4
@@ -78,10 +78,10 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-013 | Evaluate egui integration with winit/wgpu and keep it behind a debug-tools boundary. |  |  |
-| TASK-014 | Add inspector controls for timestep, gravity, damping, restitution, friction, CCD, solver iterations, and body locking. |  |  |
-| TASK-015 | Add frame, physics-step, and rendering timing displays plus counters for bodies, colliders, contacts, islands, and warnings. |  |  |
-| TASK-016 | Add reproducible scenario recording and reset with named seed and configuration. |  |  |
+| TASK-013 | Evaluate egui integration with winit/wgpu and keep it behind a debug-tools boundary. | Yes: F1/--tools opt in; Vulkan integration exercised. | 2026-11-28 |
+| TASK-014 | Add inspector controls for timestep, gravity, damping, restitution, friction, CCD, solver iterations, and body locking. | Yes: current selection is limited to the first box. | 2026-11-28 |
+| TASK-015 | Add frame, physics-step, and rendering timing displays plus counters for bodies, colliders, contacts, islands, and warnings. | Yes: displayed timings measure CPU, not GPU. | 2026-11-28 |
+| TASK-016 | Add reproducible scenario recording and reset with named seed and configuration. | Partial: named configuration and reset work in memory; no persistent recording, and seed does not generate randomness. | 2026-11-28 |
 
 ### Implementation Phase 5
 
@@ -145,6 +145,7 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 - **TEST-003**: Run 10,000 fixed-step iterations of a one-box/ground scene at 60 Hz. Pass when 100% of transforms, velocities, and accelerations remain finite, maximum vertical penetration is <= 1 mm, and the box does not move > 1 mm outside the initial lateral plane.
 - **TEST-003-F**: In a separate friction regression, use a 1 m cube of mass 1 kg centered at `(0, 0.5, 0)` on a fixed floor centered at `(0, -0.5, 0)` with half-extents `(20, 0.5, 20)` m. Use gravity `(0, -9.81, 0)` m/s², zero damping and restitution, and friction 0.5 on both colliders. Restrict translation Z and rotation X/Y, apply a 3 N·s impulse at the center along +X, and run exactly 180 steps at 60 Hz. Require 0.25 m <= X displacement <= 2 m and final |X velocity| <= 0.1 m/s. A friction-zero control with the same setup must travel 8–10 m and finish with X velocity >= 2.8 m/s. These bounds distinguish braking from the 9 m friction-loss reproduction in RISK-008.
 - **TEST-004**: Drop 20 boxes onto a static floor for 60 seconds. Pass when no body reports NaN, no velocity exceeds 50 m/s, no collider leaks into duplicate handles, and no body penetrates the floor by more than 5 mm.
+- **TEST-003/004 status**: Physics-crate tests pass with a patched fork on MSVC 1.99.1: maximum penetration 0.042886 mm and Z drift 0 mm for TEST-003; maximum penetration 0.302851 mm and speed 6.540024 m/s for TEST-004. Integrated 300-second render/frame-pacing and memory evidence remains pending.
 - **TEST-004-F**: Use the same cube and material parameters, initially stationary on a fixed 15° ramp with half-extents `(20, 0.5, 20)` m and rotation +15° about Z. Let the ramp's upward normal be `n = (-sin(15°), cos(15°), 0)`; center the ramp at `-0.5 * n` and the cube at `0.5 * n`, with the cube aligned to the ramp. Apply the same gravity and planar restrictions as TEST-003-F. Over 180 steps at 60 Hz, require the maximum displacement projected along the ramp to be <= 0.10 m; an otherwise identical zero-friction control must slide at least 1 m downhill. Record the measured distances.
 - **TEST-003-F/004-F status**: Passed on the final frozen fork patch with MSVC 1.99.1. All 12 harness regressions pass for Simplified and Coulomb, including light bodies, normals with Z and XYZ components, and unlocked upstream references. The Coulomb XYZ case now stops after 1.5316012 m rather than the initial patch's 10.751537 m. Results, patch identity, and reproduction commands are recorded in docs\dependencias.md. Engine stability tests remain pending.
 - **TEST-003/004 invalid-state guard**: Treat any non-finite state or body recorded in Rapier quarantine as a failure, even if that body is subsequently rolled back or disabled.
