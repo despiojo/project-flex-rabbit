@@ -1,0 +1,870 @@
+//! Fixed-step 3D rigid-body simulation in the XY gameplay plane.
+//!
+//! The caller owns wall-clock sampling and rendering. All distances are metres,
+//! rotations are radians, and quaternion components are ordered x, y, z, w.
+
+use rapier3d::parry::utils::PoseOpt;
+use rapier3d::prelude::*;
+use std::collections::HashSet;
+
+pub const STEP_SECONDS: f64 = 1.0 / 60.0;
+pub const MAX_FRAME_STEPS: u32 = 8;
+pub const MIN_STEP_SECONDS: f64 = 0.0001;
+pub const MAX_STEP_SECONDS: f64 = 1.0;
+pub const MAX_SOLVER_ITERATIONS: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+impl Pose {
+    /// Interpolates without extrapolation. Invalid poses or alpha return `None`.
+    pub fn interpolate(self, other: Self, alpha: f32) -> Option<Self> {
+        let valid = |p: &Pose| {
+            p.translation
+                .iter()
+                .chain(&p.rotation)
+                .all(|x| x.is_finite())
+                && p.rotation.iter().map(|x| x * x).sum::<f32>().is_finite()
+                && p.rotation.iter().map(|x| x * x).sum::<f32>() > 1e-12
+        };
+        if !alpha.is_finite() || !valid(&self) || !valid(&other) {
+            return None;
+        }
+        let alpha = alpha.clamp(0.0, 1.0);
+        let a = Rotation::from_xyzw(
+            self.rotation[0],
+            self.rotation[1],
+            self.rotation[2],
+            self.rotation[3],
+        )
+        .normalize();
+        let b = Rotation::from_xyzw(
+            other.rotation[0],
+            other.rotation[1],
+            other.rotation[2],
+            other.rotation[3],
+        )
+        .normalize();
+        let rotation = a.slerp(b, alpha);
+        Some(Self {
+            translation: std::array::from_fn(|i| {
+                self.translation[i] + (other.translation[i] - self.translation[i]) * alpha
+            }),
+            rotation: rotation.to_array(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxSpec {
+    pub center: [f32; 3],
+    pub half_extents: [f32; 3],
+    pub angle_z: f32,
+    pub linear_velocity: [f32; 3],
+    pub angular_velocity_z: f32,
+    pub mass: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub ccd: bool,
+}
+
+impl Default for BoxSpec {
+    fn default() -> Self {
+        Self {
+            center: [0.0, 2.0, 0.0],
+            half_extents: [0.5; 3],
+            angle_z: 0.0,
+            linear_velocity: [0.0; 3],
+            angular_velocity_z: 0.0,
+            mass: 1.0,
+            friction: 0.5,
+            restitution: 0.0,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            ccd: false,
+        }
+    }
+}
+
+/// Reset reconstructs exactly this scenario, in the supplied box order.
+/// `seed` is an opaque scenario identifier; no random generation is implicit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scenario {
+    pub seed: u64,
+    pub gravity: [f32; 3],
+    pub floor_half_extents: [f32; 3],
+    pub floor_friction: f32,
+    pub floor_restitution: f32,
+    pub solver_iterations: usize,
+    pub boxes: Vec<BoxSpec>,
+}
+
+impl Default for Scenario {
+    fn default() -> Self {
+        Self {
+            seed: 0,
+            gravity: [0.0, -9.81, 0.0],
+            floor_half_extents: [20.0, 0.5, 20.0],
+            floor_friction: 0.5,
+            floor_restitution: 0.0,
+            solver_iterations: 8,
+            boxes: vec![BoxSpec::default()],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BoxId(usize);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxState {
+    pub previous_pose: Pose,
+    pub pose: Pose,
+    pub linear_velocity: [f32; 3],
+    pub angular_velocity: [f32; 3],
+    /// Finite difference of linear velocity over the last fixed step.
+    pub linear_acceleration: [f32; 3],
+    pub angular_acceleration: [f32; 3],
+    pub sleeping: bool,
+    pub enabled: bool,
+    pub center_of_mass: [f32; 3],
+    pub half_extents: [f32; 3],
+    pub collider_handle: (u32, u32),
+    /// World-space AABB lower Y, suitable for measuring floor penetration.
+    pub bottom_y: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhysicsError {
+    InvalidConfiguration,
+    InvalidElapsed,
+    UnknownBox,
+    NotPaused,
+    /// Sticky until reset, including a quarantine subsequently rolled back by Rapier.
+    InvalidState {
+        step: u64,
+        quarantined_bodies: usize,
+        quarantined_colliders: usize,
+        quarantined_soft_bodies: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxProperties {
+    pub friction: f32,
+    pub restitution: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub ccd: bool,
+}
+
+/// `true` locks the corresponding world-space axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisLocks {
+    pub translation: [bool; 3],
+    pub rotation: [bool; 3],
+}
+
+impl Default for AxisLocks {
+    fn default() -> Self {
+        Self {
+            translation: [false, false, true],
+            rotation: [true, true, false],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloorProperties {
+    pub half_extents: [f32; 3],
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloorState {
+    pub pose: Pose,
+    pub properties: FloorProperties,
+    pub collider_handle: (u32, u32),
+}
+
+/// One Rapier manifold contact, with actual surface points in world space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DebugContact {
+    pub collider1: (u32, u32),
+    pub collider2: (u32, u32),
+    pub normal: [f32; 3],
+    pub point1: [f32; 3],
+    pub point2: [f32; 3],
+    pub signed_distance: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostics {
+    pub steps: u64,
+    pub simulated_seconds: f64,
+    pub timestep_seconds: f64,
+    pub solver_iterations: usize,
+    pub accumulator_seconds: f64,
+    pub discarded_seconds: f64,
+    pub bodies: usize,
+    pub colliders: usize,
+    pub active_contacts: usize,
+    /// Number of distinct persistent islands assigned to dynamic bodies.
+    pub islands: usize,
+    pub fault: Option<PhysicsError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameResult {
+    pub steps: u32,
+    pub alpha: f32,
+    pub discarded_seconds: f64,
+}
+
+struct BoxEntry {
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+    previous_pose: Pose,
+    linear_acceleration: Vector,
+    angular_acceleration: Vector,
+    half_extents: [f32; 3],
+    locks: AxisLocks,
+}
+
+pub struct Simulation {
+    scenario: Scenario,
+    world: PhysicsWorld,
+    boxes: Vec<BoxEntry>,
+    floor_body: RigidBodyHandle,
+    floor_collider: ColliderHandle,
+    floor_half_extents: [f32; 3],
+    steps: u64,
+    simulated_seconds: f64,
+    timestep_seconds: f64,
+    accumulator: f64,
+    discarded: f64,
+    paused: bool,
+    fault: Option<PhysicsError>,
+    contacts_valid: bool,
+}
+
+fn vector(v: [f32; 3]) -> Vector {
+    Vector::new(v[0], v[1], v[2])
+}
+
+fn pose(body: &RigidBody) -> Pose {
+    Pose {
+        translation: body.translation().to_array(),
+        rotation: body.rotation().to_array(),
+    }
+}
+
+fn valid_box(b: &BoxSpec) -> bool {
+    b.center
+        .iter()
+        .chain(&b.half_extents)
+        .chain(&b.linear_velocity)
+        .all(|x| x.is_finite())
+        && b.half_extents.iter().all(|x| *x > 0.0)
+        && b.linear_velocity[2] == 0.0
+        && b.angle_z.is_finite()
+        && b.angular_velocity_z.is_finite()
+        && b.mass.is_finite()
+        && b.mass > 0.0
+        && b.friction.is_finite()
+        && b.friction >= 0.0
+        && b.restitution.is_finite()
+        && (0.0..=1.0).contains(&b.restitution)
+        && b.linear_damping.is_finite()
+        && b.linear_damping >= 0.0
+        && b.angular_damping.is_finite()
+        && b.angular_damping >= 0.0
+}
+
+impl Simulation {
+    pub fn new(scenario: Scenario) -> Result<Self, PhysicsError> {
+        if !scenario.gravity.iter().all(|x| x.is_finite())
+            || !scenario
+                .floor_half_extents
+                .iter()
+                .all(|x| x.is_finite() && *x > 0.0)
+            || !scenario.floor_friction.is_finite()
+            || scenario.floor_friction < 0.0
+            || !scenario.floor_restitution.is_finite()
+            || !(0.0..=1.0).contains(&scenario.floor_restitution)
+            || !(1..=MAX_SOLVER_ITERATIONS).contains(&scenario.solver_iterations)
+            || !scenario.boxes.iter().all(valid_box)
+        {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        let mut world = PhysicsWorld::new();
+        world.gravity = vector(scenario.gravity);
+        world.integration_parameters.dt = STEP_SECONDS as f32;
+        world.integration_parameters.num_solver_iterations = scenario.solver_iterations;
+        let [x, y, z] = scenario.floor_half_extents;
+        let (floor_body, floor_collider) = world.insert(
+            RigidBodyBuilder::fixed().translation(Vector::new(0.0, -y, 0.0)),
+            ColliderBuilder::cuboid(x, y, z)
+                .friction(scenario.floor_friction)
+                .restitution(scenario.floor_restitution),
+        );
+        let mut sim = Self {
+            floor_half_extents: scenario.floor_half_extents,
+            scenario,
+            world,
+            boxes: Vec::new(),
+            floor_body,
+            floor_collider,
+            steps: 0,
+            simulated_seconds: 0.0,
+            timestep_seconds: STEP_SECONDS,
+            accumulator: 0.0,
+            discarded: 0.0,
+            paused: false,
+            fault: None,
+            contacts_valid: false,
+        };
+        for b in sim.scenario.boxes.clone() {
+            sim.add_box(b)?;
+        }
+        Ok(sim)
+    }
+
+    pub fn scenario(&self) -> &Scenario {
+        &self.scenario
+    }
+    pub fn box_ids(&self) -> impl Iterator<Item = BoxId> + '_ {
+        (0..self.boxes.len()).map(BoxId)
+    }
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    pub fn timestep_seconds(&self) -> f64 {
+        self.timestep_seconds
+    }
+
+    pub fn solver_iterations(&self) -> usize {
+        self.world.integration_parameters.num_solver_iterations
+    }
+
+    pub fn gravity(&self) -> [f32; 3] {
+        self.world.gravity.to_array()
+    }
+
+    /// Changes subsequent steps only. Accumulated wall time is retained.
+    pub fn set_timestep(&mut self, seconds: f64) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !seconds.is_finite() || !(MIN_STEP_SECONDS..=MAX_STEP_SECONDS).contains(&seconds) {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        if seconds == self.timestep_seconds {
+            return Ok(());
+        }
+        self.timestep_seconds = seconds;
+        self.world.integration_parameters.dt = seconds as f32;
+        self.world.integration_parameters.min_ccd_dt = seconds as f32 / 100.0;
+        // Avoid interpolating across a pose interval with a different duration.
+        for entry in &mut self.boxes {
+            entry.previous_pose = pose(&self.world.bodies[entry.body]);
+        }
+        Ok(())
+    }
+
+    pub fn set_solver_iterations(&mut self, iterations: usize) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !(1..=MAX_SOLVER_ITERATIONS).contains(&iterations) {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        self.world.integration_parameters.num_solver_iterations = iterations;
+        for entry in &self.boxes {
+            self.world.bodies[entry.body].wake_up(true);
+        }
+        Ok(())
+    }
+
+    pub fn floor_state(&self) -> FloorState {
+        let collider = &self.world.colliders[self.floor_collider];
+        FloorState {
+            pose: pose(&self.world.bodies[self.floor_body]),
+            properties: FloorProperties {
+                half_extents: self.floor_half_extents,
+                friction: collider.friction(),
+                restitution: collider.restitution(),
+            },
+            collider_handle: self.floor_collider.into_raw_parts(),
+        }
+    }
+
+    /// Resizes the floor while retaining its top at Y=0, and changes its material.
+    pub fn set_floor_properties(&mut self, p: FloorProperties) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !p.half_extents.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !p.friction.is_finite()
+            || p.friction < 0.0
+            || !p.restitution.is_finite()
+            || !(0.0..=1.0).contains(&p.restitution)
+        {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        if p.half_extents != self.floor_half_extents {
+            let [x, y, z] = p.half_extents;
+            self.world.bodies[self.floor_body].set_translation(Vector::new(0.0, -y, 0.0), false);
+            self.world.colliders[self.floor_collider].set_shape(SharedShape::cuboid(x, y, z));
+            self.floor_half_extents = p.half_extents;
+        }
+        let collider = &mut self.world.colliders[self.floor_collider];
+        collider.set_friction(p.friction);
+        collider.set_restitution(p.restitution);
+        for entry in &self.boxes {
+            self.world.bodies[entry.body].wake_up(true);
+        }
+        self.contacts_valid = false;
+        Ok(())
+    }
+
+    pub fn box_properties(&self, id: BoxId) -> Result<BoxProperties, PhysicsError> {
+        let entry = self.boxes.get(id.0).ok_or(PhysicsError::UnknownBox)?;
+        let body = &self.world.bodies[entry.body];
+        let collider = &self.world.colliders[entry.collider];
+        Ok(BoxProperties {
+            friction: collider.friction(),
+            restitution: collider.restitution(),
+            linear_damping: body.linear_damping(),
+            angular_damping: body.angular_damping(),
+            ccd: body.is_ccd_enabled(),
+        })
+    }
+
+    pub fn box_locks(&self, id: BoxId) -> Result<AxisLocks, PhysicsError> {
+        Ok(self.boxes.get(id.0).ok_or(PhysicsError::UnknownBox)?.locks)
+    }
+
+    /// Newly locked velocity components are zeroed; unlocking does not restore them.
+    pub fn set_box_locks(&mut self, id: BoxId, locks: AxisLocks) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        let entry = self.boxes.get_mut(id.0).ok_or(PhysicsError::UnknownBox)?;
+        let body = &mut self.world.bodies[entry.body];
+        body.set_enabled_translations(
+            !locks.translation[0],
+            !locks.translation[1],
+            !locks.translation[2],
+            true,
+        );
+        body.set_enabled_rotations(
+            !locks.rotation[0],
+            !locks.rotation[1],
+            !locks.rotation[2],
+            true,
+        );
+        let mut v = body.linvel().to_array();
+        let mut w = body.angvel().to_array();
+        for i in 0..3 {
+            if locks.translation[i] {
+                v[i] = 0.0;
+            }
+            if locks.rotation[i] {
+                w[i] = 0.0;
+            }
+        }
+        body.set_linvel(vector(v), true);
+        body.set_angvel(vector(w), true);
+        entry.locks = locks;
+        Ok(())
+    }
+
+    /// Changes live gravity. Reset restores the scenario's gravity.
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !gravity.iter().all(|v| v.is_finite()) {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        self.world.gravity = vector(gravity);
+        for entry in &self.boxes {
+            self.world.bodies[entry.body].wake_up(true);
+        }
+        Ok(())
+    }
+
+    /// Changes live material, damping and CCD. Reset restores the initial values.
+    pub fn set_box_properties(&mut self, id: BoxId, p: BoxProperties) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !p.friction.is_finite()
+            || p.friction < 0.0
+            || !p.restitution.is_finite()
+            || !(0.0..=1.0).contains(&p.restitution)
+            || !p.linear_damping.is_finite()
+            || p.linear_damping < 0.0
+            || !p.angular_damping.is_finite()
+            || p.angular_damping < 0.0
+        {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        let entry = self.boxes.get(id.0).ok_or(PhysicsError::UnknownBox)?;
+        let collider = &mut self.world.colliders[entry.collider];
+        collider.set_friction(p.friction);
+        collider.set_restitution(p.restitution);
+        let body = &mut self.world.bodies[entry.body];
+        body.set_linear_damping(p.linear_damping);
+        body.set_angular_damping(p.angular_damping);
+        body.enable_ccd(p.ccd);
+        body.wake_up(true);
+        Ok(())
+    }
+
+    /// Rebuilds the entire solver and scenario; runtime-added boxes are discarded.
+    pub fn reset(&mut self) {
+        let paused = self.paused;
+        *self = Self::new(self.scenario.clone()).expect("validated scenario");
+        self.paused = paused;
+    }
+
+    pub fn add_box(&mut self, spec: BoxSpec) -> Result<BoxId, PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !valid_box(&spec) {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        let [x, y, z] = spec.half_extents;
+        let (body, collider) = self.world.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(vector(spec.center))
+                .rotation(Vector::Z * spec.angle_z)
+                .linvel(vector(spec.linear_velocity))
+                .angvel(Vector::Z * spec.angular_velocity_z)
+                .enabled_translations(true, true, false)
+                .enabled_rotations(false, false, true)
+                .linear_damping(spec.linear_damping)
+                .angular_damping(spec.angular_damping)
+                .ccd_enabled(spec.ccd),
+            ColliderBuilder::cuboid(x, y, z)
+                .mass(spec.mass)
+                .friction(spec.friction)
+                .restitution(spec.restitution),
+        );
+        let id = BoxId(self.boxes.len());
+        self.boxes.push(BoxEntry {
+            body,
+            collider,
+            previous_pose: pose(&self.world.bodies[body]),
+            linear_acceleration: Vector::ZERO,
+            angular_acceleration: Vector::ZERO,
+            half_extents: spec.half_extents,
+            locks: AxisLocks::default(),
+        });
+        self.contacts_valid = false;
+        Ok(id)
+    }
+
+    pub fn box_state(&self, id: BoxId) -> Result<BoxState, PhysicsError> {
+        let entry = self.boxes.get(id.0).ok_or(PhysicsError::UnknownBox)?;
+        let b = &self.world.bodies[entry.body];
+        Ok(BoxState {
+            previous_pose: entry.previous_pose,
+            pose: pose(b),
+            linear_velocity: b.linvel().to_array(),
+            angular_velocity: b.angvel().to_array(),
+            linear_acceleration: entry.linear_acceleration.to_array(),
+            angular_acceleration: entry.angular_acceleration.to_array(),
+            sleeping: b.is_sleeping(),
+            enabled: b.is_enabled(),
+            center_of_mass: b.center_of_mass().to_array(),
+            half_extents: entry.half_extents,
+            collider_handle: entry.collider.into_raw_parts(),
+            bottom_y: self.world.colliders[entry.collider].compute_aabb().mins.y,
+        })
+    }
+
+    /// Returns Rapier manifold points, not reconstructed or synthetic contact positions.
+    /// Contact data is refreshed by a step and can reflect Rapier's contact recycling.
+    pub fn debug_contacts(&self) -> Vec<DebugContact> {
+        if !self.contacts_valid {
+            return Vec::new();
+        }
+        self.world
+            .narrow_phase
+            .contact_pairs()
+            .flat_map(|pair| {
+                if !pair.has_any_active_contact() {
+                    return Vec::new();
+                }
+                let c1 = &self.world.colliders[pair.collider1];
+                let c2 = &self.world.colliders[pair.collider2];
+                let mut contacts = Vec::new();
+                for manifold in pair.manifolds() {
+                    let p1 = manifold.subshape_pos1().prepend_to(c1.position());
+                    let p2 = manifold.subshape_pos2().prepend_to(c2.position());
+                    for contact in manifold.contacts() {
+                        contacts.push(DebugContact {
+                            collider1: pair.collider1.into_raw_parts(),
+                            collider2: pair.collider2.into_raw_parts(),
+                            normal: manifold.data.normal.to_array(),
+                            point1: (p1 * contact.local_p1).to_array(),
+                            point2: (p2 * contact.local_p2).to_array(),
+                            signed_distance: contact.dist,
+                        });
+                    }
+                }
+                contacts
+            })
+            .collect()
+    }
+
+    /// Includes the static floor and every box collider.
+    pub fn collider_handles(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.world.colliders.iter().map(|(h, _)| h.into_raw_parts())
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        let islands: HashSet<_> = self
+            .boxes
+            .iter()
+            .filter_map(|b| {
+                self.world
+                    .islands
+                    .persistent_island_of(&self.world.bodies, b.body)
+            })
+            .collect();
+        Diagnostics {
+            steps: self.steps,
+            simulated_seconds: self.simulated_seconds,
+            timestep_seconds: self.timestep_seconds,
+            solver_iterations: self.solver_iterations(),
+            accumulator_seconds: self.accumulator,
+            discarded_seconds: self.discarded,
+            bodies: self.world.bodies.len(),
+            colliders: self.world.colliders.len(),
+            active_contacts: if self.contacts_valid {
+                self.world
+                    .narrow_phase
+                    .contact_pairs()
+                    .filter(|p| p.has_any_active_contact())
+                    .count()
+            } else {
+                0
+            },
+            islands: islands.len(),
+            fault: self.fault.clone(),
+        }
+    }
+
+    fn invalid(
+        &mut self,
+        step: u64,
+        bodies: usize,
+        colliders: usize,
+        soft_bodies: usize,
+    ) -> PhysicsError {
+        let error = PhysicsError::InvalidState {
+            step,
+            quarantined_bodies: bodies,
+            quarantined_colliders: colliders,
+            quarantined_soft_bodies: soft_bodies,
+        };
+        self.fault = Some(error.clone());
+        error
+    }
+
+    fn check_quarantine(&mut self) -> Result<(), PhysicsError> {
+        let q = self.world.quarantine();
+        let (qb, qc, qs) = (q.bodies().len(), q.colliders().len(), q.soft_bodies().len());
+        if qb + qc + qs > 0 {
+            return Err(self.invalid(self.steps, qb, qc, qs));
+        }
+        Ok(())
+    }
+
+    fn step_internal(&mut self) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if self.world.bodies.iter().any(|(_, b)| {
+            !b.translation().is_finite()
+                || !b.rotation().is_finite()
+                || !b.linvel().is_finite()
+                || !b.angvel().is_finite()
+                || !b.user_force().is_finite()
+                || !b.user_torque().is_finite()
+                || !b.center_of_mass().is_finite()
+                || !b.mass().is_finite()
+                || !b.is_enabled()
+        }) || self.world.colliders.iter().any(|(_, c)| {
+            let aabb = c.compute_aabb();
+            !c.is_enabled() || !aabb.mins.is_finite() || !aabb.maxs.is_finite()
+        }) {
+            return Err(self.invalid(self.steps, 0, 0, 0));
+        }
+        let old: Vec<_> = self
+            .boxes
+            .iter()
+            .map(|e| {
+                let b = &self.world.bodies[e.body];
+                (pose(b), b.linvel(), b.angvel())
+            })
+            .collect();
+        self.world.step();
+        self.steps += 1;
+        self.simulated_seconds += self.timestep_seconds;
+        self.contacts_valid = true;
+        self.check_quarantine()?;
+        let mut bad = false;
+        for (entry, (previous_pose, v, w)) in self.boxes.iter_mut().zip(old) {
+            let b = &self.world.bodies[entry.body];
+            entry.previous_pose = previous_pose;
+            entry.linear_acceleration = (b.linvel() - v) / self.world.integration_parameters.dt;
+            entry.angular_acceleration = (b.angvel() - w) / self.world.integration_parameters.dt;
+            let aabb = self.world.colliders[entry.collider].compute_aabb();
+            bad |= !b.translation().is_finite()
+                || !b.rotation().is_finite()
+                || !b.linvel().is_finite()
+                || !b.angvel().is_finite()
+                || !entry.linear_acceleration.is_finite()
+                || !entry.angular_acceleration.is_finite()
+                || !b.user_force().is_finite()
+                || !b.user_torque().is_finite()
+                || !b.center_of_mass().is_finite()
+                || !b.mass().is_finite()
+                || !aabb.mins.is_finite()
+                || !aabb.maxs.is_finite()
+                || !b.is_enabled();
+        }
+
+        if bad {
+            return Err(self.invalid(self.steps, 0, 0, 0));
+        }
+        Ok(())
+    }
+
+    /// Advances exactly n steps regardless of pause or frame budget.
+    pub fn advance_steps(&mut self, n: u32) -> Result<(), PhysicsError> {
+        for _ in 0..n {
+            self.step_internal()?;
+        }
+        Ok(())
+    }
+
+    /// One explicit step, with visual poses synchronized, leaving the accumulator intact.
+    pub fn single_step(&mut self) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !self.paused {
+            return Err(PhysicsError::NotPaused);
+        }
+        self.step_internal()?;
+        for entry in &mut self.boxes {
+            entry.previous_pose = pose(&self.world.bodies[entry.body]);
+        }
+        Ok(())
+    }
+
+    /// Consumes elapsed wall time while running; drops excess complete steps only.
+    pub fn advance_frame(&mut self, elapsed_seconds: f64) -> Result<FrameResult, PhysicsError> {
+        if !elapsed_seconds.is_finite() || elapsed_seconds < 0.0 {
+            return Err(PhysicsError::InvalidElapsed);
+        }
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if self.paused {
+            return Ok(FrameResult {
+                steps: 0,
+                alpha: (self.accumulator / self.timestep_seconds).min(1.0) as f32,
+                discarded_seconds: 0.0,
+            });
+        }
+        let total = self.accumulator + elapsed_seconds;
+        if !total.is_finite() {
+            return Err(PhysicsError::InvalidElapsed);
+        }
+        let dt = self.timestep_seconds;
+        let quotient = total / dt;
+        if !quotient.is_finite() {
+            return Err(PhysicsError::InvalidElapsed);
+        }
+        let floor = quotient.floor();
+        let tolerance = (quotient.abs().max(1.0) * f64::EPSILON * 4.0).min(1e-9);
+        let rounded_boundary = quotient.fract() > 0.0 && 1.0 - quotient.fract() <= tolerance;
+        let whole = if rounded_boundary { floor + 1.0 } else { floor };
+        let count = whole.min(MAX_FRAME_STEPS as f64) as u32;
+        let dropped = (whole - count as f64) * dt;
+        if !(self.discarded + dropped).is_finite() {
+            return Err(PhysicsError::InvalidElapsed);
+        }
+        self.accumulator = total;
+        for _ in 0..count {
+            self.step_internal()?;
+            self.accumulator -= dt;
+        }
+        self.accumulator = if rounded_boundary { 0.0 } else { total % dt };
+        self.discarded += dropped;
+        Ok(FrameResult {
+            steps: count,
+            alpha: (self.accumulator / dt).min(1.0) as f32,
+            discarded_seconds: dropped,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_finite_state_halts_until_reset() {
+        let mut sim = Simulation::new(Scenario::default()).unwrap();
+        let body = sim.boxes[0].body;
+        sim.world.bodies[body].set_linvel(Vector::new(f32::NAN, 0.0, 0.0), true);
+        let error = sim.advance_steps(1).unwrap_err();
+        assert!(matches!(error, PhysicsError::InvalidState { step: 0, .. }));
+        assert_eq!(sim.advance_steps(1), Err(error.clone()));
+        assert_eq!(sim.diagnostics().fault, Some(error));
+        sim.reset();
+        sim.advance_steps(1).unwrap();
+    }
+
+    #[test]
+    fn quarantine_remains_a_failure_even_after_rapier_repairs_state() {
+        let mut sim = Simulation::new(Scenario::default()).unwrap();
+        let body = sim.boxes[0].body;
+        sim.world.bodies[body].set_linvel(Vector::new(f32::NAN, 0.0, 0.0), true);
+        sim.world.step();
+        sim.steps += 1;
+        assert!(sim.world.bodies[body].linvel().is_finite());
+        let error = sim.check_quarantine().unwrap_err();
+        assert!(matches!(
+            error,
+            PhysicsError::InvalidState {
+                step: 1,
+                quarantined_bodies: 1,
+                ..
+            }
+        ));
+        assert_eq!(sim.advance_steps(1), Err(error.clone()));
+        assert_eq!(sim.diagnostics().fault, Some(error));
+        sim.reset();
+        assert!(sim.diagnostics().fault.is_none());
+    }
+}
