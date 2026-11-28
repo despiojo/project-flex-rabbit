@@ -26,6 +26,11 @@ git -C third_party\rapier apply ..\..\friction-harness\solver-final.patch
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path friction-harness\Cargo.toml -- --nocapture --test-threads=1
 ```
 
+GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) repite estos pasos
+en `windows-latest` en cada push a `main` y en cada PR, y guarda la salida
+de las pruebas como artefacto. Al publicar un tag `v*`, crea una release con
+el parche, la salida de las pruebas y la licencia de Rapier.
+
 La procedencia, los resultados y las limitaciones se detallan en
 [`docs/dependencias.md`](docs/dependencias.md). La corrección no se ha
 publicado en Rapier upstream.
