@@ -11,7 +11,10 @@ use flex_tools::{
 };
 use glam::{Quat, Vec3};
 
-use crate::render::{BoxPose, DebugLine};
+use crate::{
+    pacing::PhysicsSample,
+    render::{BoxPose, DebugLine},
+};
 
 const MAX_BOXES: usize = 64;
 
@@ -28,6 +31,8 @@ pub struct PhysicalScene {
     next_id: u64,
     notice: Option<String>,
     profiling: bool,
+    measuring: bool,
+    measurement_samples: Vec<PhysicsSample>,
     physics_step_seconds: Option<f64>,
     frame_seconds: Option<f64>,
     rendering_seconds: Option<f64>,
@@ -64,6 +69,8 @@ impl PhysicalScene {
             next_id: 2,
             notice: None,
             profiling: false,
+            measuring: false,
+            measurement_samples: Vec::new(),
             physics_step_seconds: None,
             frame_seconds: None,
             rendering_seconds: None,
@@ -90,14 +97,25 @@ impl PhysicalScene {
                 .map(|last| now.saturating_duration_since(last).as_secs_f64())
                 .unwrap_or(0.0)
         };
-        let started = self.profiling.then(Instant::now);
+        let started = (self.profiling || self.measuring).then(Instant::now);
         let result = self
             .simulation
             .advance_frame(elapsed)
             .map_err(|error| format!("Fallo al avanzar la física: {error:?}"))?;
-        self.physics_step_seconds = started
+        let elapsed_cpu = started.map(|started| started.elapsed().as_secs_f64());
+        self.physics_step_seconds = elapsed_cpu
             .filter(|_| result.steps > 0)
-            .map(|started| started.elapsed().as_secs_f64() / result.steps as f64);
+            .map(|seconds| seconds / result.steps as f64)
+            .filter(|_| self.profiling);
+        if self.measuring {
+            self.measurement_samples.push(PhysicsSample {
+                completed_at: Instant::now(),
+                steps: result.steps,
+                cpu_seconds: elapsed_cpu.unwrap_or_default(),
+                discarded_seconds: result.discarded_seconds,
+                manual: false,
+            });
+        }
         self.alpha = result.alpha;
         if !self.is_paused() {
             self.last_tick = Some(now);
@@ -118,9 +136,19 @@ impl PhysicalScene {
         if !self.is_paused() {
             return Err("El paso único requiere pausa".into());
         }
+        let started = self.measuring.then(Instant::now);
         self.simulation
             .single_step()
             .map_err(|error| format!("Fallo al ejecutar un paso físico: {error:?}"))?;
+        if let Some(started) = started {
+            self.measurement_samples.push(PhysicsSample {
+                completed_at: Instant::now(),
+                steps: 1,
+                cpu_seconds: started.elapsed().as_secs_f64(),
+                discarded_seconds: 0.0,
+                manual: true,
+            });
+        }
         Ok(())
     }
 
@@ -188,6 +216,17 @@ impl PhysicalScene {
             self.frame_seconds = None;
             self.rendering_seconds = None;
         }
+    }
+
+    pub fn set_measurement(&mut self, enabled: bool) {
+        self.measuring = enabled;
+        if !enabled {
+            self.measurement_samples.clear();
+        }
+    }
+
+    pub fn take_measurement_samples(&mut self) -> Vec<PhysicsSample> {
+        std::mem::take(&mut self.measurement_samples)
     }
 
     pub fn snapshot(&self) -> Result<EngineSnapshot, String> {
@@ -646,6 +685,42 @@ mod tests {
     use super::*;
     use flex_physics::STEP_SECONDS;
     use std::time::Duration;
+
+    #[test]
+    fn pacing_is_opt_in_and_does_not_change_physics() {
+        let start = Instant::now();
+        let mut baseline = PhysicalScene::new().unwrap();
+        let mut measured = PhysicalScene::new().unwrap();
+        for scene in [&mut baseline, &mut measured] {
+            scene.resume_clock(start);
+            scene
+                .advance(start + Duration::from_secs_f64(STEP_SECONDS * 1.5))
+                .unwrap();
+        }
+        assert!(measured.take_measurement_samples().is_empty());
+        measured.set_measurement(true);
+        for scene in [&mut baseline, &mut measured] {
+            let now = start + Duration::from_secs_f64(STEP_SECONDS * 3.0);
+            scene.advance(now).unwrap();
+            scene.set_paused(true, now);
+            scene.single_step().unwrap();
+        }
+        let samples = measured.take_measurement_samples();
+        assert_eq!(samples.len(), 2);
+        assert!(!samples[0].manual && samples[0].steps > 0);
+        assert!(samples[1].manual && samples[1].steps == 1);
+        assert_eq!(
+            baseline.poses().unwrap()[0].position,
+            measured.poses().unwrap()[0].position
+        );
+        assert_eq!(
+            baseline.simulation.diagnostics().steps,
+            measured.simulation.diagnostics().steps
+        );
+        measured.set_measurement(false);
+        measured.single_step().unwrap();
+        assert!(measured.take_measurement_samples().is_empty());
+    }
 
     #[test]
     fn pause_step_reset_and_resume_do_not_accumulate_paused_time() {

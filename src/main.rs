@@ -1,12 +1,16 @@
+mod pacing;
 mod render;
 mod scene;
 
 use std::{
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use flex_tools::Command;
 use flex_tools::integration::ToolsOverlay;
+use pacing::{PacingProbe, State as PacingState};
 use render::{BoxPose, DebugLine, RenderStatus, Renderer};
 use scene::PhysicalScene;
 use winit::{
@@ -32,16 +36,124 @@ struct App {
     last_frame: Option<Instant>,
     visible: bool,
     surface_occluded: bool,
+    window_occluded: bool,
     next_frame: Option<Instant>,
     retry_at: Option<Instant>,
     error: Option<String>,
+    pacing: Option<PacingProbe>,
+    unsaved_reports: Vec<serde_json::Value>,
 }
 
 impl App {
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
+        self.finish_pacing(Instant::now(), "application_error");
         eprintln!("{error}");
         self.error = Some(error);
         event_loop.exit();
+    }
+
+    fn pacing_state(&self) -> PacingState {
+        PacingState {
+            visible: self.visible,
+            occluded: self.surface_occluded || self.window_occluded,
+            paused: self.scene.as_ref().is_some_and(PhysicalScene::is_paused),
+            tools_enabled: self.tools.as_ref().is_some_and(ToolsOverlay::is_enabled),
+        }
+    }
+
+    fn sync_pacing_state(&mut self, now: Instant) {
+        let state = self.pacing_state();
+        if let Some(probe) = &mut self.pacing {
+            probe.set_state(now, state);
+        }
+    }
+
+    fn collect_physics_samples(&mut self) {
+        if let (Some(probe), Some(scene)) = (&mut self.pacing, &mut self.scene) {
+            for sample in scene.take_measurement_samples() {
+                probe.physics(sample);
+            }
+        }
+    }
+
+    fn save_pending_reports(&mut self) {
+        let mut pending = Vec::new();
+        for report in self.unsaved_reports.drain(..) {
+            match pacing::save(&report, Path::new("measurements")) {
+                Ok(path) => {
+                    let message = format!("Medición guardada: {}", path.display());
+                    eprintln!("{message}");
+                    if let Some(scene) = &mut self.scene {
+                        scene.set_notice(message);
+                    }
+                }
+                Err(error) => {
+                    let message = format!(
+                        "No se pudo guardar la medición: {error}; se conserva en memoria mientras la aplicación siga abierta"
+                    );
+                    eprintln!("{message}");
+                    if let Some(scene) = &mut self.scene {
+                        scene.set_notice(message);
+                    }
+                    pending.push(report);
+                }
+            }
+        }
+        self.unsaved_reports = pending;
+    }
+
+    fn finish_pacing(&mut self, now: Instant, reason: &str) {
+        self.collect_physics_samples();
+        if let Some(probe) = self.pacing.take() {
+            let reason = if now >= probe.deadline() {
+                "deadline"
+            } else {
+                reason
+            };
+            self.unsaved_reports.push(probe.finish(now, reason));
+            if let Some(scene) = &mut self.scene {
+                scene.set_measurement(false);
+            }
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_pacing_measurement(false);
+            }
+        }
+        self.save_pending_reports();
+    }
+
+    fn complete_pacing_if_due(&mut self, now: Instant) {
+        if self.pacing.as_ref().is_some_and(|p| now >= p.deadline()) {
+            self.finish_pacing(now, "deadline");
+        }
+    }
+
+    fn toggle_pacing(&mut self, now: Instant) {
+        self.complete_pacing_if_due(now);
+        if self.pacing.is_some() {
+            self.finish_pacing(now, "cancelled_by_f2");
+            return;
+        }
+        let (Some(_), Some(renderer), Some(window)) = (&self.scene, &self.renderer, &self.window)
+        else {
+            eprintln!("F2 requiere la escena física y un renderer inicializado");
+            return;
+        };
+        let adapter = renderer.pacing_adapter();
+        let size = window.inner_size();
+        self.pacing = Some(PacingProbe::new(
+            now,
+            self.pacing_state(),
+            adapter,
+            [size.width, size.height],
+        ));
+        if let Some(scene) = &mut self.scene {
+            scene.set_measurement(true);
+            scene.set_notice("Medición de pacing iniciada (300 s); F2 cancela");
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_pacing_measurement(true);
+        }
+        eprintln!("Medición de pacing iniciada durante 300 s; F2 cancela");
     }
 
     fn set_visible(&mut self, visible: bool, now: Instant) {
@@ -63,6 +175,7 @@ impl App {
         if visible {
             self.surface_occluded = false;
         }
+        self.sync_pacing_state(now);
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
@@ -102,6 +215,7 @@ impl App {
                 }],
             )
         };
+        self.collect_physics_samples();
         let profiling = self.tools.as_ref().is_some_and(ToolsOverlay::is_enabled);
         let frame_seconds = profiling
             .then(|| {
@@ -130,6 +244,19 @@ impl App {
                 output = Some(tools.paint(&device, &queue, encoder, view, snapshot));
             }
         });
+        let presented_at = renderer.take_presentation_time();
+        if let Some(presented_at) = presented_at {
+            if self.surface_occluded && matches!(result, Ok(RenderStatus::Presented)) {
+                let mut state = self.pacing_state();
+                state.occluded = self.window_occluded;
+                if let Some(probe) = &mut self.pacing {
+                    probe.set_state(presented_at, state);
+                }
+            }
+            if let Some(probe) = &mut self.pacing {
+                probe.presented(presented_at);
+            }
+        }
         if matches!(&output, Some(Ok(Some(_))))
             && let Some(tools) = &mut self.tools
         {
@@ -151,6 +278,7 @@ impl App {
                     if let Some(scene) = &mut self.scene {
                         scene.resume_clock(Instant::now());
                     }
+                    self.sync_pacing_state(Instant::now());
                 }
                 self.next_frame = self
                     .scene
@@ -160,6 +288,7 @@ impl App {
             }
             Ok(RenderStatus::Occluded) => {
                 self.surface_occluded = true;
+                self.sync_pacing_state(Instant::now());
                 self.next_frame = None;
                 if let Some(scene) = &mut self.scene {
                     scene.suspend_clock();
@@ -168,6 +297,9 @@ impl App {
                 self.retry_at = Some(Instant::now() + RETRY_INTERVAL);
             }
             Ok(RenderStatus::Retry) => {
+                if let Some(probe) = &mut self.pacing {
+                    probe.retry(Instant::now());
+                }
                 self.next_frame = None;
                 self.retry_at = Some(Instant::now() + RETRY_INTERVAL);
             }
@@ -187,19 +319,38 @@ impl App {
                         rejection.action_index, rejection.reason
                     ));
                 }
-                for command in frame.batch.commands {
-                    changed = true;
-                    if let Err(error) = scene.apply(command, Instant::now()) {
+            }
+            for command in frame.batch.commands {
+                changed = true;
+                let scenario_change = matches!(
+                    &command,
+                    Command::Reset(_)
+                        | Command::LoadScenario(_)
+                        | Command::AddBody
+                        | Command::SetParameters(_)
+                        | Command::SetBodyLocks { .. }
+                        | Command::SetDebugDraw(_)
+                );
+                if let Some(scene) = &mut self.scene {
+                    let result = scene.apply(command, Instant::now());
+                    if let Err(error) = result {
                         scene.set_notice(format!("Comando rechazado: {error}"));
                         if scene.has_fault() {
                             return self.fail(event_loop, format!("Física inválida: {error}"));
                         }
+                    } else if scenario_change && let Some(probe) = &mut self.pacing {
+                        probe.scenario_changed(Instant::now());
                     }
                 }
-                if !self.visible || self.surface_occluded {
-                    scene.suspend_clock();
-                }
+                self.collect_physics_samples();
+                self.sync_pacing_state(Instant::now());
             }
+            if let Some(scene) = &mut self.scene
+                && (!self.visible || self.surface_occluded)
+            {
+                scene.suspend_clock();
+            }
+            self.complete_pacing_if_due(Instant::now());
             if changed && let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -228,6 +379,7 @@ impl App {
         {
             return self.fail(event_loop, error);
         }
+        let mut scenario_changed = false;
         let result = match command {
             'p' => {
                 let paused = !scene.is_paused();
@@ -245,6 +397,7 @@ impl App {
             'r' => {
                 let result = scene.reset(now);
                 if result.is_ok() {
+                    scenario_changed = true;
                     eprintln!("Escenario reiniciado; pausa={}", scene.is_paused());
                 }
                 result
@@ -258,7 +411,10 @@ impl App {
                 }
             }
             'n' => match scene.add_box() {
-                Ok(true) => Ok(()),
+                Ok(true) => {
+                    scenario_changed = true;
+                    Ok(())
+                }
                 Ok(false) => {
                     eprintln!("Límite de 64 cajas alcanzado");
                     Ok(())
@@ -273,6 +429,12 @@ impl App {
         if !self.visible || self.surface_occluded {
             scene.suspend_clock();
         }
+        if scenario_changed && let Some(probe) = &mut self.pacing {
+            probe.scenario_changed(Instant::now());
+        }
+        self.collect_physics_samples();
+        self.sync_pacing_state(Instant::now());
+        self.complete_pacing_if_due(Instant::now());
         self.next_frame = None;
         if self.visible
             && let Some(window) = &self.window
@@ -318,7 +480,7 @@ impl ApplicationHandler<String> for App {
                     scene.set_profiling(self.start_tools);
                     scene.resume_clock(Instant::now());
                     eprintln!(
-                        "Controles: F1 herramientas, Espacio/P pausa, S paso en pausa, R reset, N añadir caja, Escape salir"
+                        "Controles: F1 herramientas, F2 medición 300 s, Espacio/P pausa, S paso en pausa, R reset, N añadir caja, Escape salir"
                     );
                 }
                 window.request_redraw();
@@ -358,11 +520,18 @@ impl ApplicationHandler<String> for App {
         }
         let consumed = response.as_ref().is_some_and(|r| r.consumed);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.complete_pacing_if_due(Instant::now());
+                self.finish_pacing(Instant::now(), "window_closed");
+                event_loop.exit();
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state.is_pressed() && !event.repeat =>
             {
-                if event.logical_key == Key::Named(NamedKey::F1) {
+                if event.logical_key == Key::Named(NamedKey::F2) {
+                    self.toggle_pacing(Instant::now());
+                    window.request_redraw();
+                } else if event.logical_key == Key::Named(NamedKey::F1) {
                     if let (Some(tools), Some(renderer)) = (&mut self.tools, &self.renderer) {
                         let result = if tools.is_enabled() {
                             tools.disable()
@@ -378,16 +547,22 @@ impl ApplicationHandler<String> for App {
                         }
                         self.last_frame = None;
                         self.ui_deadline = None;
+                        self.sync_pacing_state(Instant::now());
                         window.request_redraw();
                     }
                 } else if consumed {
                 } else if event.logical_key == Key::Named(NamedKey::Escape) {
+                    self.complete_pacing_if_due(Instant::now());
+                    self.finish_pacing(Instant::now(), "escape");
                     event_loop.exit();
                 } else {
                     self.handle_key(event_loop, &event.logical_key);
                 }
             }
             WindowEvent::Resized(size) => {
+                if let Some(probe) = &mut self.pacing {
+                    probe.resized(Instant::now(), [size.width, size.height]);
+                }
                 let visible =
                     size.width > 0 && size.height > 0 && !window.is_minimized().unwrap_or(false);
                 self.set_visible(visible, Instant::now());
@@ -404,7 +579,9 @@ impl ApplicationHandler<String> for App {
                 }
             }
             WindowEvent::Occluded(occluded) => {
+                self.window_occluded = occluded;
                 self.set_visible(!occluded, Instant::now());
+                self.sync_pacing_state(Instant::now());
                 if !occluded {
                     window.request_redraw();
                 }
@@ -415,6 +592,7 @@ impl ApplicationHandler<String> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.complete_pacing_if_due(Instant::now());
         if self
             .window
             .as_ref()
@@ -423,7 +601,11 @@ impl ApplicationHandler<String> for App {
             self.set_visible(false, Instant::now());
         }
         if !self.visible {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            event_loop.set_control_flow(
+                self.pacing
+                    .as_ref()
+                    .map_or(ControlFlow::Wait, |p| ControlFlow::WaitUntil(p.deadline())),
+            );
             return;
         }
         if self.retry_at.is_none()
@@ -436,16 +618,34 @@ impl ApplicationHandler<String> for App {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        if let Some(deadline) = self.retry_at.or(next) {
-            if Instant::now() >= deadline {
+        let redraw_deadline = self.retry_at.or(next);
+        let now = Instant::now();
+        if self.pacing.as_ref().is_some_and(|p| now >= p.deadline()) {
+            self.complete_pacing_if_due(now);
+            event_loop.set_control_flow(
+                redraw_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            );
+            return;
+        }
+        let deadline = match (
+            redraw_deadline,
+            self.pacing.as_ref().map(PacingProbe::deadline),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(deadline) = deadline {
+            if now >= deadline {
                 self.retry_at = None;
-                if self.next_frame.is_some_and(|t| t <= Instant::now()) {
+                if self.next_frame.is_some_and(|t| t <= now) {
                     self.next_frame = None;
                 }
-                if self.ui_deadline.is_some_and(|t| t <= Instant::now()) {
+                if self.ui_deadline.is_some_and(|t| t <= now) {
                     self.ui_deadline = None;
                 }
-                if let Some(window) = &self.window {
+                if redraw_deadline.is_some_and(|d| d <= now)
+                    && let Some(window) = &self.window
+                {
                     window.request_redraw();
                 }
                 event_loop.set_control_flow(ControlFlow::Wait);
@@ -481,11 +681,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last_frame: None,
         visible: false,
         surface_occluded: false,
+        window_occluded: false,
         next_frame: None,
         retry_at: None,
         error: None,
+        pacing: None,
+        unsaved_reports: Vec::new(),
     };
-    event_loop.run_app(&mut app)?;
+    let result = event_loop.run_app(&mut app);
+    app.complete_pacing_if_due(Instant::now());
+    app.finish_pacing(Instant::now(), "event_loop_stopped");
+    result?;
     if let Some(error) = app.error {
         return Err(error.into());
     }

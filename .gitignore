@@ -2,6 +2,7 @@
 /.tmp/
 /scratch/
 /recordings/
+/measurements/
 /target/
 /target-f64-check/
 /third_party/rapier/

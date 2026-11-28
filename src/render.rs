@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
@@ -193,6 +193,8 @@ pub struct Renderer {
     line_capacity: usize,
     camera: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
+    measure_presentation: bool,
+    last_presentation: Option<Instant>,
 }
 
 impl Renderer {
@@ -414,6 +416,8 @@ impl Renderer {
             line_capacity: 2,
             camera,
             camera_bind_group,
+            measure_presentation: false,
+            last_presentation: None,
         };
         renderer.resize(size)?;
         Ok(renderer)
@@ -425,6 +429,7 @@ impl Renderer {
             self.depth = None;
             return Ok(());
         }
+
         let limit = self.device.limits().max_texture_dimension_2d;
         if size.width > limit || size.height > limit {
             return Err(format!(
@@ -444,6 +449,28 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn set_pacing_measurement(&mut self, enabled: bool) {
+        self.measure_presentation = enabled;
+        self.last_presentation = None;
+    }
+
+    pub fn take_presentation_time(&mut self) -> Option<Instant> {
+        self.last_presentation.take()
+    }
+
+    pub fn pacing_adapter(&self) -> String {
+        let info = self.adapter.get_info();
+        format!(
+            "{} | {:?} | {} {} | format {:?} | present {:?}",
+            info.name,
+            info.backend,
+            info.driver,
+            info.driver_info,
+            self.surface_format,
+            self.config.present_mode
+        )
+    }
+
     /// Encode the scene then allow a tools layer to append its own pass before presentation.
     pub fn render<F>(
         &mut self,
@@ -454,6 +481,7 @@ impl Renderer {
     where
         F: FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
     {
+        self.last_presentation = None;
         if self.size.width == 0 || self.size.height == 0 {
             return Ok(RenderStatus::Occluded);
         }
@@ -606,6 +634,9 @@ impl Renderer {
         overlay(&mut encoder, &view);
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        if self.measure_presentation {
+            self.last_presentation = Some(Instant::now());
+        }
         if suboptimal {
             self.resize(self.size)?;
             return Ok(RenderStatus::Retry);

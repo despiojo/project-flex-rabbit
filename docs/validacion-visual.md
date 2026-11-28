@@ -26,6 +26,22 @@ Los resultados y archivos de evidencia deben identificar la revisión exacta y
 el escenario. Las comprobaciones de física y determinismo se realizan por
 separado con los umbrales del plan.
 
+## Medición de pacing
+
+F2 inicia una medición optativa de 300 segundos; otra pulsación, cerrar la
+ventana o un fallo la interrumpe. Se guarda un JSON nuevo en `measurements`
+bajo el directorio de trabajo. Si falla la escritura, se informa del error y
+se conserva el informe en memoria mientras la aplicación siga abierta.
+Registrar aparte la revisión, el escenario y el perfil utilizados.
+
+El informe incluye el adaptador, tamaño físico inicial y cambios de tamaño,
+estado de visibilidad, pausas, activación de herramientas, reintentos y
+cambios de configuración. Mide los intervalos de CPU entre retornos de
+presentación, no timestamps de pantalla. El p95 de física corresponde a
+promedios por invocación, no a cada paso individual; también registra tiempo
+de simulación descartado. Windows puede no notificar todas las oclusiones.
+No se miden memoria GPU, FPS de pantalla ni latencia de presentación real.
+
 ## Muestra de ejecución prolongada
 
 En Windows, con la revisión de código `415fde8`, Rust MSVC 1.99.1, perfil
