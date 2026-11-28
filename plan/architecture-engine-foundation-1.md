@@ -116,8 +116,23 @@ The catalog performs no runtime filesystem access or simulation mutation.
 No versioned saved scenarios or general scene schema are available; inspector
 ScenarioFile configurations are not implicitly imported or converted.
 URI templates, subscriptions and change notifications are not supported.
-AG-20 and live-control AG-10/11 are outside this change. Headless protocol
+AG-20 remains pending. Headless protocol
 tests cover discovery, error contracts, stdio and state/recording preservation.
+
+### Live engine control (AG-10/11)
+
+AG-10/11 are implemented: opt-in Windows named pipes in the graphical
+application and flex-mcp, shared JSON-RPC/tool validation, and bounded pending
+events executed against authoritative physics on the simulation thread,
+outside rendering and stepping. Live supports explicit pause/resume, up to
+60 manual steps per call and 64 boxes; it rejects recording/replay rather
+than substituting a headless world. AG-22's static catalog also uses this
+shared dispatch without accessing live state or recordings.
+
+Agent tests (19), root tests (22), strict agent clippy and a real Vulkan
+stdio-to-live run passed. Measured results, tested source revision and limits
+are recorded in docs\agentic.md. Long-duration IPC endurance, cross-user
+isolation and frame readback remain unverified; AG-12/13 remain pending.
 
 ## 3. Alternatives
 

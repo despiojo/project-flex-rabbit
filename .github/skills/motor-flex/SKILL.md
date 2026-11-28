@@ -51,3 +51,18 @@ Si el cliente no carga `.mcp.json`, usa el binario por stdio:
 Anota mediciones y límites en el README del experimento o en `docs\`, con
 comando, commit y toolchain. Actualiza el estado en `docs\agentic.md` o en el
 plan si cambia una tarea.
+
+## 5. Controlar la aplicación viva (Windows, opt-in)
+
+Inicia la aplicación con `cargo +1.99.1-x86_64-pc-windows-msvc run --locked --
+--agent-pipe flex-demo` y el servidor con los argumentos adicionales
+`-- --agent-pipe flex-demo`. `.mcp.json` sigue siendo headless por defecto.
+En live, usa `sim_pause` con `{"paused":true}` antes de `sim_step` (1–60
+pasos; máximo 64 cajas). Las llamadas operan sobre el mundo de la ventana:
+una pipe ausente devuelve error, nunca éxito headless.
+
+Tras reset/create, vuelve a leer los índices de cajas. Record/replay y el
+prompt de experimento siguen siendo headless; recursos/prompts son estáticos.
+Ante `invalid_state`, recupera con reset/create. Tras timeout, observa el
+estado antes de repetir una mutación: el resultado puede ser desconocido.
+Detalles del transporte y evidencia: `crates\agent\README.md`, `docs\agentic.md`.
