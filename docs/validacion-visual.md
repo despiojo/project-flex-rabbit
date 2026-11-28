@@ -87,3 +87,8 @@ garantizan representar todas las reservas del controlador. Las muestras
 originales están en [`baseline/memory-8f6f7de.json`](../baseline/memory-8f6f7de.json).
 Esta ejecución no sustituye las capturas a ambas resoluciones ni las pruebas
 de redimensionamiento y recuperación visual.
+
+Con la revisión `2f7c551` se observó además la escena al maximizar y restaurar
+la ventana; la caja y el suelo siguieron visibles y se recuperó la proporción.
+Esta observación no conservó capturas, no verificó un tamaño exacto de
+1920×1080 ni cubrió minimizar y restaurar.
