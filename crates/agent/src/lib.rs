@@ -1,0 +1,1004 @@
+//! MCP server that exposes the headless `flex-physics` simulation to agents.
+//!
+//! The server speaks JSON-RPC 2.0 over newline-delimited stdio and implements
+//! the MCP subset needed for tools: `initialize`, `ping`, `tools/list` and
+//! `tools/call`. It owns one simulation per process. Tools perform no file or
+//! network I/O. Tool failures are returned as results with `isError: true`
+//! and a stable `code`, so the caller can correct its arguments; malformed
+//! protocol messages receive JSON-RPC errors.
+
+use flex_physics::{
+    BoxId, BoxProperties, BoxSpec, BoxState, Diagnostics, PhysicsError, Pose, Scenario, Simulation,
+};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// Supported MCP revisions, newest first.
+pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+/// Upper bound on fixed steps advanced by a single `sim_step` call.
+pub const MAX_STEPS_PER_CALL: u32 = 36_000;
+/// Upper bound on boxes in a scenario plus runtime additions.
+pub const MAX_BOXES: usize = 1_000;
+/// Upper bound on contacts returned by `sim_contacts`.
+pub const MAX_CONTACTS: usize = 4_096;
+pub const MAX_RECORDED_COMMANDS: usize = 10_000;
+pub const MAX_RECORDING_BYTES: usize = 8 * 1024 * 1024;
+const RECORDING_ENVELOPE_BYTES: usize = 128;
+const RECORDED_COMMAND_ENVELOPE_BYTES: usize = 64;
+
+const INSTRUCTIONS: &str = "Headless 3D rigid-body simulation restricted to the XY plane. \
+Units: metres, seconds, radians; quaternions are [x, y, z, w]; the floor top is Y=0. \
+A default scenario (one box) exists at start. Use sim_create to define a scenario, sim_step to \
+advance and obtain validation metrics, and sim_state or sim_contacts to inspect. Errors carry a \
+stable code; an invalid_state fault persists until sim_reset or sim_create.";
+
+const JSONRPC_PARSE_ERROR: i64 = -32700;
+const JSONRPC_INVALID_REQUEST: i64 = -32600;
+const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+const JSONRPC_INVALID_PARAMS: i64 = -32602;
+
+/// A tool failure reported to the agent with a stable code.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolError {
+    pub code: &'static str,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+impl ToolError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut error = json!({ "code": self.code, "message": self.message });
+        if let Some(data) = &self.data {
+            error["data"] = data.clone();
+        }
+        json!({ "error": error })
+    }
+}
+
+fn physics_error(error: &PhysicsError) -> ToolError {
+    match error {
+        PhysicsError::InvalidConfiguration => ToolError::new(
+            "invalid_configuration",
+            "values must be finite; extents, mass > 0; friction, damping >= 0; restitution in 0..=1; \
+             solver_iterations in 1..=128; timestep in 0.0001..=1 s; box Z velocity must be 0",
+        ),
+        PhysicsError::InvalidElapsed => ToolError::new("invalid_elapsed", "invalid elapsed time"),
+        PhysicsError::UnknownBox => ToolError::new("unknown_box", "box id does not exist"),
+        PhysicsError::NotPaused => ToolError::new("not_paused", "simulation is not paused"),
+        PhysicsError::InvalidJoint => ToolError::new("invalid_joint", "invalid joint state"),
+        PhysicsError::InvalidState { .. } => ToolError::new(
+            "invalid_state",
+            format!("{error:?}; call sim_reset or sim_create to recover"),
+        ),
+    }
+}
+
+fn fault_json(fault: &Option<PhysicsError>) -> Value {
+    match fault {
+        None => Value::Null,
+        Some(e) => {
+            let e = physics_error(e);
+            json!({ "code": e.code, "message": e.message })
+        }
+    }
+}
+
+fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ToolError> {
+    let args = if args.is_null() { json!({}) } else { args };
+    serde_json::from_value(args).map_err(|e| ToolError::new("invalid_arguments", e.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct BoxInput {
+    center: [f32; 3],
+    half_extents: [f32; 3],
+    angle_z: f32,
+    linear_velocity: [f32; 3],
+    angular_velocity_z: f32,
+    mass: f32,
+    friction: f32,
+    restitution: f32,
+    linear_damping: f32,
+    angular_damping: f32,
+    ccd: bool,
+}
+
+impl Default for BoxInput {
+    fn default() -> Self {
+        let b = BoxSpec::default();
+        Self {
+            center: b.center,
+            half_extents: b.half_extents,
+            angle_z: b.angle_z,
+            linear_velocity: b.linear_velocity,
+            angular_velocity_z: b.angular_velocity_z,
+            mass: b.mass,
+            friction: b.friction,
+            restitution: b.restitution,
+            linear_damping: b.linear_damping,
+            angular_damping: b.angular_damping,
+            ccd: b.ccd,
+        }
+    }
+}
+
+impl From<BoxInput> for BoxSpec {
+    fn from(b: BoxInput) -> Self {
+        Self {
+            center: b.center,
+            half_extents: b.half_extents,
+            angle_z: b.angle_z,
+            linear_velocity: b.linear_velocity,
+            angular_velocity_z: b.angular_velocity_z,
+            mass: b.mass,
+            friction: b.friction,
+            restitution: b.restitution,
+            linear_damping: b.linear_damping,
+            angular_damping: b.angular_damping,
+            ccd: b.ccd,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ScenarioInput {
+    seed: u64,
+    gravity: [f32; 3],
+    floor_half_extents: [f32; 3],
+    floor_friction: f32,
+    floor_restitution: f32,
+    solver_iterations: usize,
+    boxes: Vec<BoxInput>,
+}
+
+impl Default for ScenarioInput {
+    fn default() -> Self {
+        let s = Scenario::default();
+        Self {
+            seed: s.seed,
+            gravity: s.gravity,
+            floor_half_extents: s.floor_half_extents,
+            floor_friction: s.floor_friction,
+            floor_restitution: s.floor_restitution,
+            solver_iterations: s.solver_iterations,
+            boxes: vec![BoxInput::default()],
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepInput {
+    #[serde(default = "one")]
+    steps: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct ConfigureInput {
+    gravity: Option<[f32; 3]>,
+    timestep_seconds: Option<f64>,
+    solver_iterations: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoxPropertiesInput {
+    id: usize,
+    friction: Option<f32>,
+    restitution: Option<f32>,
+    linear_damping: Option<f32>,
+    angular_damping: Option<f32>,
+    ccd: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StateInput {
+    include_boxes: bool,
+}
+
+impl Default for StateInput {
+    fn default() -> Self {
+        Self {
+            include_boxes: true,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ContactsInput {
+    limit: usize,
+}
+
+impl Default for ContactsInput {
+    fn default() -> Self {
+        Self { limit: 256 }
+    }
+}
+
+fn vec3_schema(description: &str) -> Value {
+    json!({
+        "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3,
+        "description": description
+    })
+}
+
+fn box_properties_schema() -> Value {
+    json!({
+        "center": vec3_schema("Initial centre in metres; default [0, 2, 0]."),
+        "half_extents": vec3_schema("Half extents in metres, each > 0; default [0.5, 0.5, 0.5]."),
+        "angle_z": { "type": "number", "description": "Initial rotation about Z in radians." },
+        "linear_velocity": vec3_schema("Initial velocity in m/s; Z must be 0."),
+        "angular_velocity_z": { "type": "number", "description": "Initial angular velocity about Z in rad/s." },
+        "mass": { "type": "number", "exclusiveMinimum": 0, "description": "Mass in kg; default 1." },
+        "friction": { "type": "number", "minimum": 0, "description": "Default 0.5." },
+        "restitution": { "type": "number", "minimum": 0, "maximum": 1 },
+        "linear_damping": { "type": "number", "minimum": 0 },
+        "angular_damping": { "type": "number", "minimum": 0 },
+        "ccd": { "type": "boolean", "description": "Continuous collision detection." }
+    })
+}
+
+/// MCP tool definitions advertised by `tools/list`.
+pub fn tool_definitions() -> Value {
+    let box_schema = json!({
+        "type": "object", "properties": box_properties_schema(), "additionalProperties": false
+    });
+    json!([
+        {
+            "name": "sim_create",
+            "description": "Replace the simulation with a new scenario. Omitted fields use defaults; omitting boxes creates one default box. Reset reconstructs this scenario.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "seed": { "type": "integer", "minimum": 0, "description": "Opaque scenario identifier; no randomness is applied." },
+                    "gravity": vec3_schema("World gravity in m/s²; default [0, -9.81, 0]."),
+                    "floor_half_extents": vec3_schema("Static floor half extents; its top stays at Y=0. Default [20, 0.5, 20]."),
+                    "floor_friction": { "type": "number", "minimum": 0 },
+                    "floor_restitution": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "solver_iterations": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Default 8." },
+                    "boxes": { "type": "array", "items": box_schema, "maxItems": MAX_BOXES }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_reset",
+            "description": "Rebuild the current scenario, discarding runtime-added boxes, live parameter changes and any fault.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "sim_step",
+            "description": "Advance exactly N fixed steps and return validation metrics over the run: maximum floor penetration, maximum |Z| (out-of-plane drift), maximum speed, and final diagnostics.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": { "type": "integer", "minimum": 1, "maximum": MAX_STEPS_PER_CALL, "description": "Default 1." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_state",
+            "description": "Return diagnostics, floor state and, optionally, every box's pose, velocities, sleep state and AABB bottom.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "include_boxes": { "type": "boolean", "description": "Default true." } },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_add_box",
+            "description": "Add a dynamic box restricted to the XY plane. Runtime boxes are discarded by sim_reset.",
+            "inputSchema": box_schema
+        },
+        {
+            "name": "sim_configure",
+            "description": "Change live gravity, fixed timestep or solver iterations. sim_reset restores the scenario values.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "gravity": vec3_schema("World gravity in m/s²."),
+                    "timestep_seconds": { "type": "number", "minimum": 0.0001, "maximum": 1 },
+                    "solver_iterations": { "type": "integer", "minimum": 1, "maximum": 128 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_set_box_properties",
+            "description": "Change a box's live material, damping or CCD. Omitted fields keep their current values.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 0, "description": "Box index from sim_state." },
+                    "friction": { "type": "number", "minimum": 0 },
+                    "restitution": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "linear_damping": { "type": "number", "minimum": 0 },
+                    "angular_damping": { "type": "number", "minimum": 0 },
+                    "ccd": { "type": "boolean" }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_contacts",
+            "description": "Return Rapier manifold contacts from the last step, in world space. Collider handles match sim_state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 0, "maximum": MAX_CONTACTS, "description": "Default 256." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_record",
+            "description": "Start or stop a deterministic command recording (max 10,000 commands and 8 MiB). Starting resets to the current scenario baseline; the returned recording includes that scenario and the engine version.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "stop"] }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_replay",
+            "description": "Replay a sim_record result atomically and return the final state plus its FNV-1a 64-bit hash. Replay requires the same engine version.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "recording": { "type": "object" }
+                },
+                "required": ["recording"],
+                "additionalProperties": false
+            }
+        }
+    ])
+}
+
+fn tool_names() -> Vec<String> {
+    tool_definitions()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn pose_json(p: &Pose) -> Value {
+    json!({ "translation": p.translation, "rotation": p.rotation })
+}
+
+fn diagnostics_json(d: &Diagnostics) -> Value {
+    json!({
+        "steps": d.steps,
+        "simulated_seconds": d.simulated_seconds,
+        "timestep_seconds": d.timestep_seconds,
+        "solver_iterations": d.solver_iterations,
+        "bodies": d.bodies,
+        "colliders": d.colliders,
+        "active_contacts": d.active_contacts,
+        "islands": d.islands,
+        "fault": fault_json(&d.fault),
+    })
+}
+
+fn box_json(index: usize, s: &BoxState) -> Value {
+    json!({
+        "id": index,
+        "pose": pose_json(&s.pose),
+        "linear_velocity": s.linear_velocity,
+        "angular_velocity": s.angular_velocity,
+        "linear_acceleration": s.linear_acceleration,
+        "sleeping": s.sleeping,
+        "half_extents": s.half_extents,
+        "bottom_y": s.bottom_y,
+        "collider": s.collider_handle,
+    })
+}
+
+fn norm(v: [f32; 3]) -> f32 {
+    v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
+/// One MCP server session owning a single simulation.
+pub struct Server {
+    sim: Simulation,
+    recording: Option<Recording>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Recording {
+    schema_version: u32,
+    engine_version: String,
+    initial_scenario: Value,
+    commands: Vec<RecordedCommand>,
+    #[serde(skip)]
+    encoded_bytes: usize,
+    #[serde(skip)]
+    invalidated: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecordedCommand {
+    name: String,
+    arguments: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordInput {
+    action: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayInput {
+    recording: Recording,
+}
+
+const RECORDABLE_TOOLS: [&str; 6] = [
+    "sim_create",
+    "sim_reset",
+    "sim_step",
+    "sim_add_box",
+    "sim_configure",
+    "sim_set_box_properties",
+];
+
+impl Default for Server {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Server {
+    pub fn new() -> Self {
+        Self {
+            sim: Simulation::new(Scenario::default()).expect("default scenario is valid"),
+            recording: None,
+        }
+    }
+
+    /// Handles one stdio line; returns the serialized response, if any.
+    pub fn handle_line(&mut self, line: &str) -> Option<String> {
+        if line.trim().is_empty() {
+            return None;
+        }
+        let response = match serde_json::from_str::<Value>(line) {
+            Ok(message) => self.handle(message)?,
+            Err(e) => rpc_error(Value::Null, JSONRPC_PARSE_ERROR, &e.to_string()),
+        };
+        Some(response.to_string())
+    }
+
+    /// Handles one parsed JSON-RPC message. Notifications and responses yield `None`.
+    pub fn handle(&mut self, message: Value) -> Option<Value> {
+        let Some(object) = message.as_object() else {
+            return Some(rpc_error(
+                Value::Null,
+                JSONRPC_INVALID_REQUEST,
+                "expected a single JSON-RPC object; batches are not supported",
+            ));
+        };
+        let id = object.get("id").cloned();
+        let Some(method) = object.get("method").and_then(Value::as_str) else {
+            return id.map(|id| rpc_error(id, JSONRPC_INVALID_REQUEST, "missing method"));
+        };
+        // Notifications (e.g. notifications/initialized) need no response.
+        let id = id?;
+        let params = object.get("params").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => Ok(initialize_result(&params)),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+            "tools/call" => self.tools_call(&params),
+            _ => Err((
+                JSONRPC_METHOD_NOT_FOUND,
+                format!("method not found: {method}"),
+            )),
+        };
+        Some(match result {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err((code, message)) => rpc_error(id, code, &message),
+        })
+    }
+
+    fn tools_call(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let name = params["name"]
+            .as_str()
+            .ok_or((JSONRPC_INVALID_PARAMS, "missing tool name".to_owned()))?;
+        if !tool_names().iter().any(|n| n == name) {
+            return Err((JSONRPC_INVALID_PARAMS, format!("unknown tool: {name}")));
+        }
+        let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+        Ok(match self.call_tool(name, arguments) {
+            Ok(value) => json!({
+                "content": [{ "type": "text", "text": value.to_string() }],
+                "structuredContent": value,
+                "isError": false
+            }),
+            Err(error) => {
+                let value = error.to_json();
+                json!({
+                    "content": [{ "type": "text", "text": value.to_string() }],
+                    "structuredContent": value,
+                    "isError": true
+                })
+            }
+        })
+    }
+
+    /// Executes a tool directly; useful for tests and in-process hosts.
+    pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, ToolError> {
+        if name == "sim_record" {
+            return self.record(parse(arguments)?);
+        }
+        if name == "sim_replay" {
+            return self.replay(parse(arguments)?);
+        }
+        let recordable = RECORDABLE_TOOLS.contains(&name);
+        if recordable && let Some(recording) = &self.recording {
+            if recording.commands.len() >= MAX_RECORDED_COMMANDS {
+                return Err(ToolError::new(
+                    "limit_exceeded",
+                    format!("recording is limited to {MAX_RECORDED_COMMANDS} commands"),
+                ));
+            }
+            let command_bytes = serde_json::to_vec(&arguments)
+                .map_err(|error| ToolError::new("invalid_arguments", error.to_string()))?
+                .len()
+                .saturating_add(name.len())
+                .saturating_add(RECORDED_COMMAND_ENVELOPE_BYTES);
+            if recording.encoded_bytes.saturating_add(command_bytes) > MAX_RECORDING_BYTES {
+                return Err(ToolError::new(
+                    "limit_exceeded",
+                    format!("recording is limited to {MAX_RECORDING_BYTES} bytes"),
+                ));
+            }
+        }
+        let record_arguments = arguments.clone();
+        let result = match name {
+            "sim_create" => self.create(parse(arguments)?),
+            "sim_reset" => {
+                parse::<Empty>(arguments)?;
+                self.sim.reset();
+                Ok(self.state(false))
+            }
+            "sim_step" => self.step(parse(arguments)?),
+            "sim_state" => {
+                let input: StateInput = parse(arguments)?;
+                Ok(self.state(input.include_boxes))
+            }
+            "sim_add_box" => self.add_box(parse(arguments)?),
+            "sim_configure" => self.configure(parse(arguments)?),
+            "sim_set_box_properties" => self.set_box_properties(parse(arguments)?),
+            "sim_contacts" => self.contacts(parse(arguments)?),
+            _ => Err(ToolError::new(
+                "unknown_tool",
+                format!("unknown tool: {name}"),
+            )),
+        };
+        if recordable && let Some(recording) = &mut self.recording {
+            match &result {
+                Ok(_) => {
+                    let command_bytes = serde_json::to_vec(&record_arguments)
+                        .map_or(0, |bytes| bytes.len())
+                        .saturating_add(name.len())
+                        .saturating_add(RECORDED_COMMAND_ENVELOPE_BYTES);
+                    recording.encoded_bytes = recording.encoded_bytes.saturating_add(command_bytes);
+                    recording.commands.push(RecordedCommand {
+                        name: name.to_owned(),
+                        arguments: record_arguments,
+                    });
+                }
+                Err(error) => {
+                    recording.invalidated = Some(format!(
+                        "A mutating command failed ({name}: {}); start a new recording.",
+                        error.code
+                    ));
+                }
+            }
+        }
+        result
+    }
+
+    fn record(&mut self, input: RecordInput) -> Result<Value, ToolError> {
+        match input.action.as_str() {
+            "start" => {
+                if self.recording.is_some() {
+                    return Err(ToolError::new(
+                        "recording_active",
+                        "stop the active recording before starting another",
+                    ));
+                }
+                let initial_scenario = scenario_json(self.sim.scenario());
+                let encoded_bytes = serde_json::to_vec(&initial_scenario)
+                    .map_err(|error| ToolError::new("internal_error", error.to_string()))?
+                    .len()
+                    .saturating_add(RECORDING_ENVELOPE_BYTES);
+                if encoded_bytes > MAX_RECORDING_BYTES {
+                    return Err(ToolError::new(
+                        "limit_exceeded",
+                        format!("recording is limited to {MAX_RECORDING_BYTES} bytes"),
+                    ));
+                }
+                self.sim.reset();
+                self.recording = Some(Recording {
+                    schema_version: 1,
+                    engine_version: flex_physics::ENGINE_VERSION.to_owned(),
+                    initial_scenario,
+                    commands: Vec::new(),
+                    encoded_bytes,
+                    invalidated: None,
+                });
+                Ok(json!({
+                    "recording": true,
+                    "engine_version": flex_physics::ENGINE_VERSION,
+                    "state": self.state(true),
+                }))
+            }
+            "stop" => {
+                let recording = self.recording.take().ok_or_else(|| {
+                    ToolError::new("recording_inactive", "no active recording to stop")
+                })?;
+                if let Some(reason) = recording.invalidated.as_ref() {
+                    return Err(ToolError::new("recording_invalidated", reason.clone()));
+                }
+                serde_json::to_value(recording)
+                    .map_err(|error| ToolError::new("internal_error", error.to_string()))
+            }
+            _ => Err(ToolError::new(
+                "invalid_arguments",
+                "action must be 'start' or 'stop'",
+            )),
+        }
+    }
+
+    fn replay(&mut self, input: ReplayInput) -> Result<Value, ToolError> {
+        let recording = input.recording;
+        if recording.schema_version != 1 {
+            return Err(ToolError::new(
+                "unsupported_recording",
+                "recording schema_version must be 1",
+            ));
+        }
+        if recording.engine_version != flex_physics::ENGINE_VERSION {
+            return Err(ToolError::new(
+                "engine_version_mismatch",
+                format!(
+                    "recording requires engine {}; current engine is {}",
+                    recording.engine_version,
+                    flex_physics::ENGINE_VERSION
+                ),
+            ));
+        }
+        if recording.commands.len() > MAX_RECORDED_COMMANDS {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!("recording is limited to {MAX_RECORDED_COMMANDS} commands"),
+            ));
+        }
+        let recording_bytes = serde_json::to_vec(&recording)
+            .map_err(|error| ToolError::new("invalid_recording", error.to_string()))?
+            .len();
+        if recording_bytes > MAX_RECORDING_BYTES {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!("recording is limited to {MAX_RECORDING_BYTES} bytes"),
+            ));
+        }
+        if self.recording.is_some() {
+            return Err(ToolError::new(
+                "recording_active",
+                "stop the active recording before replay",
+            ));
+        }
+        let mut replay = Server::new();
+        replay.call_tool("sim_create", recording.initial_scenario)?;
+        for (index, command) in recording.commands.iter().enumerate() {
+            if !RECORDABLE_TOOLS.contains(&command.name.as_str()) {
+                return Err(ToolError {
+                    code: "invalid_recording",
+                    message: format!("command {index} is not replayable"),
+                    data: None,
+                });
+            }
+            if let Err(mut error) = replay.call_tool(&command.name, command.arguments.clone()) {
+                error.data = Some(json!({ "command_index": index }));
+                return Err(error);
+            }
+        }
+        let final_state = replay.state(true);
+        let final_state_hash = state_hash(&final_state);
+        self.sim = replay.sim;
+        self.recording = None;
+        Ok(json!({
+            "commands_replayed": recording.commands.len(),
+            "engine_version": flex_physics::ENGINE_VERSION,
+            "final_state_hash": final_state_hash,
+            "hash_algorithm": "fnv1a64",
+            "final_state": final_state,
+        }))
+    }
+
+    fn box_id(&self, index: usize) -> Result<BoxId, ToolError> {
+        self.sim
+            .box_ids()
+            .nth(index)
+            .ok_or_else(|| physics_error(&PhysicsError::UnknownBox))
+    }
+
+    fn state(&self, include_boxes: bool) -> Value {
+        let floor = self.sim.floor_state();
+        let mut state = json!({
+            "seed": self.sim.scenario().seed,
+            "gravity": self.sim.gravity(),
+            "box_count": self.sim.box_ids().count(),
+            "diagnostics": diagnostics_json(&self.sim.diagnostics()),
+            "floor": {
+                "pose": pose_json(&floor.pose),
+                "half_extents": floor.properties.half_extents,
+                "friction": floor.properties.friction,
+                "restitution": floor.properties.restitution,
+                "collider": floor.collider_handle,
+            },
+        });
+        if include_boxes {
+            let boxes: Vec<Value> = self
+                .sim
+                .box_ids()
+                .enumerate()
+                .filter_map(|(i, id)| self.sim.box_state(id).ok().map(|s| box_json(i, &s)))
+                .collect();
+            state["boxes"] = Value::Array(boxes);
+        }
+        state
+    }
+
+    fn create(&mut self, input: ScenarioInput) -> Result<Value, ToolError> {
+        if input.boxes.len() > MAX_BOXES {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!("at most {MAX_BOXES} boxes"),
+            ));
+        }
+        let scenario = Scenario {
+            seed: input.seed,
+            gravity: input.gravity,
+            floor_half_extents: input.floor_half_extents,
+            floor_friction: input.floor_friction,
+            floor_restitution: input.floor_restitution,
+            solver_iterations: input.solver_iterations,
+            boxes: input.boxes.into_iter().map(BoxSpec::from).collect(),
+        };
+        self.sim = Simulation::new(scenario).map_err(|e| physics_error(&e))?;
+        Ok(self.state(true))
+    }
+
+    fn step(&mut self, input: StepInput) -> Result<Value, ToolError> {
+        if !(1..=MAX_STEPS_PER_CALL).contains(&input.steps) {
+            return Err(ToolError::new(
+                "invalid_arguments",
+                format!("steps must be between 1 and {MAX_STEPS_PER_CALL}"),
+            ));
+        }
+        let floor_top = {
+            let floor = self.sim.floor_state();
+            floor.pose.translation[1] + floor.properties.half_extents[1]
+        };
+        let ids: Vec<BoxId> = self.sim.box_ids().collect();
+        let mut max_penetration = 0.0f32;
+        let mut max_abs_z = 0.0f32;
+        let mut max_speed = 0.0f32;
+        let mut completed = 0u32;
+        let mut failure = None;
+        for _ in 0..input.steps {
+            if let Err(e) = self.sim.advance_steps(1) {
+                failure = Some(e);
+                break;
+            }
+            completed += 1;
+            for id in &ids {
+                if let Ok(s) = self.sim.box_state(*id) {
+                    max_penetration = max_penetration.max(floor_top - s.bottom_y);
+                    max_abs_z = max_abs_z.max(s.pose.translation[2].abs());
+                    max_speed = max_speed.max(norm(s.linear_velocity));
+                }
+            }
+        }
+        let report = json!({
+            "steps_requested": input.steps,
+            "steps_completed": completed,
+            "max_penetration_m": max_penetration,
+            "max_abs_z_m": max_abs_z,
+            "max_speed_mps": max_speed,
+            "diagnostics": diagnostics_json(&self.sim.diagnostics()),
+        });
+        match failure {
+            None => Ok(report),
+            Some(e) => {
+                let mut error = physics_error(&e);
+                error.data = Some(report);
+                Err(error)
+            }
+        }
+    }
+
+    fn add_box(&mut self, input: BoxInput) -> Result<Value, ToolError> {
+        if self.sim.box_ids().count() >= MAX_BOXES {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!("at most {MAX_BOXES} boxes"),
+            ));
+        }
+        self.sim
+            .add_box(input.into())
+            .map_err(|e| physics_error(&e))?;
+        let index = self.sim.box_ids().count() - 1;
+        let state = self
+            .sim
+            .box_state(self.box_id(index)?)
+            .map_err(|e| physics_error(&e))?;
+        Ok(box_json(index, &state))
+    }
+
+    fn configure(&mut self, input: ConfigureInput) -> Result<Value, ToolError> {
+        // Validate everything before mutating so a rejected call changes nothing.
+        if let Some(g) = input.gravity
+            && !g.iter().all(|v| v.is_finite())
+        {
+            return Err(physics_error(&PhysicsError::InvalidConfiguration));
+        }
+        if let Some(t) = input.timestep_seconds
+            && !(flex_physics::MIN_STEP_SECONDS..=flex_physics::MAX_STEP_SECONDS).contains(&t)
+        {
+            return Err(physics_error(&PhysicsError::InvalidConfiguration));
+        }
+        if let Some(n) = input.solver_iterations
+            && !(1..=flex_physics::MAX_SOLVER_ITERATIONS).contains(&n)
+        {
+            return Err(physics_error(&PhysicsError::InvalidConfiguration));
+        }
+        if let Some(g) = input.gravity {
+            self.sim.set_gravity(g).map_err(|e| physics_error(&e))?;
+        }
+        if let Some(t) = input.timestep_seconds {
+            self.sim.set_timestep(t).map_err(|e| physics_error(&e))?;
+        }
+        if let Some(n) = input.solver_iterations {
+            self.sim
+                .set_solver_iterations(n)
+                .map_err(|e| physics_error(&e))?;
+        }
+        Ok(self.state(false))
+    }
+
+    fn set_box_properties(&mut self, input: BoxPropertiesInput) -> Result<Value, ToolError> {
+        let id = self.box_id(input.id)?;
+        let current = self.sim.box_properties(id).map_err(|e| physics_error(&e))?;
+        let properties = BoxProperties {
+            friction: input.friction.unwrap_or(current.friction),
+            restitution: input.restitution.unwrap_or(current.restitution),
+            linear_damping: input.linear_damping.unwrap_or(current.linear_damping),
+            angular_damping: input.angular_damping.unwrap_or(current.angular_damping),
+            ccd: input.ccd.unwrap_or(current.ccd),
+        };
+        self.sim
+            .set_box_properties(id, properties)
+            .map_err(|e| physics_error(&e))?;
+        Ok(json!({
+            "id": input.id,
+            "friction": properties.friction,
+            "restitution": properties.restitution,
+            "linear_damping": properties.linear_damping,
+            "angular_damping": properties.angular_damping,
+            "ccd": properties.ccd,
+        }))
+    }
+
+    fn contacts(&self, input: ContactsInput) -> Result<Value, ToolError> {
+        if input.limit > MAX_CONTACTS {
+            return Err(ToolError::new(
+                "invalid_arguments",
+                format!("limit must be at most {MAX_CONTACTS}"),
+            ));
+        }
+        let all = self.sim.debug_contacts();
+        let contacts: Vec<Value> = all
+            .iter()
+            .take(input.limit)
+            .map(|c| {
+                json!({
+                    "collider1": c.collider1,
+                    "collider2": c.collider2,
+                    "normal": c.normal,
+                    "point1": c.point1,
+                    "point2": c.point2,
+                    "signed_distance": c.signed_distance,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "total": all.len(),
+            "truncated": all.len() > contacts.len(),
+            "contacts": contacts,
+        }))
+    }
+}
+
+fn scenario_json(scenario: &Scenario) -> Value {
+    json!({
+        "seed": scenario.seed,
+        "gravity": scenario.gravity,
+        "floor_half_extents": scenario.floor_half_extents,
+        "floor_friction": scenario.floor_friction,
+        "floor_restitution": scenario.floor_restitution,
+        "solver_iterations": scenario.solver_iterations,
+        "boxes": scenario.boxes.iter().map(|b| json!({
+            "center": b.center,
+            "half_extents": b.half_extents,
+            "angle_z": b.angle_z,
+            "linear_velocity": b.linear_velocity,
+            "angular_velocity_z": b.angular_velocity_z,
+            "mass": b.mass,
+            "friction": b.friction,
+            "restitution": b.restitution,
+            "linear_damping": b.linear_damping,
+            "angular_damping": b.angular_damping,
+            "ccd": b.ccd,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn state_hash(state: &Value) -> String {
+    let bytes = serde_json::to_vec(state).expect("JSON state serialization is infallible");
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    format!("{hash:016x}")
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+fn initialize_result(params: &Value) -> Value {
+    let requested = params["protocolVersion"].as_str();
+    let version = requested
+        .filter(|v| PROTOCOL_VERSIONS.contains(v))
+        .unwrap_or(PROTOCOL_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": { "tools": { "listChanged": false } },
+        "serverInfo": { "name": "flex-mcp", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": INSTRUCTIONS,
+    })
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
