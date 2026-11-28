@@ -1,6 +1,8 @@
 //! An isolated, deliberately small 3D active-ragdoll experiment.
 use rapier3d::prelude::*;
 
+pub mod spatial;
+
 pub const SEED: u64 = 0x5eed;
 pub const STEPS: usize = 1_200;
 const DT: f32 = 1.0 / 60.0;

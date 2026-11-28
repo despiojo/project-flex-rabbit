@@ -89,11 +89,11 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-017 | Evaluate an active ragdoll built from rigid body segments and revolute/spherical impulse joints whose axes are explicit. | Partial: revolute joints evaluated; spherical joints not evaluated. | 2026-11-28 |
-| TASK-018 | Evaluate optional procedural targets for stance, balance, landing, reach, recoil, and recovery using spring-damper constraints. | Partial: neutral stance and shoulder targets evaluated; balance, landing and spatial reach remain unevaluated. | 2026-11-28 |
+| TASK-017 | Evaluate an active ragdoll built from rigid body segments and revolute/spherical impulse joints whose axes are explicit. | Yes: revolute leg joints and a spherical shoulder evaluated in isolated scenarios. | 2026-11-28 |
+| TASK-018 | Evaluate optional procedural targets for stance, balance, landing, reach, recoil, and recovery using spring-damper constraints. | Partial: bounded targets and ablations evaluated; the character falls, does not reach the target, and does not recover standing. | 2026-11-28 |
 | TASK-019 | If evaluated, apply animated pose targets as forces/targets rather than by directly overriding simulated rigid-body transforms. | Yes: bounded joint motors, no transform overrides. | 2026-11-28 |
 | TASK-020 | If evaluated, tune bounded elasticity for expressive motion and document reset behavior for instability. | Partial: bounded motors and reset evaluated; expressive motion and systematic tuning remain unverified. | 2026-11-28 |
-| TASK-021 | If evaluated, record lateral behavior and any depth, roll, yaw, or out-of-plane drift; do not block rigid-body foundation acceptance on this experiment. | Yes: recorded in crates\ragdoll\README.md; depth drift is substantial. | 2026-11-28 |
+| TASK-021 | If evaluated, record lateral behavior and any depth, roll, yaw, or out-of-plane drift; do not block rigid-body foundation acceptance on this experiment. | Yes: recorded in crates\ragdoll\README.md; the 3D experiment reaches 0.573 m depth drift. | 2026-11-28 |
 
 ### Implementation Phase 6
 

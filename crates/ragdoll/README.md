@@ -24,7 +24,7 @@ las mediciones. Perfil `dev` en Windows MSVC, Rust 1.99.1, feature
 `enhanced-determinism`, sin feature `parallel`; no se ha probado identidad
 entre plataformas, compiladores, perfiles o versiones.
 
-## Escenario y control
+## Primer escenario: bisagras
 
 Seis cuboides dinámicos (torso, dos muslos, dos espinillas y un brazo),
 suelo fijo, gravedad `(0, -9.81, 0)`, 1.200 pasos de 1/60 s y semilla 24301.
@@ -48,12 +48,12 @@ de resorte-amortiguador, no posiciones impuestas ni garantía de seguimiento.
 - **Alcance, retroceso y retorno:** se probó la respuesta angular del hombro
   a esa secuencia. No hay un objetivo espacial de mano, fuerza externa de
   retroceso, ni recuperación del equilibrio o de la postura de pie.
-- **Equilibrio y aterrizaje:** no se evaluaron control de equilibrio ni
+- **Equilibrio y aterrizaje:** en este primer escenario no se evaluaron control de equilibrio ni
   objetivos adaptados al contacto/aterrizaje. La caída inicial no demuestra
-  un aterrizaje controlado. Tampoco se evaluaron articulaciones esféricas,
+  un aterrizaje controlado. En este escenario tampoco se evaluaron articulaciones esféricas,
   locomoción, expresividad visual ni ajuste sistemático de parámetros.
 
-## Resultados observados
+### Resultados observados
 
 En el escenario anterior, sin cuarentenas ni estados no finitos, la velocidad
 lineal máxima fue 3,534144 m/s. Dos ejecuciones dieron deriva máxima entre
@@ -79,3 +79,109 @@ reconstruye todo el mundo y repite la semilla, sin corregir la simulación
 mediante teletransportes. La prueba inyecta NaN en velocidad, verifica la
 detención y reconstrucción; otra compara la ejecución tras reset. Estos límites
 son guardas diagnósticas, no criterios de aceptación física generales.
+
+## Segundo escenario: hombro esférico y objetivos 3D
+
+Se conservan los seis cuerpos, suelo, gravedad, parámetros, semilla, duración
+y filtros de colisión anteriores. Las cuatro articulaciones de las piernas
+siguen siendo bisagras Z; el hombro ahora es **impulse spherical**, con marcos
+locales de orientación identidad explícita en ambos cuerpos y motores/limites
+en AngX, AngY y AngZ. Cada eje tiene límites configurados ±0,8 rad, rigidez
+20, amortiguación 4 y par máximo 8 N·m. La orientación y el desplazamiento
+globales no se bloquean. Los límites son restricciones del solver, no una
+garantía de cada componente del vector de rotación acoplado.
+
+El programa ejecuta el escenario con estos controles, otro con todos ellos
+desactivados (pero con motores articulares neutros), otra ejecución controlada
+sin impulso de retroceso y otras tres que desactivan individualmente el
+alcance, el aterrizaje o el equilibrio:
+
+- **Equilibrio:** PD de orientación absoluta del torso hacia +Y; par externo
+  `(8 × (arriba × Y) − 2 × velocidad angular)` limitado a 5 N·m de norma,
+  aplicado en cada paso. No es un controlador biomecánico: utiliza un par
+  externo sin reacción y no considera el centro de presión ni el apoyo. La
+  dirección arriba no fija el yaw; solo se amortigua su velocidad angular.
+- **Aterrizaje:** al detectar por primera vez contacto activo del suelo con
+  una espinilla, durante los siguientes 30 pasos los motores apuntan caderas
+  a −0,15 y rodillas a +0,35 rad; después vuelven a cero. La detección usa
+  los contactos calculados en el paso anterior: pueden ser predictivos y no
+  prueban que se haya medido una fuerza de impacto.
+- **Alcance:** al iniciar el paso de índice 180 se fija un punto del mundo
+  inicialmente a `(0,54, 0,30, 0,12)` en coordenadas del torso. Se convierte
+  la dirección hombro-punto a objetivos Y/Z de la esférica, cada uno limitado
+  a ±0,7 rad hasta completar el paso 360; X apunta a cero. Se mide distancia
+  desde el extremo del brazo a ese punto fijo, no una mano articulada.
+- **Retroceso y recuperación:** se aplica al brazo el impulso
+  `(−0,6, 0, 0,15)` N·s al iniciar el paso 361, también en el control sin
+  controladores. En el caso controlado, durante 60 pasos el objetivo Z es
+  −0,35 rad, seguido de una vuelta a cero; el PD de torso continúa. La variante
+  sin impulso mantiene exactamente la misma secuencia de objetivos.
+
+Todos los objetivos cambian motores o fuerzas; no se sobrescriben posiciones
+ni rotaciones físicas. En el control sin controladores se calcula el punto
+del alcance para medirlo, pero no se aplica el objetivo. Como cada ejecución
+lo fija a partir de su propia postura al paso 180, sus puntos difieren: no
+debe interpretarse la comparación de distancias como un ensayo controlado
+con un mismo objetivo espacial. La ejecución sin alcance mantiene idénticos
+equilibrio y aterrizaje y difiere solo en el objetivo de alcance; parte
+del mismo estado en el paso 180 y usa exactamente el mismo punto. La
+comparación global también cambia simultáneamente equilibrio, aterrizaje y
+alcance; las otras variantes aíslan cada control, pero siguen siendo un solo
+escenario y no demuestran robustez general.
+
+### Mediciones observadas
+
+Mismo fork, toolchain y perfil indicados arriba. Con controladores activos,
+dos ejecuciones de 1.200 pasos tienen deriva máxima final **0 m**; las pruebas
+comparan todos los estados en cada paso y el informe completo tras reset.
+También se verificó la repetición del control sin controladores. Ningún paso
+de ambas ejecuciones disparó las guardas de velocidad/estado o cuarentena.
+Esto es estabilidad numérica observada durante 20 s, no estabilidad postural
+ni validación general.
+
+| Medida | Controladores activos | Desactivados |
+|---|---:|---:|
+| Máximo `|z|` de centros | 0,572995 m | 0,838608 m |
+| Máximo `|x − x inicial|` | 2,252260 m | 0,990919 m |
+| Máximo vector de rotación absoluto X/Y/Z (rad) | 1,473233 / 1,447594 / 2,377925 | 1,598681 / 1,286935 / 1,694942 |
+| Velocidad lineal / angular máxima | 3,414797 m/s / 16,588089 rad/s | 3,359296 m/s / 16,615616 rad/s |
+| Penetración máxima estimada / separación máxima de anclas | 0,003891 m / 0,024512 m | 0,000967 m / 0,023113 m |
+
+La penetración se estima geométricamente frente al plano superior del suelo
+a partir de los cuboides y sus orientaciones; no mide fuerzas. La separación
+de anclas y todos los máximos son sobre cuerpos/articulaciones y pasos, no
+necesariamente simultáneos. El vector de rotación es axis-angle, no Euler.
+La deriva fuera del plano sigue siendo grande y el desplazamiento lateral
+aumenta en la ejecución controlada.
+
+El primer contacto activo apareció en el paso 19, con velocidad Y previa
+del **torso** de −2,897120 m/s en el caso controlado; se enviaron 30 pasos de
+objetivos de aterrizaje. El producto `arriba_torso · Y` fue 0,999962 al
+contacto, 0,715768 treinta pasos después y aproximadamente 0 en el paso
+180; el torso terminó caído, a Y = 0,169914 m. No se demostró equilibrio,
+aterrizaje controlado ni recuperación de pie. El par máximo medido fue
+5,000001 N·m (redondeo `f32`), y el objetivo angular absoluto máximo
+0,385158 rad.
+
+En la variante sin objetivo de aterrizaje, idéntica hasta el contacto,
+el producto vertical del torso en el paso 49 fue 0,691160 frente a 0,715768;
+sus alturas fueron 1,023962 frente a 1,003261 m. Esto evidencia un cambio,
+no una mejora concluyente del aterrizaje. Sin PD de equilibrio el producto fue
+0,356380 en el paso 49 y 0,000680 en el 180; con PD, 0,715768 y 0,000086.
+Ambos parten del mismo estado y acaban caídos; se mantienen los objetivos de
+aterrizaje en ambas variantes.
+
+El error de alcance controlado pasó de 0,480226 a 0,447111 m; sin el objetivo
+de alcance fue 0,446740 m al final, desde el mismo estado y punto iniciales.
+El objetivo cambió el movimiento, pero no mejoró ese error final ni alcanzó
+el punto. Tras el impulso, la velocidad del brazo en el
+paso 361 fue 0,325333 m/s frente a 0,041064 m/s en la variante idéntica sin
+impulso; ambos estados eran iguales antes del impulso. En el paso 600 la
+velocidad fue 0,026226 frente a 0,012693 m/s, sin que eso demuestre recuperación
+de postura. Una prueba verifica que el impulso cambia la velocidad, que los
+objetivos pasan por sus fases y que se mantiene su acotación.
+
+Quedan sin evaluar objetivos de pie realistas con fuerzas internas, contacto
+de pie completo, detección anticipada de aterrizaje, caídas variadas,
+optimización de ganancias, alcance con codo/mano, cargas distintas, mallas,
+auto-colisión, percepción visual y estabilidad prolongada o multiplataforma.
