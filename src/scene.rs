@@ -362,11 +362,15 @@ impl PhysicalScene {
                 );
             }
             if self.debug.centers_of_mass {
-                cross(
-                    &mut lines,
-                    Vec3::from_array(state.center_of_mass),
-                    [1.0, 0.2, 1.0, 1.0],
-                );
+                let center = Vec3::from_array(state.center_of_mass);
+                let rotation = Quat::from_array(state.pose.rotation);
+                for (axis, color) in [
+                    (Vec3::X, [1.0, 0.2, 0.2, 1.0]),
+                    (Vec3::Y, [0.2, 1.0, 0.2, 1.0]),
+                    (Vec3::Z, [0.2, 0.4, 1.0, 1.0]),
+                ] {
+                    line(&mut lines, center, center + rotation * axis * 0.3, color);
+                }
             }
         }
         if self.debug.contacts {
@@ -773,5 +777,24 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("Sin joints"))
         );
+    }
+
+    #[test]
+    fn center_of_mass_frame_follows_body_orientation() {
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.simulation = Simulation::new(Scenario {
+            boxes: vec![BoxSpec {
+                angle_z: std::f32::consts::FRAC_PI_2,
+                ..BoxSpec::default()
+            }],
+            ..Scenario::default()
+        })
+        .unwrap();
+        scene.debug.centers_of_mass = true;
+        let lines = scene.debug_lines().unwrap();
+        assert_eq!(lines.len(), 3);
+        let direction = Vec3::from_array(lines[0].end) - Vec3::from_array(lines[0].start);
+        assert!(direction.x.abs() < 1e-5);
+        assert!((direction.y - 0.3).abs() < 1e-5);
     }
 }
