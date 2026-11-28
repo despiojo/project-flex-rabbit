@@ -145,6 +145,7 @@ pub enum PhysicsError {
     InvalidElapsed,
     UnknownBox,
     NotPaused,
+    InvalidJoint,
     /// Sticky until reset, including a quarantine subsequently rolled back by Rapier.
     InvalidState {
         step: u64,
@@ -202,6 +203,13 @@ pub struct DebugContact {
     pub point1: [f32; 3],
     pub point2: [f32; 3],
     pub signed_distance: f32,
+}
+
+/// Joint anchors transformed into world space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DebugJoint {
+    pub anchor1: [f32; 3],
+    pub anchor2: [f32; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -599,6 +607,46 @@ impl Simulation {
 
     /// Returns Rapier manifold points, not reconstructed or synthetic contact positions.
     /// Contact data is refreshed by a step and can reflect Rapier's contact recycling.
+    pub fn debug_joints(&self) -> Result<Vec<DebugJoint>, PhysicsError> {
+        let anchors = |body1: RigidBodyHandle, body2: RigidBodyHandle, joint: &GenericJoint| {
+            let a = self
+                .world
+                .bodies
+                .get(body1)
+                .ok_or(PhysicsError::InvalidJoint)?;
+            let b = self
+                .world
+                .bodies
+                .get(body2)
+                .ok_or(PhysicsError::InvalidJoint)?;
+            let anchor1 = a.position().transform_point(joint.local_anchor1());
+            let anchor2 = b.position().transform_point(joint.local_anchor2());
+            if !anchor1.is_finite() || !anchor2.is_finite() {
+                return Err(PhysicsError::InvalidJoint);
+            }
+            Ok(DebugJoint {
+                anchor1: anchor1.to_array(),
+                anchor2: anchor2.to_array(),
+            })
+        };
+        let mut joints = Vec::new();
+        for (_, joint) in self.world.impulse_joints.iter() {
+            joints.push(anchors(joint.body1(), joint.body2(), &joint.data)?);
+        }
+        for (_, _, multibody, link) in self.world.multibody_joints.iter() {
+            let parent = link
+                .parent_id()
+                .and_then(|id| multibody.link(id))
+                .ok_or(PhysicsError::InvalidJoint)?;
+            joints.push(anchors(
+                parent.rigid_body_handle(),
+                link.rigid_body_handle(),
+                &link.joint.data,
+            )?);
+        }
+        Ok(joints)
+    }
+
     pub fn debug_contacts(&self) -> Vec<DebugContact> {
         if !self.contacts_valid {
             return Vec::new();
@@ -831,6 +879,48 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joint_debug_anchors_follow_both_joint_sets_and_body_rotations() {
+        let mut sim = Simulation::new(Scenario {
+            boxes: vec![
+                BoxSpec {
+                    center: [1.0, 2.0, 0.0],
+                    angle_z: std::f32::consts::FRAC_PI_2,
+                    ..BoxSpec::default()
+                },
+                BoxSpec {
+                    center: [-1.0, 3.0, 0.0],
+                    ..BoxSpec::default()
+                },
+            ],
+            ..Scenario::default()
+        })
+        .unwrap();
+        assert!(sim.debug_joints().unwrap().is_empty());
+        let joint = RevoluteJointBuilder::new(Vector::Z)
+            .local_anchor1(Vector::new(2.0, 0.5, 0.0))
+            .local_anchor2(Vector::new(0.0, -1.0, 0.0));
+        sim.world
+            .insert_impulse_joint(sim.floor_body, sim.boxes[0].body, joint);
+        let joint = RevoluteJointBuilder::new(Vector::Z)
+            .local_anchor1(Vector::new(0.0, 0.5, 0.0))
+            .local_anchor2(Vector::new(0.0, -1.0, 0.0));
+        sim.world
+            .insert_multibody_joint(sim.floor_body, sim.boxes[1].body, joint)
+            .unwrap();
+        let before = sim.diagnostics();
+        let joints = sim.debug_joints().unwrap();
+        assert_eq!(joints.len(), 2);
+        for (joint, a, b) in [
+            (&joints[0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0]),
+            (&joints[1], [0.0, 0.0, 0.0], [-1.0, 2.0, 0.0]),
+        ] {
+            assert!((Vector::from_array(joint.anchor1) - Vector::from_array(a)).length() < 1e-5);
+            assert!((Vector::from_array(joint.anchor2) - Vector::from_array(b)).length() < 1e-5);
+        }
+        assert_eq!(sim.diagnostics(), before);
+    }
 
     #[test]
     fn non_finite_state_halts_until_reset() {

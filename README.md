@@ -56,7 +56,8 @@ de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
 El escenario inicial usa física 3D con movimiento restringido a XY. El
 inspector modifica parámetros mediante comandos explícitos y permite dibujar
 colliders, contactos, velocidades, sueño y ejes de centros de masa. No hay joints en
-la escena base. El inspector puede guardar y cargar configuraciones con nombre en
+la escena base; para joints de impulso o multibody, el dibujo de depuración
+representa sus anclajes reales y la línea entre ellos. El inspector puede guardar y cargar configuraciones con nombre en
 `recordings` bajo el directorio de trabajo; nunca sobrescribe una grabación
 existente. La semilla es una etiqueta sin generación aleatoria, no se graban
 las cajas añadidas ni el historial de acciones y la selección se limita a la

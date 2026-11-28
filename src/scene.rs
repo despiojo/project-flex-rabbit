@@ -245,11 +245,19 @@ impl PhysicalScene {
             })
             .transpose()?;
         let mut warnings = vec![
-            "Sin joints en este escenario. La semilla es una etiqueta; no se genera aleatoriedad.".to_owned(),
+            "La semilla es una etiqueta; no se genera aleatoriedad.".to_owned(),
             "La grabación en memoria no se guarda automáticamente; se selecciona siempre la primera caja.".to_owned(),
             "Los materiales se aplican al suelo y a todas las cajas; locks por defecto solo a cajas nuevas.".to_owned(),
             "Tiempos de CPU; el paso es un promedio por frame, no tiempo GPU.".to_owned(),
         ];
+        if self
+            .simulation
+            .debug_joints()
+            .map_err(|error| format!("Articulación de depuración inválida: {error:?}"))?
+            .is_empty()
+        {
+            warnings.push("Sin joints en este escenario.".to_owned());
+        }
         if let Some(message) = &self.notice {
             warnings.push(message.clone());
         }
@@ -371,6 +379,7 @@ impl PhysicalScene {
     pub fn debug_lines(&self) -> Result<Vec<DebugLine>, String> {
         let mut lines = Vec::new();
         if !self.debug.colliders
+            && !self.debug.joints
             && !self.debug.contacts
             && !self.debug.sleeping
             && !self.debug.velocities
@@ -427,6 +436,15 @@ impl PhysicalScene {
                 ] {
                     line(&mut lines, center, center + rotation * axis * 0.3, color);
                 }
+            }
+        }
+        if self.debug.joints {
+            for joint in self
+                .simulation
+                .debug_joints()
+                .map_err(|error| format!("Articulación de depuración inválida: {error:?}"))?
+            {
+                joint_lines(&mut lines, joint);
             }
         }
         if self.debug.contacts {
@@ -652,6 +670,15 @@ fn cross(lines: &mut Vec<DebugLine>, point: Vec3, color: [f32; 4]) {
     }
 }
 
+fn joint_lines(lines: &mut Vec<DebugLine>, joint: flex_physics::DebugJoint) {
+    let a = Vec3::from_array(joint.anchor1);
+    let b = Vec3::from_array(joint.anchor2);
+    let color = [0.9, 0.3, 1.0, 1.0];
+    cross(lines, a, color);
+    cross(lines, b, color);
+    line(lines, a, b, color);
+}
+
 fn cuboid_lines(
     lines: &mut Vec<DebugLine>,
     pose: flex_physics::Pose,
@@ -685,6 +712,25 @@ mod tests {
     use super::*;
     use flex_physics::STEP_SECONDS;
     use std::time::Duration;
+
+    #[test]
+    fn joint_debug_lines_show_actual_anchors() {
+        let mut lines = Vec::new();
+        joint_lines(
+            &mut lines,
+            flex_physics::DebugJoint {
+                anchor1: [1.0, 2.0, 3.0],
+                anchor2: [4.0, 5.0, 6.0],
+            },
+        );
+        assert_eq!(lines.len(), 7);
+        assert_eq!(lines[6].start, [1.0, 2.0, 3.0]);
+        assert_eq!(lines[6].end, [4.0, 5.0, 6.0]);
+
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.debug.joints = true;
+        assert!(scene.debug_lines().unwrap().is_empty());
+    }
 
     #[test]
     fn pacing_is_opt_in_and_does_not_change_physics() {
