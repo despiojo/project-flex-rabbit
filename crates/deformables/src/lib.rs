@@ -2,6 +2,8 @@ use rapier3d::prelude::*;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+pub mod lateral;
+
 pub const DT: f32 = 1.0 / 60.0;
 const CENTER: Vector = Vector::new(0.0, 1.5, 0.0);
 const HALF: Vector = Vector::new(1.0, 0.5, 0.5);

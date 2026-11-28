@@ -1,3 +1,4 @@
+use deformables_experiment::lateral::{Disturbance, measure_automatic_tearing, measure_drift};
 use deformables_experiment::{Scenario, benchmark, check_state, cut_in_half, skinned_scene};
 
 fn main() -> Result<(), String> {
@@ -27,5 +28,23 @@ fn main() -> Result<(), String> {
         pieces.len(),
         event.torn_cells.len(),
     );
+
+    for disturbance in [
+        Disturbance::Uniform,
+        Disturbance::Localized,
+        Disturbance::Continuous,
+    ] {
+        for controlled in [false, true] {
+            let measurement = measure_drift(controlled, disturbance, 1.0)?;
+            println!(
+                "Lateral disturbance={disturbance:?} controlled={controlled}: max particle dz {:.6} m, max COM dz {:.6} m, final COM {:?}",
+                measurement.max_particle_z, measurement.max_center_z, measurement.final_center,
+            );
+        }
+    }
+    for enabled in [false, true] {
+        let measurement = measure_automatic_tearing(enabled)?;
+        println!("Automatic tear threshold enabled={enabled}: {measurement:?}");
+    }
     Ok(())
 }
