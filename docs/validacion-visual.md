@@ -25,3 +25,22 @@ que se haya ejecutado ni que el renderer haya superado las comprobaciones.
 Los resultados y archivos de evidencia deben identificar la revisión exacta y
 el escenario. Las comprobaciones de física y determinismo se realizan por
 separado con los umbrales del plan.
+
+## Muestra de ejecución prolongada
+
+En Windows, con la revisión de código `415fde8`, Rust MSVC 1.99.1, perfil
+`debug`, RTX 4090, ventana de 1280×720, una caja y herramientas desactivadas,
+se muestreó el proceso cada 30 segundos durante 300 segundos. La aplicación
+seguía abierta y mostraba la escena al finalizar.
+
+| Métrica del proceso | Inicio | 300 s |
+|---|---:|---:|
+| Memoria privada | 380.289.024 B | 381.231.104 B |
+| Working set | 149.061.632 B | 150.806.528 B |
+| CPU acumulada | 2,281 s | 28,438 s |
+
+El incremento de memoria privada fue 942.080 B; las muestras intermedias no
+mostraron crecimiento sostenido. Esto no mide memoria GPU, FPS ni percentiles
+de frame, y no demuestra que la ventana estuviera visible y presentando durante
+todo el intervalo. La validación completa de frame pacing y recursos sigue
+pendiente.

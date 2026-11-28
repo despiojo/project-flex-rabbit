@@ -52,9 +52,11 @@ en pausa, R reinicia, N añade una caja y Escape cierra la ventana.
 El escenario inicial usa física 3D con movimiento restringido a XY. El
 inspector modifica parámetros mediante comandos explícitos y permite dibujar
 colliders, contactos, velocidades, sueño y ejes de centros de masa. No hay joints en
-la escena base. La grabación de escenario solo vive en memoria, la semilla es
-una etiqueta sin generación aleatoria y la selección se limita a la primera
-caja. La captura de profundidad y el procedimiento visual están en
+la escena base. El inspector puede guardar y cargar configuraciones con nombre en
+`recordings` bajo el directorio de trabajo; nunca sobrescribe una grabación
+existente. La semilla es una etiqueta sin generación aleatoria, no se graban
+las cajas añadidas ni el historial de acciones y la selección se limita a la
+primera caja. La captura de profundidad y el procedimiento visual están en
 [`baseline`](baseline/renderer-depth-baseline.png) y
 [`docs/validacion-visual.md`](docs/validacion-visual.md).
 
