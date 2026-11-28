@@ -1,0 +1,45 @@
+# Instrucciones para agentes
+
+Motor de juego en Rust para Windows: mundo y física 3D (Rapier, fork local
+parcheado), cámara lateral, render wgpu/Vulkan e inspector egui opcional. La
+documentación se escribe en español; el plan en `plan\` está en inglés.
+
+## Entorno
+
+- Toolchain obligatoria: `+1.99.1-x86_64-pc-windows-msvc`. Usa siempre
+  `--locked`.
+- El fork de Rapier no está versionado. Si falta `third_party\rapier`,
+  prepáralo con los comandos de la sección *Física* de `README.md` (tag
+  `v0.36.1`, commit `3406750a…`, parche `friction-harness\solver-final.patch`).
+- Cada crate en `crates\` es su propio workspace con su `Cargo.lock`; pasa
+  `--manifest-path`.
+
+## Validación
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\physics\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\tools\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+```
+
+Ejecuta solo los crates afectados. Los tests de `crates\tools` con
+`--features integration` y la aplicación raíz necesitan Vulkan.
+
+## Herramientas para agentes
+
+- Servidor MCP `flex-motor` (`.mcp.json`, crate `crates\agent`): simulación
+  headless sin GPU. Úsalo para experimentar y validar física.
+- Skill `motor-flex` en `.github\skills\motor-flex`.
+- Necesidades y etapas agentic: `docs\agentic.md`.
+
+## Reglas
+
+- La física tiene la autoridad del estado; render, interpolación y
+  herramientas no lo mutan salvo con comandos explícitos.
+- Diagnóstico y herramientas son opt-in y no cambian el comportamiento normal.
+- No sobrescribas grabaciones ni mediciones existentes.
+- Registra resultados y límites medidos en el README del experimento o en
+  `docs\`; no afirmes lo que no se ha medido.
+- Actualiza `plan\architecture-engine-foundation-1.md` y `docs\agentic.md`
+  cuando cambie el estado de una tarea.

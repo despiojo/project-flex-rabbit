@@ -12,6 +12,11 @@ Los experimentos aislados de [ragdoll](crates/ragdoll/README.md) y
 [deformables](crates/deformables/README.md) documentan resultados y límites.
 El ragdoll no es un requisito de aceptación de la base rígida.
 
+El motor está pensado para ser usado por agentes de IA. Las necesidades y su
+etapa están en [`docs/agentic.md`](docs/agentic.md); el servidor MCP headless
+está en [`crates/agent`](crates/agent/README.md) y las instrucciones para
+agentes en [`AGENTS.md`](AGENTS.md).
+
 ## Física
 
 El arnés independiente de `friction-harness` prueba una corrección local

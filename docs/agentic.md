@@ -1,0 +1,90 @@
+# Motor agentic: necesidades y etapas
+
+El motor debe poder ser usado, inspeccionado y extendido por agentes de IA con
+las mismas garantías que una persona usando el inspector: comandos explícitos,
+validados y aplicados en una frontera segura de simulación. Este documento
+enumera las necesidades y la etapa en la que se aborda cada una. La decisión
+de arquitectura está en [`adr/0005-interfaz-agentic.md`](adr/0005-interfaz-agentic.md).
+
+## Principios
+
+- **Mismo contrato para personas y agentes.** Un agente no tiene acceso
+  privilegiado: usa observaciones inmutables y comandos validados, como
+  `flex-tools`.
+- **Headless primero.** Todo lo que no requiere GPU debe funcionar sin ventana,
+  en CI y en máquinas sin Vulkan.
+- **Datos, no capturas de pantalla.** Las respuestas son JSON estructurado con
+  unidades explícitas; las imágenes complementan, no sustituyen.
+- **Errores accionables.** Cada error tiene un código estable y un mensaje que
+  permite al agente corregir la llamada.
+- **Límites por defecto.** Pasos por llamada, número de cuerpos y E/S están
+  acotados; ampliar capacidades es una decisión explícita.
+
+## Necesidades por etapa
+
+Estado: ✅ hecho, 🚧 en curso, ⏳ pendiente.
+
+### Etapa 0 — Base agentic sobre la simulación headless (ahora)
+
+Depende solo de `flex-physics`, que ya existe y no necesita GPU.
+
+| ID | Necesidad | Entregable | Estado |
+|----|-----------|------------|--------|
+| AG-01 | Instrucciones para agentes: comandos de build/test, toolchain, convenciones y límites del repositorio. | `AGENTS.md` | ✅ |
+| AG-02 | Protocolo de observación y comandos serializable en JSON, con validación y códigos de error estables. | `crates/agent` | ✅ |
+| AG-03 | Servidor MCP por stdio que crea escenarios, avanza pasos, consulta estado, contactos y diagnósticos, y modifica parámetros. | binario `flex-mcp` | ✅ |
+| AG-04 | Métricas de validación agregadas por ejecución (penetración, deriva Z, velocidad máxima, estado inválido) equivalentes a TEST-003/004. | herramienta `sim_step` | ✅ |
+| AG-05 | Registro del servidor MCP en el repositorio para que los clientes lo descubran. | `.mcp.json` | ✅ |
+| AG-06 | Skill reutilizable para preparar el entorno, validar cambios y experimentar con la simulación vía MCP. | `.github/skills/motor-flex/SKILL.md` | ✅ |
+| AG-07 | Tests del protocolo sin GPU que fijen el contrato JSON-RPC/MCP. | `crates/agent/tests` | ✅ |
+
+### Etapa 1 — Control del motor en ejecución
+
+Requiere la aplicación con ventana estable (fases 2–4 del plan).
+
+| ID | Necesidad | Entregable propuesto | Estado |
+|----|-----------|----------------------|--------|
+| AG-10 | Puente IPC local (named pipe en Windows) entre `flex-mcp` y la aplicación en ejecución, reutilizando el mismo protocolo; desactivado por defecto como `--tools`. | `--agent-pipe` | ⏳ |
+| AG-11 | Aplicar comandos del agente en la misma frontera segura que los del inspector, con rechazo y revalidación contra el mundo vivo. | cola de comandos compartida | ⏳ |
+| AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ⏳ |
+| AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ⏳ |
+| AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` | ⏳ |
+
+### Etapa 2 — Escena y contenido editables por agentes
+
+Requiere un formato de escena más allá de cajas (DEP-008 del plan).
+
+| ID | Necesidad | Entregable propuesto | Estado |
+|----|-----------|----------------------|--------|
+| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json` | ⏳ |
+| AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | watcher opcional | ⏳ |
+| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | `resources/list`, `prompts/list` | ⏳ |
+| AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
+| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | herramientas por subsistema | ⏳ |
+
+### Etapa 3 — Extensibilidad: plugins y comportamiento
+
+Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
+
+| ID | Necesidad | Entregable propuesto | Estado |
+|----|-----------|----------------------|--------|
+| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api` | ⏳ |
+| AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | host WASM | ⏳ |
+| AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | API de controladores | ⏳ |
+| AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` | ⏳ |
+| AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | `tools/list_changed` | ⏳ |
+
+### Transversal
+
+| ID | Necesidad | Etapa |
+|----|-----------|-------|
+| AG-T1 | Seguridad: stdio local solamente, sin red, sin E/S de ficheros desde herramientas en etapa 0; límites de pasos y cuerpos. Toda capacidad nueva de escritura se activa explícitamente. | 0 en adelante |
+| AG-T2 | Versionado del protocolo y de las herramientas; cambios incompatibles con nuevo nombre o versión. | 0 en adelante |
+| AG-T3 | Trazabilidad: cada respuesta de estado incluye pasos y tiempo simulado; las grabaciones incluyen versión del motor. | 1 |
+| AG-T4 | CI headless que ejecute los tests del protocolo y de física con el fork parcheado. | 1 |
+| AG-T5 | Observabilidad: registro opcional de llamadas a herramientas en stderr o fichero, nunca en stdout. | 0 en adelante |
+
+## Uso actual
+
+Ver [`crates/agent/README.md`](../crates/agent/README.md) y la skill
+[`motor-flex`](../.github/skills/motor-flex/SKILL.md).
