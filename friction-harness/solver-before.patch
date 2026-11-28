@@ -1,0 +1,184 @@
+diff --git a/src/dynamics/solver/contact_constraint/contact_constraint_element.rs b/src/dynamics/solver/contact_constraint/contact_constraint_element.rs
+index 011d81d..edadf97 100644
+--- a/src/dynamics/solver/contact_constraint/contact_constraint_element.rs
++++ b/src/dynamics/solver/contact_constraint/contact_constraint_element.rs
+@@ -5,7 +5,7 @@ use crate::utils::{AngularInertiaOps, CrossProduct};
+ use crate::utils::{ComponentMul, DotProduct, ScalarType};
+ #[cfg(feature = "block-solver")]
+ use na::Vector2;
+-#[cfg(feature = "block-solver")]
++#[cfg(any(feature = "block-solver", feature = "dim3"))]
+ use simba::simd::SimdValue;
+ 
+ /// How well-conditioned a manifold's 2x2 matrix `K` must be for the block solver to take it
+@@ -13,6 +13,46 @@ use simba::simd::SimdValue;
+ #[cfg(feature = "block-solver")]
+ pub(crate) const BLOCK_SOLVER_MIN_CONDITION: crate::math::Real = 0.01;
+ 
++#[cfg(feature = "dim3")]
++#[inline]
++fn solve_tangent_mass<N: ScalarType>(r: [N; 3], dvel: na::Vector2<N>) -> na::Vector2<N> {
++    let zero = N::zero();
++    let one = N::one();
++    let two = N::splat(2.0);
++    let k12 = r[2] * N::splat(0.5);
++    let scale = r[0]
++        .simd_abs()
++        .simd_max(r[1].simd_abs())
++        .simd_max(k12.simd_abs());
++    let nonzero = scale.simd_gt(zero);
++    let scale = scale.select(nonzero, one);
++    let a = r[0] / scale;
++    let b = k12 / scale;
++    let c = r[1] / scale;
++    let det = a * c - b * b;
++    let largest = (a + c + ((a - c) * (a - c) + two * two * b * b).simd_sqrt()) / two;
++    let invertible = nonzero & det.simd_gt(N::splat(1.0e-6) * largest * largest);
++    let safe_det = det.select(invertible, one);
++    let x = dvel.x / scale;
++    let y = dvel.y / scale;
++    let full = na::vector![(c * x - b * y) / safe_det, (a * y - b * x) / safe_det];
++
++    // Drop the near-null eigenvector rather than applying a diagonal fallback to coupled rows.
++    let positive = nonzero & largest.simd_gt(zero);
++    let safe_largest = largest.select(positive, one);
++    let smallest = (det / safe_largest).simd_max(zero);
++    let gap = largest - smallest;
++    let rank_one = positive & gap.simd_gt(zero);
++    let safe_gap = gap.select(rank_one, one);
++    let factor = one / (safe_gap * safe_largest);
++    let singular = na::vector![
++        ((a - smallest) * x + b * y) * factor,
++        (b * x + (c - smallest) * y) * factor
++    ];
++    let singular = singular.select(rank_one, na::Vector2::zeros());
++    full.select(invertible, singular)
++}
++
+ #[derive(Copy, Clone, Debug)]
+ pub(crate) struct ContactConstraintTangentPart<N: ScalarType> {
+     pub torque_dir1: [N::AngVector; DIM - 1],
+@@ -143,14 +183,7 @@ impl<N: ScalarType> ContactConstraintTangentPart<N> {
+             // `K` the tangent effective-mass matrix. A 1D solve along `dvel` leaves an
+             // orthogonal residual when `K` is anisotropic; iterating it rotates energy between
+             // the tangents and pumps the friction-only mode of large stacks into ejection.
+-            let k11 = self.r[0];
+-            let k22 = self.r[1];
+-            let k12 = self.r[2] * N::splat(0.5);
+-            let inv_det = crate::utils::simd_inv(k11 * k22 - k12 * k12);
+-            let delta_impulse = na::vector![
+-                (k22 * dvel_0 - k12 * dvel_1) * inv_det,
+-                (k11 * dvel_1 - k12 * dvel_0) * inv_det
+-            ];
++            let delta_impulse = solve_tangent_mass(self.r, na::vector![dvel_0, dvel_1]);
+             let new_impulse = self.impulse - delta_impulse;
+             let new_impulse = {
+                 let _disable_fe_except =
+@@ -676,14 +709,7 @@ where
+ 
+         // Exact coupled 2×2 solve — see `ContactConstraintTangentPart::solve`
+         // for why the directional approximation must not be used here.
+-        let k11 = self.r[0];
+-        let k22 = self.r[1];
+-        let k12 = self.r[2] * N::splat(0.5);
+-        let inv_det = crate::utils::simd_inv(k11 * k22 - k12 * k12);
+-        let delta_impulse = na::vector![
+-            (k22 * dvel_0 - k12 * dvel_1) * inv_det,
+-            (k11 * dvel_1 - k12 * dvel_0) * inv_det
+-        ];
++        let delta_impulse = solve_tangent_mass(self.r, na::vector![dvel_0, dvel_1]);
+         let new_impulse = self.impulse - delta_impulse;
+         let new_impulse = {
+             let _disable_fe_except =
+@@ -761,6 +787,60 @@ mod test {
+     use crate::dynamics::solver::SolverVel;
+     use crate::math::{Real, Vector};
+ 
++    #[cfg(feature = "dim3")]
++    #[test]
++    fn tangent_mass_handles_singular_and_scaled_matrices() {
++        let cases = [
++            ([1.0, 0.0, 0.0], [3.0, 7.0], [3.0, 0.0]),
++            ([1.0, 1.0, 2.0], [1.0, 1.0], [0.5, 0.5]),
++            ([1.0, 1.0, 2.0], [1.0, -1.0], [0.0, 0.0]),
++            ([1.0e-25, 1.0e-25, 0.0], [1.0e-25, -1.0e-25], [1.0, -1.0]),
++            ([0.0, 0.0, 0.0], [1.0, 1.0], [0.0, 0.0]),
++            ([1.0, 1.0e-5, 0.0], [1.0, 1.0e-5], [1.0, 1.0]),
++            ([1.0, 1.0e-7, 0.0], [1.0, 1.0e-7], [1.0, 0.0]),
++        ];
++        for (r, rhs, expected) in cases {
++            let result = solve_tangent_mass::<Real>(r, na::vector![rhs[0], rhs[1]]);
++            assert!((result.x - expected[0]).abs() < 1.0e-5, "{r:?}: {result:?}");
++            assert!((result.y - expected[1]).abs() < 1.0e-5, "{r:?}: {result:?}");
++        }
++    }
++
++    #[cfg(feature = "dim3")]
++    #[test]
++    fn coupled_singular_tangent_solve_does_not_oscillate() {
++        let r = [1.0, 1.0, 2.0];
++        let mut velocity = na::vector![1.0, 1.0];
++        for _ in 0..10 {
++            let impulse = solve_tangent_mass::<Real>(r, velocity);
++            velocity -= na::vector![impulse.x + impulse.y, impulse.x + impulse.y];
++            assert!(velocity.x.abs() < 1.0e-5 && velocity.y.abs() < 1.0e-5);
++        }
++    }
++
++    #[cfg(feature = "dim3")]
++    #[test]
++    fn tangent_mass_mixed_simd_lanes() {
++        use crate::math::{SIMD_WIDTH, SimdReal};
++        let matrices = [
++            [1.0, 1.0, 2.0],
++            [2.0, 1.0, 0.0],
++            [0.0, 0.0, 0.0],
++            [1.0, 0.0, 0.0],
++        ];
++        let expected = [[0.5, 0.5], [0.5, 1.0], [0.0, 0.0], [1.0, 0.0]];
++        let r = [
++            SimdReal::from(array![|i| matrices[i % 4][0]]),
++            SimdReal::from(array![|i| matrices[i % 4][1]]),
++            SimdReal::from(array![|i| matrices[i % 4][2]]),
++        ];
++        let result = solve_tangent_mass(r, na::vector![SimdReal::splat(1.0), SimdReal::splat(1.0)]);
++        for i in 0..SIMD_WIDTH {
++            assert!((result.x.extract(i) - expected[i % 4][0]).abs() < 1.0e-5);
++            assert!((result.y.extract(i) - expected[i % 4][1]).abs() < 1.0e-5);
++        }
++    }
++
+     #[cfg(all(feature = "dim2", feature = "block-solver"))]
+     type AngVec = Real;
+     #[cfg(all(feature = "dim3", feature = "block-solver"))]
+diff --git a/src/dynamics/solver/contact_constraint/contact_with_coulomb_friction.rs b/src/dynamics/solver/contact_constraint/contact_with_coulomb_friction.rs
+index 322d1b7..3622143 100644
+--- a/src/dynamics/solver/contact_constraint/contact_with_coulomb_friction.rs
++++ b/src/dynamics/solver/contact_constraint/contact_with_coulomb_friction.rs
+@@ -293,8 +293,9 @@ impl ContactWithCoulombFrictionBuilder {
+                 // TODO PERF: we already applied the inverse inertia to the torque
+                 //            dire before. Could we reuse the value instead of retransforming?
+                 let r2 = SimdReal::splat(2.0)
+-                    * (out_constraint.tangent_part[k].ii_torque_dir1[0]
+-                        .gdot(out_constraint.tangent_part[k].torque_dir1[1])
++                    * (tangents1[0].gdot((poses1.im + poses2.im).component_mul(&tangents1[1]))
++                        + out_constraint.tangent_part[k].ii_torque_dir1[0]
++                            .gdot(out_constraint.tangent_part[k].torque_dir1[1])
+                         + out_constraint.tangent_part[k].ii_torque_dir2[0]
+                             .gdot(out_constraint.tangent_part[k].torque_dir2[1]));
+                 out_constraint.tangent_part[k].r[2] = r2.select(active, SimdReal::zero());
+diff --git a/src/dynamics/solver/contact_constraint/contact_with_twist_friction.rs b/src/dynamics/solver/contact_constraint/contact_with_twist_friction.rs
+index baad269..9fe8fc4 100644
+--- a/src/dynamics/solver/contact_constraint/contact_with_twist_friction.rs
++++ b/src/dynamics/solver/contact_constraint/contact_with_twist_friction.rs
+@@ -376,7 +376,9 @@ impl ContactWithTwistFrictionBuilder<SimdReal> {
+         out_constraint.tangent_part.ii_torque_dir2 = ii_torque_dirs2;
+ 
+         out_constraint.tangent_part.r[2] = SimdReal::splat(2.0)
+-            * (ii_torque_dirs1[0].gdot(torque_dirs1[1]) + ii_torque_dirs2[0].gdot(torque_dirs2[1]));
++            * (tangents1[0].gdot((poses1.im + poses2.im).component_mul(&tangents1[1]))
++                + ii_torque_dirs1[0].gdot(torque_dirs1[1])
++                + ii_torque_dirs2[0].gdot(torque_dirs2[1]));
+ 
+         #[cfg(feature = "block-solver")]
+         {

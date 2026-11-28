@@ -1,0 +1,2 @@
+friction-harness/*.patch -text
+friction-harness/Cargo.lock -text

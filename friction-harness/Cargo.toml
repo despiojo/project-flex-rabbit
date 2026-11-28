@@ -1,0 +1,8 @@
+[package]
+name = "friction-harness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rapier3d = { path = "../third_party/rapier/crates/rapier3d" }

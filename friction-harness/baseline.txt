@@ -1,0 +1,29 @@
+Unpatched local Rapier tag v0.36.1, commit 3406750a38286a0d3c7d0f4be2f9d53153e81d90.
+The fork was clean before this run. Rust 1.99.1-x86_64-pc-windows-msvc, debug profile.
+180 steps at 1/60 s; distances in metres, velocities in m/s.
+
+Initial offline command failed because the clean project-local Cargo cache lacked approx.
+After Cargo obtained the declared dependencies:
+cargo +1.99.1-x86_64-pc-windows-msvc test --manifest-path friction-harness\Cargo.toml -- --nocapture --test-threads=1
+
+Final harness verification on the same baseline:
+  $env:CARGO_HOME='D:\project-flex-rabbit\.cargo-home'
+  $env:CARGO_TARGET_DIR='D:\project-flex-rabbit\target'
+  $env:TEMP='D:\project-flex-rabbit\scratch'
+  $env:TMP=$env:TEMP
+  cargo +1.99.1-x86_64-pc-windows-msvc test --offline --locked --manifest-path friction-harness\Cargo.toml -- --nocapture --test-threads=1
+
+TEST-003-F: friction x=8.999934, vx=3.0; zero friction x=8.999934, vx=3.0. FAIL.
+TEST-004-F: friction downhill=0.78035945, maximum downhill=0.78035945;
+zero friction downhill=11.4414425, maximum downhill=11.4414425. FAIL.
+0.01 kg (impulse 0.03 N s): friction x=8.999934, vx=3.0;
+zero friction x=8.999934, vx=3.0. FAIL.
+20-degree rotation around X, normal Z nonzero, planar locks:
+friction x=0.85573024, vx=5.9519807e-9; zero friction x=8.999934, vx=3.0. PASS.
+Unlocked body: friction x=0.911073, vx=1.1587518e-7;
+zero friction x=8.999934, vx=3.0. PASS.
+
+Result: 2 passed, 3 failed. Every scenario completed 180 steps without
+quarantine, non-finite body state or user forces/torques, or excess locked Z drift.
+The final harness uses maximum absolute ramp projection and enforces the
+unlocked numerical reference within 0.02 m; these additions did not alter fixtures.

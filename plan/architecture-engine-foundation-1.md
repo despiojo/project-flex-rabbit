@@ -1,0 +1,182 @@
+---
+goal: Define the foundation plan for project-flex-rabbit
+version: 1.0
+date_created: 2026-11-28
+last_updated: 2026-11-28
+owner: project-flex-rabbit
+status: 'In Progress'
+tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
+---
+
+# Introduction
+
+![Status: In Progress](https://img.shields.io/badge/status-In%20Progress-yellow)
+
+This plan establishes the architecture and validation sequence for a Windows-first, custom 3D game engine in Rust. Phase 1 documents the workspace and decisions without creating the fork, installing tools, or implementing engine code.
+
+## 1. Requirements & Constraints
+
+- **REQ-001**: The engine shall be written in Rust and use specialized libraries.
+- **REQ-002**: The first supported platform shall be Windows.
+- **REQ-003**: The engine shall represent models and physics in 3D.
+- **REQ-004**: The initial camera shall present a lateral 2.5D view while physics remains 3D.
+- **REQ-005**: The initial simulation shall restrict dynamic motion to a lateral plane using locked translations and rotations.
+- **REQ-006**: Rigid-body physics, joints, active procedural animation, and responsive elasticity shall have priority over visual completeness.
+- **REQ-007**: The roadmap shall progress from rigid bodies toward deformable bodies, destruction, and fluids.
+- **REQ-008**: A Rapier fork shall be retained in-repository or on D: and upstream changes shall be reviewed before integration.
+- **REQ-009**: Keep source, tools, Cargo caches, build outputs, and documentation on D:\project-flex-rabbit when viable; record exceptions.
+- **REQ-010**: The initial Windows build target shall be `x86_64-pc-windows-msvc`.
+- **CON-001**: wgpu, winit, and egui are proposals to evaluate, not final decisions.
+- **CON-002**: Vulkan through wgpu is the proposed Windows-first rendering backend.
+- **CON-003**: An active ragdoll is a proposed character-architecture experiment, not a mandatory initial implementation or acceptance gate.
+- **GUD-001**: Simulation and rendering shall use explicit fixed-step ownership and separate frame/interpolation timing.
+- **GUD-002**: New profiling, diagnostics, and debug rendering shall be opt-in and avoid changing normal behavior.
+- **PAT-001**: Keep physics data, scene data, asset data, rendering data, and tools behind stable internal boundaries.
+
+## 2. Implementation Steps
+
+### Implementation Phase 1
+
+- GOAL-001: Establish a documented, reproducible Windows workspace without implementing the engine runtime.
+
+| Task | Description | Completed | Date |
+|------|-------------|-------------|------|
+| TASK-001 | Confirm the `x86_64-pc-windows-msvc` Rust toolchain, Vulkan runtime/driver, and repository layout; record all host-specific exceptions in D:\project-flex-rabbit\docs\toolchain.md. | Yes | 2026-11-28 |
+| TASK-002 | Create an architecture diagram showing winit, egui, wgpu, scene data, Rapier, procedural animation, and the lateral camera. | Yes | 2026-11-28 |
+| TASK-003 | Define fixed-timestep, interpolation, frame pacing, and 3D-to-lateral-plane conventions in ADR-0002. | Yes | 2026-11-28 |
+| TASK-004 | Record dependency versions, feature flags, and fork/update policy before the first implementation phase. | Partial: fork base provenance reviewed; candidate renderer/tools stack and features await confirmation. |  |
+
+### Implementation Phase 2
+
+- GOAL-002: Render a deterministic scene with wgpu and a winit window.
+
+| Task | Description | Completed | Date |
+|------|-------------|-------------|------|
+| TASK-005 | Define a minimal scene containing a camera, ground plane, and one colored box mesh. |  |  |
+| TASK-006 | Define a wgpu Vulkan-backend probe that reports adapter, device, surface format, and backend; retain DX12 as a fallback only after evaluation. |  |  |
+| TASK-007 | Define a lateral camera transform with a 3D scene, depth, and constrained motion on a selected X/Y plane. |  |  |
+| TASK-008 | Define a screenshot or frame-capture acceptance procedure for visual stability and shader/format correctness. |  |  |
+
+### Implementation Phase 3
+
+- GOAL-003: Add a physical box and robust fixed-step diagnostics.
+- Prerequisite for TASK-009: complete TASK-026, including explicit
+  authorization, base-commit review, solver correction, and independent
+  TEST-003-F and TEST-004-F regression runs in the fork.
+
+| Task | Description | Completed | Date |
+|------|-------------|-------------|------|
+| TASK-009 | Add a Rapier3D dynamic box, static ground colliders, gravity, and a fixed 60 Hz or 120 Hz simulation step. | Pending: TASK-026 passed; the friction gate is unblocked, engine integration is not implemented. |  |
+| TASK-010 | Add safe input to reset, add, pause, and step physics bodies one step at a time. |  |  |
+| TASK-011 | Add debug rendering for colliders, joints, contacts, sleeping states, velocities, and center-of-mass frames. |  |  |
+| TASK-012 | Capture at least 10,000 simulated steps for stability, penetration, drift, NaN, and frame-pacing evidence. |  |  |
+| TASK-026 | After explicit authorization and completion of TASK-004's base-commit review, create the Rapier fork on D:; review upstream PR #1048 without adopting its diagonal fallback; implement the friction correction and run TEST-003-F and TEST-004-F in the fork's independent regression harness, plus light-body, oblique-normal, and unlocked-reference cases in both friction models. Record the base commit, patch, test results, and upstream decision in docs\dependencias.md. TASK-009 remains blocked until all criteria pass. | Yes: local fork, reviewed correction, frozen patch, and all 12 friction regressions validated. | 2026-11-28 |
+
+### Implementation Phase 4
+
+- GOAL-004: Add egui tools for scene, simulation, camera, and performance inspection.
+
+| Task | Description | Completed | Date |
+|------|-------------|-------------|------|
+| TASK-013 | Evaluate egui integration with winit/wgpu and keep it behind a debug-tools boundary. |  |  |
+| TASK-014 | Add inspector controls for timestep, gravity, damping, restitution, friction, CCD, solver iterations, and body locking. |  |  |
+| TASK-015 | Add frame, physics-step, and rendering timing displays plus counters for bodies, colliders, contacts, islands, and warnings. |  |  |
+| TASK-016 | Add reproducible scenario recording and reset with named seed and configuration. |  |  |
+
+### Implementation Phase 5
+
+- GOAL-005: Evaluate articulated characters and elastic procedural animation as an optional experiment after the foundation gate passes.
+
+| Task | Description | Completed | Date |
+|------|-------------|-------------|------|
+| TASK-017 | Evaluate an active ragdoll built from rigid body segments and revolute/spherical impulse joints whose axes are explicit. |  |  |
+| TASK-018 | Evaluate optional procedural targets for stance, balance, landing, reach, recoil, and recovery using spring-damper constraints. |  |  |
+| TASK-019 | If evaluated, apply animated pose targets as forces/targets rather than by directly overriding simulated rigid-body transforms. |  |  |
+| TASK-020 | If evaluated, tune bounded elasticity for expressive motion and document reset behavior for instability. |  |  |
+| TASK-021 | If evaluated, record lateral behavior and any depth, roll, yaw, or out-of-plane drift; do not block rigid-body foundation acceptance on this experiment. |  |  |
+
+### Implementation Phase 6
+
+- GOAL-006: Expand toward deformables, destruction, and fluid effects with isolated experiments.
+
+| Task | Description | Completed | Date |
+|------|-------------|-------------|------|
+| TASK-022 | Prototype Rapier soft bodies as the first deformable capability; evaluate particles, clusters, deformable colliders, plasticity, and tearing against target 2.5D scenarios. |  |  |
+| TASK-023 | Prototype destruction using only bonded fragments or Rapier soft-body tearing first; do not assume Rapier supplies general rigid-fracture tooling. |  |  |
+| TASK-024 | Evaluate fluids as a separate particle or external solver subsystem and determine whether Rapier integration is viable. |  |  |
+| TASK-025 | Define an adapter boundary so an external deformable, destruction, or fluid system can coexist with Rapier rigid bodies. |  |  |
+
+## 3. Alternatives
+
+- **ALT-001**: Bevy instead of a custom engine. Reject for the foundation due to a broader ECS/game-runtime commitment; revisit if its renderer, physics, and tooling reduce integration cost enough to justify the tradeoff.
+- **ALT-002**: Direct Vulkan via ash or Vulkan graphics libraries instead of wgpu. Reject for the initial implementation because it increases platform and maintenance cost before the gameplay loop is proven.
+- **ALT-003**: DirectX 12 as the Windows-first backend instead of Vulkan. Not selected initially; require a Vulkan implementation and benchmark evidence before enabling it as the primary or fallback backend.
+- **ALT-004**: A bespoke physics solver instead of Rapier. Reject because rigid-body, collider, CCD, and joint implementations are non-trivial and should not precede engine-core validation.
+- **ALT-005**: 2D Rapier for a side-on appearance. Reject because agreed scope requires models and physics in 3D.
+- **ALT-006**: A 2D ragdoll or transform-only character animation is allowed as an explicit low-cost character experiment, but it must not redefine the 3D core foundation.
+- **ALT-007**: Prebaked animation with a separate rigid-body response is allowed as an alternative to active procedural control if the active-ragdoll experiment is not selected.
+
+## 4. Dependencies
+
+- **DEP-001**: Rust stable toolchain and Cargo targeting `x86_64-pc-windows-msvc`.
+- **DEP-002**: Windows Vulkan-capable GPU driver and Vulkan loader/runtime for validation.
+- **DEP-003**: winit for native windowing and input.
+- **DEP-004**: wgpu for graphics abstraction.
+- **DEP-005**: egui and egui-winit/egui-wgpu integrations for optional diagnostics.
+- **DEP-006**: Rapier 3D and Parry 3D as the rigid/soft-body foundation.
+- **DEP-007**: 3D math types compatible with the selected wgpu, scene, and Rapier interfaces.
+- **DEP-008**: Asset loading only after the first in-code mesh and basic scene prove the runtime.
+
+## 5. Files
+
+- **FILE-001**: plan\architecture-engine-foundation-1.md defines phases and acceptance gates.
+- **FILE-002**: docs\adr\0001-rust-y-bibliotecas.md records language/library boundaries.
+- **FILE-003**: docs\adr\0002-mundo-3d-lateral.md records 3D world and lateral-camera rules.
+- **FILE-004**: docs\adr\0003-fisicas-rapier.md records Rapier and soft/fluid/destruction posture.
+- **FILE-005**: docs\adr\0004-renderizado.md records the wgpu/Vulkan proposal.
+- **FILE-006**: docs\toolchain.md records local exceptions and installed tool locations without moving existing tools by default.
+- **FILE-007**: docs\arquitectura.md records the proposed component diagram and data boundaries.
+- **FILE-008**: docs\dependencias.md records the version candidates, features, fork provenance, and update policy.
+
+## 6. Testing
+
+- **TEST-001**: Launch a window on Windows and enumerate the Vulkan adapter or report a controlled no-Vulkan result.
+- **TEST-002**: Render a 3D ground and box scene with correct depth, resize behavior, and stable frame presentation.
+- **TEST-003**: Run 10,000 fixed-step iterations of a one-box/ground scene at 60 Hz. Pass when 100% of transforms, velocities, and accelerations remain finite, maximum vertical penetration is <= 1 mm, and the box does not move > 1 mm outside the initial lateral plane.
+- **TEST-003-F**: In a separate friction regression, use a 1 m cube of mass 1 kg centered at `(0, 0.5, 0)` on a fixed floor centered at `(0, -0.5, 0)` with half-extents `(20, 0.5, 20)` m. Use gravity `(0, -9.81, 0)` m/s², zero damping and restitution, and friction 0.5 on both colliders. Restrict translation Z and rotation X/Y, apply a 3 N·s impulse at the center along +X, and run exactly 180 steps at 60 Hz. Require 0.25 m <= X displacement <= 2 m and final |X velocity| <= 0.1 m/s. A friction-zero control with the same setup must travel 8–10 m and finish with X velocity >= 2.8 m/s. These bounds distinguish braking from the 9 m friction-loss reproduction in RISK-008.
+- **TEST-004**: Drop 20 boxes onto a static floor for 60 seconds. Pass when no body reports NaN, no velocity exceeds 50 m/s, no collider leaks into duplicate handles, and no body penetrates the floor by more than 5 mm.
+- **TEST-004-F**: Use the same cube and material parameters, initially stationary on a fixed 15° ramp with half-extents `(20, 0.5, 20)` m and rotation +15° about Z. Let the ramp's upward normal be `n = (-sin(15°), cos(15°), 0)`; center the ramp at `-0.5 * n` and the cube at `0.5 * n`, with the cube aligned to the ramp. Apply the same gravity and planar restrictions as TEST-003-F. Over 180 steps at 60 Hz, require the maximum displacement projected along the ramp to be <= 0.10 m; an otherwise identical zero-friction control must slide at least 1 m downhill. Record the measured distances.
+- **TEST-003-F/004-F status**: Passed on the final frozen fork patch with MSVC 1.99.1. All 12 harness regressions pass for Simplified and Coulomb, including light bodies, normals with Z and XYZ components, and unlocked upstream references. The Coulomb XYZ case now stops after 1.5316012 m rather than the initial patch's 10.751537 m. Results, patch identity, and reproduction commands are recorded in docs\dependencias.md. Engine stability tests remain pending.
+- **TEST-003/004 invalid-state guard**: Treat any non-finite state or body recorded in Rapier quarantine as a failure, even if that body is subsequently rolled back or disabled.
+- **TEST-005**: Optional ragdoll test. If the ragdoll is evaluated, run the same deterministic scenario twice with the same seed and report final-state position drift and maximum out-of-plane displacement; there is no pass/fail gate for the core foundation.
+- **TEST-006**: Exercise reset, pause, single-step, and collider/contact debug rendering through egui. Pass when reset restores a documented seed state, pause leaves simulation state unchanged, single-step advances exactly one fixed step, and debug rendering adds no state mutation.
+- **TEST-007**: Optional 5,000-box stress test. Capture frame and physics times for 300 seconds only after baseline scenarios pass, and report body/collider counts, 95th-percentile frame time, 95th-percentile physics-step time, and memory growth; set no initial pass threshold.
+- **TEST-008**: Bench soft-body and deformable-collider prototypes separately before integrating them into the main scene.
+- **TEST-009**: Verify soft-body tearing/cutting isolates pieces, updates deformable meshes, and does not corrupt fixed-step state.
+- **TEST-010**: Document why fluid and general destruction remain external or future experiments if Rapier core APIs do not provide the required behavior.
+
+## 7. Risks & Assumptions
+
+- **RISK-001**: Vulkan availability varies across Windows systems and GPU/driver configurations.
+- **RISK-002**: Rapier fork divergence may delay upstream security, stability, or API updates.
+- **RISK-003**: Soft-body tearing and deformable simulation can cost significantly more than rigid-body boxes.
+- **RISK-004**: Rapier core currently provides soft-body deformation and tearing/cutting, but general rigid-body destruction and a complete fluid solver should not be assumed available without an API and integration proof.
+- **RISK-005**: An overly expressive ragdoll experiment with many joints may become unstable or diverge under high restitution or insufficient damping.
+- **RISK-006**: Restricting three translational and rotational degrees of freedom can make joint axes or mass properties unexpectedly under- or over-constrained.
+- **RISK-007**: Directly using upstream crate releases does not expose every newly landed soft-body API and can make fork-versus-release comparisons ambiguous.
+- **RISK-008**: [Rapier issue #1047](https://github.com/dimforge/rapier/issues/1047) was reproduced on the 0.36.1 baseline and is mitigated by the validated local solver patch. All 12 friction regressions pass; TASK-009 is no longer blocked by friction. Preserve these regressions across upstream updates, and measure the bounded anisotropic solve's cost during engine integration; this does not establish general solver stability or performance.
+- **RISK-009**: The `v0.36.1` upstream tag and the published crate's recorded VCS commit differ, and the crate records `dirty: true`. The code and original manifest match after normalizing the library path; the normalized manifest has equivalent Cargo metadata. The published lockfile is not the consumer's lockfile, and the upstream workspace does not version its own; identical resolutions or a clean published tree are not established. The tag commit was selected as the local code base; see docs\dependencias.md.
+- **ASSUMPTION-001**: Windows 10 or 11, a Vulkan-capable GPU, and stable Rust/Cargo are available for later implementation.
+- **ASSUMPTION-002**: 60 Hz fixed simulation is adequate for initial gameplay, and later 120 Hz or variable substeps can be profile-driven.
+- **ASSUMPTION-003**: A 2.5D side-on game can use 3D models and 3D physics without exposing full six-degree-of-freedom gameplay initially.
+
+## 8. Related Specifications / Further Reading
+
+- [Rapier documentation](https://rapier.rs/docs/)
+- [Rapier soft-bodies and deformable colliders](https://rapier.rs/docs/user_guides/rust/soft_bodies/)
+- [Rapier soft-body tearing and cutting](https://rapier.rs/docs/user_guides/rust/soft_body_tearing/)
+- [Rapier upstream repository](https://github.com/dimforge/rapier)
+- [Rapier changelog](https://github.com/dimforge/rapier/blob/master/CHANGELOG.md)
+- [wgpu documentation](https://docs.rs/wgpu/latest/wgpu/)
+- [winit documentation](https://docs.rs/winit/latest/winit/)
+- [egui-winit documentation](https://docs.rs/egui-winit/latest/egui_winit/)

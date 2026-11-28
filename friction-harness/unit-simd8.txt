@@ -1,0 +1,20 @@
+warning: patch `puffin_egui v0.29.0 (https://github.com/tedsteen/puffin.git?rev=11771ebe00fd257aedbb545df3339ad597b1cc34#11771ebe)` was not used in the crate graph
+help: Check that the patched package version and available features are compatible
+      with the dependency requirements. If the patch has a different version from
+      what is locked in the Cargo.lock file, run `cargo update` to use the new
+      version. This may also occur with an optional dependency that is not enabled.
+   Compiling rapier3d v0.36.1 (D:\project-flex-rabbit\third_party\rapier\crates\rapier3d)
+    Finished `test` profile [optimized + debuginfo] target(s) in 7.63s
+     Running unittests ..\..\src\lib.rs (target\debug\deps\rapier3d-3b962c00e0d0dc78.exe)
+
+running 7 tests
+test dynamics::solver::contact_constraint::contact_constraint_element::test::coupled_singular_tangent_solve_does_not_oscillate ... ok
+test dynamics::solver::contact_constraint::contact_constraint_element::test::inactive_tangent_slot_is_finite_noop ... ok
+test dynamics::solver::contact_constraint::contact_constraint_element::test::restricted_tangent_impulse_minimizes_energy_on_the_disk ... ok
+test dynamics::solver::contact_constraint::contact_constraint_element::test::restricted_tangent_impulse_handles_mixed_simd_lanes ... ok
+test dynamics::solver::contact_constraint::contact_constraint_element::test::restricted_tangent_impulse_discards_null_warmstart_and_bias ... ok
+test dynamics::solver::contact_constraint::contact_constraint_element::test::tangent_mass_handles_singular_and_scaled_matrices ... ok
+test dynamics::solver::contact_constraint::contact_constraint_element::test::tangent_mass_mixed_simd_lanes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.00s
+

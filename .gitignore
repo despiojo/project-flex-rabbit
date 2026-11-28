@@ -1,0 +1,8 @@
+/.cargo-home/
+/.tmp/
+/scratch/
+/target/
+/target-f64-check/
+/third_party/rapier/
+**/target/
+*.pdb
