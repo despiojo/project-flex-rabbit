@@ -39,8 +39,8 @@ Ningún módulo de físicas debe asumir 2D.
 
 El bloqueo simultáneo de estos grados de libertad tiene el riesgo de fricción
 del issue #1047 descrito en ADR-0003. La corrección del fork superó las
-regresiones de fricción; TASK-009 sigue pendiente de integrar y validar la
-escena física en el motor.
+regresiones de fricción y la escena física inicial está integrada; los
+umbrales y las pruebas pendientes se registran en el plan.
 
 ### Paso fijo, acumulación e interpolación
 

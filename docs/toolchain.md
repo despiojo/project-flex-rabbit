@@ -11,7 +11,7 @@ deben actualizarse si cambia el entorno.
 | Rust | `rustc 1.99.1`; la toolchain activa por defecto es `1.99.1-x86_64-pc-windows-gnu`. |
 | Cargo | `cargo 1.99.1`. |
 | Objetivo acordado | `x86_64-pc-windows-msvc`; está instalada la toolchain `1.99.1-x86_64-pc-windows-msvc`. La configuración global sigue usando GNU. |
-| Enlace | Un programa mínimo compiló y enlazó con cada toolchain. El arnés Cargo y las pruebas del fork compilan, enlazan y se ejecutan con MSVC 1.99.1; el motor aún no se ha compilado. |
+| Enlace | Un programa mínimo compiló y enlazó con cada toolchain. El arnés, las pruebas del fork y el motor compilan y se ejecutan con MSVC 1.99.1. |
 | Herramientas nativas | Visual Studio Community con herramientas C++ está instalado en `C:\Program Files\Microsoft Visual Studio\18\Community`. `cl.exe`, `link.exe` y `gcc.exe` no estaban en `PATH`; una futura dependencia nativa puede necesitar una configuración adicional. |
 
 El objetivo MSVC es una decisión acordada para el proyecto, no un cambio de
@@ -63,9 +63,11 @@ específica.
 | Componentes de Windows | Visual Studio, el cargador Vulkan y la capa ReShade se encuentran en C:. |
 
 Estas ubicaciones externas son excepciones observadas, no autorizaciones para
-mover o reinstalar herramientas. El motor todavía no tiene `Cargo.toml`,
-`Cargo.lock`, `rust-toolchain.toml` ni configuración local de Cargo. El arnés
-independiente sí tiene manifiesto y lockfile propios.
+mover o reinstalar herramientas. El motor tiene `Cargo.toml` y `Cargo.lock`, pero no `rust-toolchain.toml` ni
+configuración local de Cargo. El arnés independiente tiene manifiesto y
+lockfile propios. Esta implementación se desarrolló en un worktree en F:;
+el fork, los outputs y los archivos del worktree se mantuvieron en esa ruta,
+sin modificar el checkout principal en D:.
 
 Para una futura sesión de PowerShell del proyecto se pueden mantener caché,
 salidas y temporales en D: sin cambiar variables globales:

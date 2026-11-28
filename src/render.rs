@@ -1,0 +1,707 @@
+use std::{sync::Arc, time::Instant};
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Quat, Vec3};
+use wgpu::util::DeviceExt;
+use winit::{dpi::PhysicalSize, event_loop::EventLoopProxy, window::Window};
+
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// World-space box pose in metres; rotation is a unit quaternion in x/y/z/w order.
+#[derive(Clone, Copy, Debug)]
+pub struct BoxPose {
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+/// A world-space debug segment with a linear RGBA color.
+#[derive(Clone, Copy, Debug)]
+pub struct DebugLine {
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+    pub color: [f32; 4],
+}
+
+impl Default for BoxPose {
+    fn default() -> Self {
+        Self {
+            position: [0.0, 2.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RenderStatus {
+    Presented,
+    Retry,
+    Occluded,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    position: [f32; 3],
+    shade: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    model: [[f32; 4]; 4],
+    color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LineVertex {
+    position: [f32; 3],
+    color: [f32; 4],
+}
+
+impl Instance {
+    fn new(model: Mat4, color: [f32; 4]) -> Self {
+        Self {
+            model: model.to_cols_array_2d(),
+            color,
+        }
+    }
+}
+
+// Six independently shaded faces of a unit cube, including its depth.
+const VERTICES: &[Vertex] = &[
+    Vertex {
+        position: [-0.5, -0.5, 0.5],
+        shade: 1.0,
+    },
+    Vertex {
+        position: [0.5, -0.5, 0.5],
+        shade: 1.0,
+    },
+    Vertex {
+        position: [0.5, 0.5, 0.5],
+        shade: 1.0,
+    },
+    Vertex {
+        position: [-0.5, 0.5, 0.5],
+        shade: 1.0,
+    },
+    Vertex {
+        position: [0.5, -0.5, -0.5],
+        shade: 0.65,
+    },
+    Vertex {
+        position: [-0.5, -0.5, -0.5],
+        shade: 0.65,
+    },
+    Vertex {
+        position: [-0.5, 0.5, -0.5],
+        shade: 0.65,
+    },
+    Vertex {
+        position: [0.5, 0.5, -0.5],
+        shade: 0.65,
+    },
+    Vertex {
+        position: [-0.5, -0.5, -0.5],
+        shade: 0.75,
+    },
+    Vertex {
+        position: [-0.5, -0.5, 0.5],
+        shade: 0.75,
+    },
+    Vertex {
+        position: [-0.5, 0.5, 0.5],
+        shade: 0.75,
+    },
+    Vertex {
+        position: [-0.5, 0.5, -0.5],
+        shade: 0.75,
+    },
+    Vertex {
+        position: [0.5, -0.5, 0.5],
+        shade: 0.8,
+    },
+    Vertex {
+        position: [0.5, -0.5, -0.5],
+        shade: 0.8,
+    },
+    Vertex {
+        position: [0.5, 0.5, -0.5],
+        shade: 0.8,
+    },
+    Vertex {
+        position: [0.5, 0.5, 0.5],
+        shade: 0.8,
+    },
+    Vertex {
+        position: [-0.5, 0.5, 0.5],
+        shade: 1.15,
+    },
+    Vertex {
+        position: [0.5, 0.5, 0.5],
+        shade: 1.15,
+    },
+    Vertex {
+        position: [0.5, 0.5, -0.5],
+        shade: 1.15,
+    },
+    Vertex {
+        position: [-0.5, 0.5, -0.5],
+        shade: 1.15,
+    },
+    Vertex {
+        position: [-0.5, -0.5, -0.5],
+        shade: 0.55,
+    },
+    Vertex {
+        position: [0.5, -0.5, -0.5],
+        shade: 0.55,
+    },
+    Vertex {
+        position: [0.5, -0.5, 0.5],
+        shade: 0.55,
+    },
+    Vertex {
+        position: [-0.5, -0.5, 0.5],
+        shade: 0.55,
+    },
+];
+const INDICES: &[u16] = &[
+    0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15, 16, 17, 18,
+    16, 18, 19, 20, 21, 22, 20, 22, 23,
+];
+
+pub struct Renderer {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    surface: wgpu::Surface<'static>,
+    window: Arc<Window>,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub surface_format: wgpu::TextureFormat,
+    config: wgpu::SurfaceConfiguration,
+    size: PhysicalSize<u32>,
+    depth: Option<wgpu::TextureView>,
+    pipeline: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    instances: wgpu::Buffer,
+    instance_capacity: usize,
+    lines: wgpu::Buffer,
+    line_capacity: usize,
+    camera: wgpu::Buffer,
+    camera_bind_group: wgpu::BindGroup,
+    measure_presentation: bool,
+    last_presentation: Option<Instant>,
+}
+
+impl Renderer {
+    pub async fn new(window: Arc<Window>, errors: EventLoopProxy<String>) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| format!("No se pudo crear la surface Vulkan; compruebe el cargador y el controlador Vulkan: {e}"))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("No hay adapter Vulkan compatible con la ventana: {e}"))?;
+        let info = adapter.get_info();
+        if info.backend != wgpu::Backend::Vulkan {
+            return Err(format!(
+                "Backend inesperado {:?}; solo se permite Vulkan",
+                info.backend
+            ));
+        }
+        eprintln!(
+            "Adapter: {} ({:?}, vendor={:#x}, device={:#x}); backend: {:?}; driver: {} {}",
+            info.name,
+            info.device_type,
+            info.vendor,
+            info.device,
+            info.backend,
+            info.driver,
+            info.driver_info
+        );
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("project-flex-rabbit Vulkan device"),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("No se pudo crear el device Vulkan: {e}"))?;
+        let error_proxy = errors.clone();
+        device.on_uncaptured_error(Arc::new(move |e| {
+            let _ = error_proxy.send_event(format!("Error GPU no capturado: {e}"));
+        }));
+        device.set_device_lost_callback(move |reason, message| {
+            let _ = errors.send_event(format!("Device Vulkan perdido ({reason:?}): {message}"));
+        });
+
+        let size = window.inner_size();
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(wgpu::TextureFormat::is_srgb)
+            .ok_or("La surface Vulkan no ofrece un formato sRGB compatible")?;
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .ok_or("La surface Vulkan no ofrece configuración de presentación")?;
+        config.format = format;
+        config.present_mode = wgpu::PresentMode::Fifo;
+        eprintln!(
+            "Device: creado; surface: {format:?}; present: {:?}; depth: {DEPTH_FORMAT:?}",
+            config.present_mode
+        );
+
+        let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("camera"),
+            contents: bytemuck::cast_slice(
+                &camera_matrix(config.width, config.height).to_cols_array(),
+            ),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("camera layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("camera bind group"),
+            layout: &camera_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            }],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene pipeline layout"),
+            bind_group_layouts: &[Some(&camera_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("scene pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4],
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::REPLACE), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let line_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("debug line shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("lines.wgsl").into()),
+        });
+        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("debug line pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &line_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LineVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                // Diagnostic geometry remains visible through scene surfaces.
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &line_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("box vertices"),
+            contents: bytemuck::cast_slice(VERTICES),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("box indices"),
+            contents: bytemuck::cast_slice(INDICES),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let instances = dynamic_buffer::<Instance>(&device, "scene instances", 2);
+        let lines = dynamic_buffer::<LineVertex>(&device, "debug lines", 2);
+        let mut renderer = Self {
+            instance,
+            adapter,
+            surface,
+            window,
+            device,
+            queue,
+            surface_format: format,
+            config,
+            size,
+            depth: None,
+            pipeline,
+            line_pipeline,
+            vertices,
+            indices,
+            instances,
+            instance_capacity: 2,
+            lines,
+            line_capacity: 2,
+            camera,
+            camera_bind_group,
+            measure_presentation: false,
+            last_presentation: None,
+        };
+        renderer.resize(size)?;
+        Ok(renderer)
+    }
+
+    pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), String> {
+        self.size = size;
+        if size.width == 0 || size.height == 0 {
+            self.depth = None;
+            return Ok(());
+        }
+
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if size.width > limit || size.height > limit {
+            return Err(format!(
+                "Tamaño de surface {}x{} supera el límite GPU {limit}",
+                size.width, size.height
+            ));
+        }
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface.configure(&self.device, &self.config);
+        self.depth = Some(create_depth(&self.device, size));
+        self.queue.write_buffer(
+            &self.camera,
+            0,
+            bytemuck::cast_slice(&camera_matrix(size.width, size.height).to_cols_array()),
+        );
+        Ok(())
+    }
+
+    pub fn set_pacing_measurement(&mut self, enabled: bool) {
+        self.measure_presentation = enabled;
+        self.last_presentation = None;
+    }
+
+    pub fn take_presentation_time(&mut self) -> Option<Instant> {
+        self.last_presentation.take()
+    }
+
+    pub fn pacing_adapter(&self) -> String {
+        let info = self.adapter.get_info();
+        format!(
+            "{} | {:?} | {} {} | format {:?} | present {:?}",
+            info.name,
+            info.backend,
+            info.driver,
+            info.driver_info,
+            self.surface_format,
+            self.config.present_mode
+        )
+    }
+
+    /// Encode the scene then allow a tools layer to append its own pass before presentation.
+    pub fn render<F>(
+        &mut self,
+        poses: &[BoxPose],
+        debug_lines: &[DebugLine],
+        overlay: F,
+    ) -> Result<RenderStatus, String>
+    where
+        F: FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+    {
+        self.last_presentation = None;
+        if self.size.width == 0 || self.size.height == 0 {
+            return Ok(RenderStatus::Occluded);
+        }
+        let (frame, suboptimal) = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
+            wgpu::CurrentSurfaceTexture::Timeout => return Ok(RenderStatus::Retry),
+            wgpu::CurrentSurfaceTexture::Occluded => return Ok(RenderStatus::Occluded),
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                eprintln!("Surface desactualizada; reconfigurando");
+                self.resize(self.size)?;
+                return Ok(RenderStatus::Retry);
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                eprintln!("Surface perdida; recreando");
+                let surface = self
+                    .instance
+                    .create_surface(self.window.clone())
+                    .map_err(|e| format!("No se pudo recrear la surface: {e}"))?;
+                let caps = surface.get_capabilities(&self.adapter);
+                if !caps.formats.contains(&self.surface_format)
+                    || !caps.present_modes.contains(&self.config.present_mode)
+                {
+                    return Err(
+                        "La nueva surface no admite el formato o modo de presentación anterior"
+                            .into(),
+                    );
+                }
+                self.surface = surface;
+                self.resize(self.size)?;
+                return Ok(RenderStatus::Retry);
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err("Error de validación al adquirir la surface".into());
+            }
+        };
+        let mut objects = Vec::with_capacity(poses.len() + 1);
+        objects.push(Instance::new(
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(12.0, 0.3, 4.0),
+                Quat::IDENTITY,
+                Vec3::new(0.0, -0.15, 0.0),
+            ),
+            [0.16, 0.32, 0.24, 1.0],
+        ));
+        for (index, pose) in poses.iter().enumerate() {
+            let orientation = Quat::from_array(pose.rotation);
+            if !orientation.is_finite()
+                || (orientation.length_squared() - 1.0).abs() > 0.001
+                || !Vec3::from_array(pose.position).is_finite()
+            {
+                return Err("Pose de caja no finita o cuaternión no unitario".into());
+            }
+            objects.push(Instance::new(
+                Mat4::from_rotation_translation(orientation, Vec3::from_array(pose.position)),
+                if index % 2 == 0 {
+                    [0.95, 0.31, 0.08, 1.0]
+                } else {
+                    [0.08, 0.42, 0.95, 1.0]
+                },
+            ));
+        }
+        let mut line_vertices = Vec::with_capacity(debug_lines.len() * 2);
+        for line in debug_lines {
+            if !line
+                .start
+                .iter()
+                .chain(line.end.iter())
+                .chain(line.color.iter())
+                .all(|v| v.is_finite())
+            {
+                return Err("Línea de depuración no finita".into());
+            }
+            line_vertices.extend([
+                LineVertex {
+                    position: line.start,
+                    color: line.color,
+                },
+                LineVertex {
+                    position: line.end,
+                    color: line.color,
+                },
+            ]);
+        }
+        let instance_count = u32::try_from(objects.len()).map_err(|_| "Demasiadas cajas")?;
+        let line_count = u32::try_from(line_vertices.len()).map_err(|_| "Demasiadas líneas")?;
+        if objects.len() > self.instance_capacity {
+            self.instance_capacity = objects.len().next_power_of_two();
+            self.instances =
+                dynamic_buffer::<Instance>(&self.device, "scene instances", self.instance_capacity);
+        }
+        if line_vertices.len() > self.line_capacity {
+            self.line_capacity = line_vertices.len().next_power_of_two();
+            self.lines =
+                dynamic_buffer::<LineVertex>(&self.device, "debug lines", self.line_capacity);
+        }
+        self.queue
+            .write_buffer(&self.instances, 0, bytemuck::cast_slice(&objects));
+        if !line_vertices.is_empty() {
+            self.queue
+                .write_buffer(&self.lines, 0, bytemuck::cast_slice(&line_vertices));
+        }
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("scene encoder"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.035,
+                            g: 0.055,
+                            b: 0.09,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: self.depth.as_ref().expect("nonzero surface has depth"),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.set_vertex_buffer(1, self.instances.slice(..));
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..INDICES.len() as u32, 0, 0..instance_count);
+            if line_count != 0 {
+                pass.set_pipeline(&self.line_pipeline);
+                pass.set_vertex_buffer(0, self.lines.slice(..));
+                pass.draw(0..line_count, 0..1);
+            }
+        }
+        overlay(&mut encoder, &view);
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+        if self.measure_presentation {
+            self.last_presentation = Some(Instant::now());
+        }
+        if suboptimal {
+            self.resize(self.size)?;
+            return Ok(RenderStatus::Retry);
+        }
+        Ok(RenderStatus::Presented)
+    }
+}
+
+fn dynamic_buffer<T>(device: &wgpu::Device, label: &str, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (capacity * std::mem::size_of::<T>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn camera_matrix(width: u32, height: u32) -> Mat4 {
+    let half_height = 4.0;
+    let half_width = half_height * width as f32 / height as f32;
+    let projection = Mat4::orthographic_rh(
+        -half_width,
+        half_width,
+        -half_height,
+        half_height,
+        0.1,
+        100.0,
+    );
+    let view = Mat4::look_at_rh(Vec3::new(0.0, 2.0, 8.0), Vec3::new(0.0, 2.0, 0.0), Vec3::Y);
+    projection * view
+}
+
+fn create_depth(device: &wgpu::Device, size: PhysicalSize<u32>) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene depth"),
+            size: wgpu::Extent3d {
+                width: size.width,
+                height: size.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lateral_camera_preserves_aspect_axes_and_depth() {
+        let camera = camera_matrix(1280, 720);
+        assert_eq!(camera, camera_matrix(1920, 1080));
+        let center = camera.project_point3(Vec3::new(0.0, 2.0, 0.0));
+        let right = camera.project_point3(Vec3::new(1.0, 2.0, 0.0));
+        let up = camera.project_point3(Vec3::new(0.0, 3.0, 0.0));
+        let near = camera.project_point3(Vec3::new(0.0, 2.0, 1.0));
+        assert!(right.x > center.x && up.y > center.y);
+        assert!(near.z < center.z && near.z >= 0.0 && center.z <= 1.0);
+        assert!(((right.x - center.x) * (1280.0 / 720.0) - (up.y - center.y)).abs() < 1e-6);
+    }
+}

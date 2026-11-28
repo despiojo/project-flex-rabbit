@@ -1,0 +1,101 @@
+[
+  {
+    "Seconds": 1.74,
+    "PrivateBytes": 375451648,
+    "WorkingSet": 145358848,
+    "CpuSeconds": 2.515625,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 32.82,
+    "PrivateBytes": 375418880,
+    "WorkingSet": 145354752,
+    "CpuSeconds": 4.15625,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 63.86,
+    "PrivateBytes": 375525376,
+    "WorkingSet": 145432576,
+    "CpuSeconds": 6.09375,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 94.87,
+    "PrivateBytes": 375492608,
+    "WorkingSet": 145453056,
+    "CpuSeconds": 7.71875,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 125.89,
+    "PrivateBytes": 375463936,
+    "WorkingSet": 145461248,
+    "CpuSeconds": 9.796875,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 156.92,
+    "PrivateBytes": 375599104,
+    "WorkingSet": 145588224,
+    "CpuSeconds": 12.015625,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 187.93,
+    "PrivateBytes": 375599104,
+    "WorkingSet": 145588224,
+    "CpuSeconds": 13.71875,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 218.95,
+    "PrivateBytes": 375599104,
+    "WorkingSet": 145588224,
+    "CpuSeconds": 15.65625,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 250.0,
+    "PrivateBytes": 375599104,
+    "WorkingSet": 145596416,
+    "CpuSeconds": 17.75,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 281.02,
+    "PrivateBytes": 375930880,
+    "WorkingSet": 146092032,
+    "CpuSeconds": 19.609375,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  },
+  {
+    "Seconds": 312.05,
+    "PrivateBytes": 375930880,
+    "WorkingSet": 146092032,
+    "CpuSeconds": 21.5625,
+    "GpuDedicatedBytes": 261668864.0,
+    "GpuSharedBytes": 43655168.0,
+    "GpuCounterInstances": 2
+  }
+]

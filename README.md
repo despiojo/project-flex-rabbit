@@ -6,8 +6,11 @@ y reactiva.
 
 El proyecto está en sus primeras fases. El plan y las decisiones técnicas
 están en [`plan`](plan/architecture-engine-foundation-1.md) y
-[`docs`](docs/). El renderizador y la integración del motor siguen en
-desarrollo; el ragdoll activo es una propuesta para evaluar, no un requisito.
+[`docs`](docs/).
+
+Los experimentos aislados de [ragdoll](crates/ragdoll/README.md) y
+[deformables](crates/deformables/README.md) documentan resultados y límites.
+El ragdoll no es un requisito de aceptación de la base rígida.
 
 ## Física
 
@@ -29,6 +32,38 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path friction-harn
 La procedencia, los resultados y las limitaciones se detallan en
 [`docs/dependencias.md`](docs/dependencias.md). La corrección no se ha
 publicado en Rapier upstream.
+
+## Motor
+
+Después de preparar el fork anterior:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\physics\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\tools\Cargo.toml --features integration
+```
+
+La aplicación requiere Vulkan y muestra un error si no hay adaptador
+compatible; todavía no hay fallback DX12. F1 activa o desactiva el inspector;
+`--tools` lo activa al inicio. Espacio o P pausa/reanuda, S ejecuta un paso
+en pausa, R reinicia, N añade una caja y Escape cierra la ventana. F2 inicia
+una medición de 300 segundos de pacing y física; otra pulsación la interrumpe.
+Los informes JSON se guardan sin sobrescribir en `measurements` junto al
+ejecutable; `FLEX_MEASUREMENTS_DIR` permite elegir otro directorio. Los tiempos
+de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
+
+El escenario inicial usa física 3D con movimiento restringido a XY. El
+inspector modifica parámetros mediante comandos explícitos y permite dibujar
+colliders, contactos, velocidades, sueño y ejes de centros de masa. No hay joints en
+la escena base; para joints de impulso o multibody, el dibujo de depuración
+representa sus anclajes reales y la línea entre ellos. El inspector puede guardar y cargar configuraciones con nombre en
+`recordings` bajo el directorio de trabajo; nunca sobrescribe una grabación
+existente. La semilla es una etiqueta sin generación aleatoria, no se graban
+las cajas añadidas ni el historial de acciones y la selección se limita a la
+primera caja. La captura de profundidad y el procedimiento visual están en
+[`baseline`](baseline/renderer-depth-baseline.png) y
+[`docs/validacion-visual.md`](docs/validacion-visual.md).
 
 ## Código de terceros
 

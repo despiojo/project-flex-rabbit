@@ -1,0 +1,49 @@
+use deformables_experiment::lateral::{Disturbance, measure_automatic_tearing, measure_drift};
+
+#[test]
+fn z_springs_reduce_kick_and_sustained_particle_drift_without_locking_xy() {
+    for disturbance in [
+        Disturbance::Uniform,
+        Disturbance::Localized,
+        Disturbance::Continuous,
+    ] {
+        let free = measure_drift(false, disturbance, 1.0).unwrap();
+        let controlled = measure_drift(true, disturbance, 1.0).unwrap();
+        assert!(free.max_particle_z > 0.1);
+        assert!(controlled.max_particle_z > 0.001, "this is not a hard lock");
+        assert!(
+            controlled.max_particle_z < free.max_particle_z * 0.1,
+            "{disturbance:?}: free {free:?}, controlled {controlled:?}"
+        );
+        assert!(controlled.max_center_z < free.max_center_z * 0.1);
+        assert!(controlled.final_center.x > 1.0);
+        assert!(controlled.final_center.y < -7.0);
+        assert!((controlled.final_center.x - free.final_center.x).abs() < 0.01);
+        assert!((controlled.final_center.y - free.final_center.y).abs() < 0.01);
+        if matches!(disturbance, Disturbance::Continuous) {
+            // Static spring deflection: F/k = (0.05 kg * 1 m/s²) / (2 N/m).
+            assert!((controlled.final_center.z - 0.025).abs() < 0.003);
+        }
+    }
+    let rest = measure_drift(true, Disturbance::Uniform, 0.0).unwrap();
+    assert!(rest.max_particle_z < 0.001, "unforced drift: {rest:?}");
+}
+
+#[test]
+fn strain_threshold_automatically_tears_pulled_cloth_without_losing_surface_or_mass() {
+    let intact = measure_automatic_tearing(false).unwrap();
+    let torn = measure_automatic_tearing(true).unwrap();
+    assert_eq!(intact.events, 0);
+    assert_eq!(intact.pieces, 1);
+    assert_eq!(intact.particles, 32);
+    assert_eq!(intact.triangles, intact.initial_triangles);
+    assert!(torn.events > 0);
+    assert!(torn.torn_edges > 0);
+    assert!((1..=180).contains(&torn.first_event_tick.unwrap()));
+    assert!(torn.pieces >= 2);
+    assert!(torn.particles > intact.particles);
+    assert_eq!(torn.initial_triangles, intact.initial_triangles);
+    assert_eq!(torn.triangles, torn.initial_triangles);
+    assert!((torn.mass - torn.initial_mass).abs() < 0.0001);
+    assert!((torn.driven_position - intact.driven_position).length() < 0.001);
+}
