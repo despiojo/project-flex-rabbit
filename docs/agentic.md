@@ -173,3 +173,8 @@ presenta a la surface y descarta su color/depth de forma legible por CPU; no
 hay una ruta acotada de readback de ambos attachments. AG-13 sigue pendiente:
 el reporte de pacing solo se genera al terminar la medición y se guarda como
 archivo; no existe medición de memoria ni endpoint MCP del proceso gráfico.
+
+El experimento aislado de deformables (TASK-022) incluye una medición de 30 s
+con contacto de suelo y control Z, documentada en
+[`crates/deformables/README.md`](../crates/deformables/README.md). No integra
+deformables en la escena ni cambia el estado pendiente de AG-24.

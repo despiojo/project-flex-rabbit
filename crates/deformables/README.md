@@ -14,8 +14,8 @@ del fork: si este cambia hay que repetir las pruebas.
 Desde la raíz, con la caché preparada:
 
 ```powershell
-cargo +1.99.1-x86_64-pc-windows-msvc test --manifest-path crates\deformables\Cargo.toml --offline
-cargo +1.99.1-x86_64-pc-windows-msvc run --release --manifest-path crates\deformables\Cargo.toml --offline
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\deformables\Cargo.toml --offline
+cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked --manifest-path crates\deformables\Cargo.toml --offline
 ```
 
 Sin caché, omitir `--offline`. La salida de compilación queda bajo este crate.
@@ -112,8 +112,40 @@ nueva validación. El ejemplo limpia todas las fuerzas de usuario cada tick
 porque es propietario único de ellas; un motor debe componer fuerzas sin borrar
 las de otros sistemas. Los objetivos indexados tampoco sobreviven por sí solos
 a un tear: habría que remapearlos mediante eventos o abandonar el controlador.
-No se han probado contactos, colisiones, desgarro y control juntos, ni el coste
-en una escena real.
+No se han probado desgarro y control juntos, ni el coste en una escena real.
+
+### Contacto prolongado con el suelo
+
+`lateral::measure_ground_contact` compara el bloque `DeformableCollider`
+anterior, con y sin los mismos resortes Z, durante 1.800 pasos de 1/60 s
+(30 s). Tiene 45 partículas de 0,05 kg, gravedad predeterminada y collider
+de superficie; recibe inicialmente una velocidad uniforme de 0,2 m/s en Z.
+El único collider rígido es el suelo, cuya superficie superior está en Y=0.
+Se validan finitud, topología y cuarentena después de cada paso. El contador
+de contacto usa `has_any_active_contact` para el par suelo-superficie; no mide
+fuerza ni implica contacto geométrico directo.
+
+Una ejecución release en Windows con Rust MSVC 1.99.1, base del repositorio
+`c35052e` más los cambios de este experimento y el fork/parche identificados
+arriba, usando `cargo +1.99.1-x86_64-pc-windows-msvc run --release --quiet --locked --manifest-path crates\deformables\Cargo.toml`:
+
+| Control Z | Pasos con contacto activo (últimos 600) | Máx. deriva partícula Z | Máx. deriva CM Z | Velocidad máx. partícula | CM Z final |
+|---|---:|---:|---:|---:|---:|
+| no | 1.777 (600) | 0,082752 m | 0,079337 m | 3,765817 m/s | 0,077555 m |
+| sí | 1.777 (600) | 0,018798 m | 0,018798 m | 3,761233 m/s | 0,008873 m |
+
+Al integrar el experimento sobre `25cdcc8` se repitió el comando anterior:
+los recuentos de contacto y las métricas de la tabla coincidieron al redondear.
+
+En ambos casos la separación vertical mínima de un vértice de superficie sobre
+la huella del suelo fue 0,249868 m. El `contact_skin` combinado fue 0,25 m:
+la separación corresponde a esa piel de colisión, no a una penetración
+geométrica. La máxima intrusión de vértice en la piel fue 0,000132 m y la
+penetración geométrica medida fue cero. Estas métricas solo consideran
+vértices sobre la huella, no la distancia mínima de cada triángulo ni una cota
+general. La deriva fue menor con control en esta escena; no demuestra una
+restricción exacta, estabilidad para otras cargas, contacto con otros cuerpos,
+autocolisión, desgarro ni integración en el motor.
 
 ### Desgarro automático por deformación
 

@@ -1,4 +1,6 @@
-use deformables_experiment::lateral::{Disturbance, measure_automatic_tearing, measure_drift};
+use deformables_experiment::lateral::{
+    Disturbance, measure_automatic_tearing, measure_drift, measure_ground_contact,
+};
 
 #[test]
 fn z_springs_reduce_kick_and_sustained_particle_drift_without_locking_xy() {
@@ -27,6 +29,33 @@ fn z_springs_reduce_kick_and_sustained_particle_drift_without_locking_xy() {
     }
     let rest = measure_drift(true, Disturbance::Uniform, 0.0).unwrap();
     assert!(rest.max_particle_z < 0.001, "unforced drift: {rest:?}");
+}
+
+#[test]
+fn lateral_control_remains_finite_and_limits_drift_during_sustained_floor_contact() {
+    let free = measure_ground_contact(false).unwrap();
+    let controlled = measure_ground_contact(true).unwrap();
+    for measurement in [&free, &controlled] {
+        assert!(measurement.contact_steps > 1000, "{measurement:?}");
+        assert!(measurement.contact_steps_last_600 > 550, "{measurement:?}");
+        assert!(
+            measurement.min_surface_clearance < measurement.combined_contact_skin + 0.02,
+            "{measurement:?}"
+        );
+        assert!(measurement.max_skin_penetration < 0.1, "{measurement:?}");
+        assert!(measurement.max_particle_speed < 50.0, "{measurement:?}");
+        assert!(measurement.final_center.y > 0.0, "{measurement:?}");
+    }
+    assert!(free.max_particle_z > 0.01, "{free:?}");
+    assert!(controlled.max_particle_z > 0.001, "{controlled:?}");
+    assert!(
+        controlled.max_particle_z < free.max_particle_z * 0.5,
+        "free {free:?}, controlled {controlled:?}"
+    );
+    assert!(
+        controlled.max_center_z < free.max_center_z * 0.5,
+        "free {free:?}, controlled {controlled:?}"
+    );
 }
 
 #[test]
