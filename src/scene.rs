@@ -280,7 +280,78 @@ impl PhysicalScene {
         })
     }
 
-    /// Apply requests only after painting, in the order received.
+    /// Called on the event-loop thread, never during a physics step or render.
+    pub fn apply_agent(
+        &mut self,
+        name: &str,
+        arguments: serde_json::Value,
+        now: Instant,
+    ) -> Result<serde_json::Value, flex_agent::ToolError> {
+        let replacing = matches!(name, "sim_create" | "sim_reset");
+        // Reserve stable inspector IDs before a command can mutate the world.
+        if matches!(name, "sim_create" | "sim_reset" | "sim_add_box")
+            && self
+                .next_id
+                .checked_add(flex_agent::MAX_LIVE_BOXES as u64)
+                .is_none()
+        {
+            return Err(flex_agent::ToolError::new(
+                "limit_exceeded",
+                "inspector body IDs exhausted",
+            ));
+        }
+        let started = (self.measuring && name == "sim_step").then(Instant::now);
+        let steps_before = self.simulation.diagnostics().steps;
+        let result = flex_agent::call_live_tool(&mut self.simulation, name, arguments);
+        if let Some(started) = started {
+            self.measurement_samples.push(PhysicsSample {
+                completed_at: Instant::now(),
+                steps: (self.simulation.diagnostics().steps - steps_before) as u32,
+                cpu_seconds: started.elapsed().as_secs_f64(),
+                discarded_seconds: 0.0,
+                manual: true,
+            });
+        }
+        if result.is_ok() {
+            if replacing {
+                self.ids.clear();
+            }
+            if replacing || name == "sim_add_box" {
+                for body in self.simulation.box_ids().skip(self.ids.len()) {
+                    self.ids.push((self.next_id, body));
+                    self.next_id += 1;
+                }
+            }
+            if replacing || name == "sim_configure" {
+                self.parameters.gravity = self.simulation.gravity();
+                self.parameters.timestep_seconds = self.simulation.timestep_seconds() as f32;
+                self.parameters.solver_iterations = self.simulation.solver_iterations() as u32;
+            }
+            if replacing {
+                let scenario = self.simulation.scenario();
+                self.parameters.friction = scenario.floor_friction;
+                self.parameters.restitution = scenario.floor_restitution;
+                if let Some(spec) = scenario.boxes.first() {
+                    self.parameters.linear_damping = spec.linear_damping;
+                    self.parameters.angular_damping = spec.angular_damping;
+                    self.parameters.ccd = spec.ccd;
+                }
+                self.parameters.body_locks = to_tools_locks(AxisLocks::default());
+                self.recorded.seed = scenario.seed;
+                self.recorded.parameters = self.parameters.clone();
+            }
+        }
+        if !matches!(name, "sim_state" | "sim_contacts") && (result.is_ok() || self.has_fault()) {
+            self.alpha = 1.0;
+            if self.has_fault() {
+                self.simulation.set_paused(true);
+            }
+            self.resume_clock(now);
+        }
+        result
+    }
+
+    /// Apply inspector requests only after painting, in the order received.
     pub fn apply(&mut self, command: Command, now: Instant) -> Result<(), String> {
         match command {
             Command::SetPaused(paused) => self.set_paused(paused, now),
@@ -486,9 +557,19 @@ impl PhysicalScene {
                 Ok(BoxPose {
                     position: pose.translation,
                     rotation: pose.rotation,
+                    half_extents: state.half_extents,
                 })
             })
             .collect()
+    }
+
+    pub fn floor_pose(&self) -> BoxPose {
+        let floor = self.simulation.floor_state();
+        BoxPose {
+            position: floor.pose.translation,
+            rotation: floor.pose.rotation,
+            half_extents: floor.properties.half_extents,
+        }
     }
 }
 
@@ -712,6 +793,122 @@ mod tests {
     use super::*;
     use flex_physics::STEP_SECONDS;
     use std::time::Duration;
+
+    #[test]
+    fn live_fault_is_reported_and_recoverable_without_replacing_the_host() {
+        use serde_json::json;
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene
+            .apply_agent("sim_pause", json!({"paused": true}), now)
+            .unwrap();
+        scene
+            .apply_agent(
+                "sim_add_box",
+                json!({"center": [4, 5, 0], "angular_velocity_z": f32::MAX}),
+                now,
+            )
+            .unwrap();
+        let error = scene
+            .apply_agent("sim_step", json!({"steps": 4}), now)
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_state");
+        assert!(scene.has_fault() && scene.is_paused());
+        assert_eq!(
+            scene
+                .apply_agent("sim_pause", json!({"paused": false}), now)
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        scene.apply_agent("sim_reset", json!({}), now).unwrap();
+        assert!(!scene.has_fault());
+        scene
+            .apply_agent("sim_step", json!({"steps": 1}), now)
+            .unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 1);
+        assert!(scene.poses().is_ok());
+    }
+
+    #[test]
+    fn agent_commands_update_render_and_inspector_at_the_same_boundary() {
+        use serde_json::json;
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.resume_clock(now);
+        let old_id = scene.snapshot().unwrap().selected_body.unwrap().id;
+        scene
+            .apply_agent("sim_pause", json!({"paused": true}), now)
+            .unwrap();
+        scene
+            .apply_agent(
+                "sim_create",
+                json!({
+                    "seed": 44, "gravity": [0, -2, 0], "solver_iterations": 12,
+                    "floor_half_extents": [8, 0.75, 4],
+                    "boxes": [{"center": [3, 5, 0], "half_extents": [1, 0.25, 0.5]}, {"center": [-3, 5, 0]}]
+                }),
+                now,
+            )
+            .unwrap();
+        let snapshot = scene.snapshot().unwrap();
+        assert!(snapshot.paused);
+        assert_eq!(snapshot.scenario.seed, 44);
+        assert_eq!(snapshot.parameters.gravity, [0.0, -2.0, 0.0]);
+        assert_eq!(snapshot.parameters.solver_iterations, 12);
+        assert_ne!(snapshot.selected_body.unwrap().id, old_id);
+        assert!(
+            scene
+                .apply(
+                    Command::SetBodyLocks {
+                        body: old_id,
+                        locks: BodyLocks::default()
+                    },
+                    now
+                )
+                .is_err()
+        );
+        assert_eq!(scene.poses().unwrap().len(), 2);
+        assert_eq!(scene.poses().unwrap()[0].half_extents, [1.0, 0.25, 0.5]);
+        assert_eq!(scene.floor_pose().half_extents, [8.0, 0.75, 4.0]);
+        assert_eq!(scene.floor_pose().position[1], -0.75);
+        scene.set_measurement(true);
+        scene
+            .apply_agent("sim_step", json!({"steps": 2}), now)
+            .unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 2);
+        let pose = scene.simulation.box_state(scene.ids[0].1).unwrap().pose;
+        assert_eq!(scene.poses().unwrap()[0].position, pose.translation);
+        assert_eq!(scene.take_measurement_samples()[0].steps, 2);
+        scene
+            .apply_agent("sim_add_box", json!({"center": [0, 8, 0]}), now)
+            .unwrap();
+        assert_eq!(scene.ids.len(), 3);
+        scene
+            .apply_agent("sim_set_box_properties", json!({"id": 2, "ccd": true}), now)
+            .unwrap();
+        assert!(scene.simulation.box_properties(scene.ids[2].1).unwrap().ccd);
+        scene.apply_agent("sim_reset", json!({}), now).unwrap();
+        assert_eq!(scene.ids.len(), 2);
+        assert_eq!(scene.poses().unwrap()[0].position, [3.0, 5.0, 0.0]);
+        assert_eq!(
+            scene
+                .apply_agent(
+                    "sim_set_box_properties",
+                    json!({"id": 2, "friction": 1}),
+                    now
+                )
+                .unwrap_err()
+                .code,
+            "unknown_box"
+        );
+        scene.advance(now + Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            scene.simulation.diagnostics().steps,
+            0,
+            "paused wall time must not accumulate"
+        );
+    }
 
     #[test]
     fn joint_debug_lines_show_actual_anchors() {

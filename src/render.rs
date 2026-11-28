@@ -12,6 +12,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub struct BoxPose {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
+    pub half_extents: [f32; 3],
 }
 
 /// A world-space debug segment with a linear RGBA color.
@@ -27,6 +28,7 @@ impl Default for BoxPose {
         Self {
             position: [0.0, 2.0, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
+            half_extents: [0.5; 3],
         }
     }
 }
@@ -198,7 +200,10 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub async fn new(window: Arc<Window>, errors: EventLoopProxy<String>) -> Result<Self, String> {
+    pub async fn new(
+        window: Arc<Window>,
+        errors: EventLoopProxy<crate::AppEvent>,
+    ) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -241,10 +246,14 @@ impl Renderer {
             .map_err(|e| format!("No se pudo crear el device Vulkan: {e}"))?;
         let error_proxy = errors.clone();
         device.on_uncaptured_error(Arc::new(move |e| {
-            let _ = error_proxy.send_event(format!("Error GPU no capturado: {e}"));
+            let _ = error_proxy.send_event(crate::AppEvent::RendererError(format!(
+                "Error GPU no capturado: {e}"
+            )));
         }));
         device.set_device_lost_callback(move |reason, message| {
-            let _ = errors.send_event(format!("Device Vulkan perdido ({reason:?}): {message}"));
+            let _ = errors.send_event(crate::AppEvent::RendererError(format!(
+                "Device Vulkan perdido ({reason:?}): {message}"
+            )));
         });
 
         let size = window.inner_size();
@@ -475,6 +484,7 @@ impl Renderer {
     pub fn render<F>(
         &mut self,
         poses: &[BoxPose],
+        floor: Option<BoxPose>,
         debug_lines: &[DebugLine],
         overlay: F,
     ) -> Result<RenderStatus, String>
@@ -519,24 +529,36 @@ impl Renderer {
             }
         };
         let mut objects = Vec::with_capacity(poses.len() + 1);
+        let floor = floor.unwrap_or(BoxPose {
+            position: [0.0, -0.15, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            half_extents: [6.0, 0.15, 2.0],
+        });
         objects.push(Instance::new(
             Mat4::from_scale_rotation_translation(
-                Vec3::new(12.0, 0.3, 4.0),
-                Quat::IDENTITY,
-                Vec3::new(0.0, -0.15, 0.0),
+                Vec3::from_array(floor.half_extents) * 2.0,
+                Quat::from_array(floor.rotation),
+                Vec3::from_array(floor.position),
             ),
             [0.16, 0.32, 0.24, 1.0],
         ));
         for (index, pose) in poses.iter().enumerate() {
             let orientation = Quat::from_array(pose.rotation);
+            let scale = Vec3::from_array(pose.half_extents) * 2.0;
             if !orientation.is_finite()
                 || (orientation.length_squared() - 1.0).abs() > 0.001
                 || !Vec3::from_array(pose.position).is_finite()
+                || !scale.is_finite()
+                || scale.min_element() <= 0.0
             {
                 return Err("Pose de caja no finita o cuaternión no unitario".into());
             }
             objects.push(Instance::new(
-                Mat4::from_rotation_translation(orientation, Vec3::from_array(pose.position)),
+                Mat4::from_scale_rotation_translation(
+                    scale,
+                    orientation,
+                    Vec3::from_array(pose.position),
+                ),
                 if index % 2 == 0 {
                     [0.95, 0.31, 0.08, 1.0]
                 } else {
