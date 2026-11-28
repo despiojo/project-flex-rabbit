@@ -67,14 +67,140 @@ fn every_listed_tool_accepts_its_defaults() {
     for tool in tools.as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
         assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+        if name == "sim_record" {
+            assert_eq!(
+                call(&mut server, name, json!({ "action": "start" }))["isError"],
+                false
+            );
+            assert_eq!(
+                call(&mut server, name, json!({ "action": "stop" }))["isError"],
+                false
+            );
+            continue;
+        }
         let arguments = if name == "sim_set_box_properties" {
             json!({ "id": 0 })
+        } else if name == "sim_replay" {
+            json!({
+                "recording": {
+                    "schema_version": 1,
+                    "engine_version": flex_physics::ENGINE_VERSION,
+                    "initial_scenario": {},
+                    "commands": []
+                }
+            })
         } else {
             json!({})
         };
         let result = call(&mut server, name, arguments);
         assert_eq!(result["isError"], false, "{name}: {result}");
     }
+}
+
+#[test]
+fn recording_replays_deterministically_and_reports_engine_version_and_hash() {
+    let mut server = Server::new();
+    call(
+        &mut server,
+        "sim_create",
+        json!({
+            "seed": 11,
+            "boxes": [{ "center": [0.0, 3.0, 0.0] }]
+        }),
+    );
+    let started = call(&mut server, "sim_record", json!({ "action": "start" }));
+    assert_eq!(
+        started["structuredContent"]["engine_version"],
+        flex_physics::ENGINE_VERSION
+    );
+    call(
+        &mut server,
+        "sim_configure",
+        json!({ "gravity": [0.0, -4.0, 0.0] }),
+    );
+    call(&mut server, "sim_step", json!({ "steps": 120 }));
+    call(
+        &mut server,
+        "sim_add_box",
+        json!({ "center": [1.0, 4.0, 0.0] }),
+    );
+    let recording =
+        call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
+    assert_eq!(recording["engine_version"], flex_physics::ENGINE_VERSION);
+    assert_eq!(recording["commands"].as_array().unwrap().len(), 3);
+
+    let first = call(
+        &mut server,
+        "sim_replay",
+        json!({ "recording": recording.clone() }),
+    )["structuredContent"]
+        .clone();
+    let second =
+        call(&mut server, "sim_replay", json!({ "recording": recording }))["structuredContent"]
+            .clone();
+    assert_eq!(first["final_state_hash"], second["final_state_hash"]);
+    assert_eq!(first["hash_algorithm"], "fnv1a64");
+    assert_eq!(first["commands_replayed"], 3);
+    assert_eq!(first["final_state"]["diagnostics"]["steps"], 120);
+    assert!(
+        (first["final_state"]["diagnostics"]["simulated_seconds"]
+            .as_f64()
+            .unwrap()
+            - 2.0)
+            .abs()
+            < 1e-12
+    );
+}
+
+#[test]
+fn state_includes_step_and_time_and_recording_invalidates_on_mutation_failure() {
+    let mut server = Server::new();
+    call(&mut server, "sim_step", json!({ "steps": 60 }));
+    let state = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(state["diagnostics"]["steps"], 60);
+    assert!((state["diagnostics"]["simulated_seconds"].as_f64().unwrap() - 1.0).abs() < 1e-12);
+
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    let rejected = call(
+        &mut server,
+        "sim_configure",
+        json!({ "solver_iterations": 0 }),
+    );
+    assert_eq!(rejected["isError"], true);
+    let invalidated = call(&mut server, "sim_record", json!({ "action": "stop" }));
+    assert_eq!(
+        invalidated["structuredContent"]["error"]["code"],
+        "recording_invalidated"
+    );
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    let recording = call(&mut server, "sim_record", json!({ "action": "stop" }));
+    assert_eq!(
+        recording["structuredContent"]["commands"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn failed_replay_leaves_the_live_simulation_unchanged() {
+    let mut server = Server::new();
+    call(&mut server, "sim_step", json!({ "steps": 17 }));
+    let before = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    let recording = json!({
+        "schema_version": 1,
+        "engine_version": flex_physics::ENGINE_VERSION,
+        "initial_scenario": {},
+        "commands": [
+            { "name": "sim_step", "arguments": { "steps": 2 } },
+            { "name": "sim_configure", "arguments": { "solver_iterations": 0 } }
+        ]
+    });
+    let result = call(&mut server, "sim_replay", json!({ "recording": recording }));
+    assert_eq!(result["isError"], true);
+    let after = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(before, after);
 }
 
 #[test]

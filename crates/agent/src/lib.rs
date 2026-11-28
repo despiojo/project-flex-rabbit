@@ -10,8 +10,8 @@
 use flex_physics::{
     BoxId, BoxProperties, BoxSpec, BoxState, Diagnostics, PhysicsError, Pose, Scenario, Simulation,
 };
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Supported MCP revisions, newest first.
@@ -22,6 +22,10 @@ pub const MAX_STEPS_PER_CALL: u32 = 36_000;
 pub const MAX_BOXES: usize = 1_000;
 /// Upper bound on contacts returned by `sim_contacts`.
 pub const MAX_CONTACTS: usize = 4_096;
+pub const MAX_RECORDED_COMMANDS: usize = 10_000;
+pub const MAX_RECORDING_BYTES: usize = 8 * 1024 * 1024;
+const RECORDING_ENVELOPE_BYTES: usize = 128;
+const RECORDED_COMMAND_ENVELOPE_BYTES: usize = 64;
 
 const INSTRUCTIONS: &str = "Headless 3D rigid-body simulation restricted to the XY plane. \
 Units: metres, seconds, radians; quaternions are [x, y, z, w]; the floor top is Y=0. \
@@ -345,6 +349,30 @@ pub fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "sim_record",
+            "description": "Start or stop a deterministic command recording (max 10,000 commands and 8 MiB). Starting resets to the current scenario baseline; the returned recording includes that scenario and the engine version.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "stop"] }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_replay",
+            "description": "Replay a sim_record result atomically and return the final state plus its FNV-1a 64-bit hash. Replay requires the same engine version.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "recording": { "type": "object" }
+                },
+                "required": ["recording"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -397,7 +425,49 @@ fn norm(v: [f32; 3]) -> f32 {
 /// One MCP server session owning a single simulation.
 pub struct Server {
     sim: Simulation,
+    recording: Option<Recording>,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Recording {
+    schema_version: u32,
+    engine_version: String,
+    initial_scenario: Value,
+    commands: Vec<RecordedCommand>,
+    #[serde(skip)]
+    encoded_bytes: usize,
+    #[serde(skip)]
+    invalidated: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecordedCommand {
+    name: String,
+    arguments: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordInput {
+    action: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayInput {
+    recording: Recording,
+}
+
+const RECORDABLE_TOOLS: [&str; 6] = [
+    "sim_create",
+    "sim_reset",
+    "sim_step",
+    "sim_add_box",
+    "sim_configure",
+    "sim_set_box_properties",
+];
 
 impl Default for Server {
     fn default() -> Self {
@@ -409,6 +479,7 @@ impl Server {
     pub fn new() -> Self {
         Self {
             sim: Simulation::new(Scenario::default()).expect("default scenario is valid"),
+            recording: None,
         }
     }
 
@@ -483,7 +554,34 @@ impl Server {
 
     /// Executes a tool directly; useful for tests and in-process hosts.
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, ToolError> {
-        match name {
+        if name == "sim_record" {
+            return self.record(parse(arguments)?);
+        }
+        if name == "sim_replay" {
+            return self.replay(parse(arguments)?);
+        }
+        let recordable = RECORDABLE_TOOLS.contains(&name);
+        if recordable && let Some(recording) = &self.recording {
+            if recording.commands.len() >= MAX_RECORDED_COMMANDS {
+                return Err(ToolError::new(
+                    "limit_exceeded",
+                    format!("recording is limited to {MAX_RECORDED_COMMANDS} commands"),
+                ));
+            }
+            let command_bytes = serde_json::to_vec(&arguments)
+                .map_err(|error| ToolError::new("invalid_arguments", error.to_string()))?
+                .len()
+                .saturating_add(name.len())
+                .saturating_add(RECORDED_COMMAND_ENVELOPE_BYTES);
+            if recording.encoded_bytes.saturating_add(command_bytes) > MAX_RECORDING_BYTES {
+                return Err(ToolError::new(
+                    "limit_exceeded",
+                    format!("recording is limited to {MAX_RECORDING_BYTES} bytes"),
+                ));
+            }
+        }
+        let record_arguments = arguments.clone();
+        let result = match name {
             "sim_create" => self.create(parse(arguments)?),
             "sim_reset" => {
                 parse::<Empty>(arguments)?;
@@ -503,7 +601,148 @@ impl Server {
                 "unknown_tool",
                 format!("unknown tool: {name}"),
             )),
+        };
+        if recordable && let Some(recording) = &mut self.recording {
+            match &result {
+                Ok(_) => {
+                    let command_bytes = serde_json::to_vec(&record_arguments)
+                        .map_or(0, |bytes| bytes.len())
+                        .saturating_add(name.len())
+                        .saturating_add(RECORDED_COMMAND_ENVELOPE_BYTES);
+                    recording.encoded_bytes = recording.encoded_bytes.saturating_add(command_bytes);
+                    recording.commands.push(RecordedCommand {
+                        name: name.to_owned(),
+                        arguments: record_arguments,
+                    });
+                }
+                Err(error) => {
+                    recording.invalidated = Some(format!(
+                        "A mutating command failed ({name}: {}); start a new recording.",
+                        error.code
+                    ));
+                }
+            }
         }
+        result
+    }
+
+    fn record(&mut self, input: RecordInput) -> Result<Value, ToolError> {
+        match input.action.as_str() {
+            "start" => {
+                if self.recording.is_some() {
+                    return Err(ToolError::new(
+                        "recording_active",
+                        "stop the active recording before starting another",
+                    ));
+                }
+                let initial_scenario = scenario_json(self.sim.scenario());
+                let encoded_bytes = serde_json::to_vec(&initial_scenario)
+                    .map_err(|error| ToolError::new("internal_error", error.to_string()))?
+                    .len()
+                    .saturating_add(RECORDING_ENVELOPE_BYTES);
+                if encoded_bytes > MAX_RECORDING_BYTES {
+                    return Err(ToolError::new(
+                        "limit_exceeded",
+                        format!("recording is limited to {MAX_RECORDING_BYTES} bytes"),
+                    ));
+                }
+                self.sim.reset();
+                self.recording = Some(Recording {
+                    schema_version: 1,
+                    engine_version: flex_physics::ENGINE_VERSION.to_owned(),
+                    initial_scenario,
+                    commands: Vec::new(),
+                    encoded_bytes,
+                    invalidated: None,
+                });
+                Ok(json!({
+                    "recording": true,
+                    "engine_version": flex_physics::ENGINE_VERSION,
+                    "state": self.state(true),
+                }))
+            }
+            "stop" => {
+                let recording = self.recording.take().ok_or_else(|| {
+                    ToolError::new("recording_inactive", "no active recording to stop")
+                })?;
+                if let Some(reason) = recording.invalidated.as_ref() {
+                    return Err(ToolError::new("recording_invalidated", reason.clone()));
+                }
+                serde_json::to_value(recording)
+                    .map_err(|error| ToolError::new("internal_error", error.to_string()))
+            }
+            _ => Err(ToolError::new(
+                "invalid_arguments",
+                "action must be 'start' or 'stop'",
+            )),
+        }
+    }
+
+    fn replay(&mut self, input: ReplayInput) -> Result<Value, ToolError> {
+        let recording = input.recording;
+        if recording.schema_version != 1 {
+            return Err(ToolError::new(
+                "unsupported_recording",
+                "recording schema_version must be 1",
+            ));
+        }
+        if recording.engine_version != flex_physics::ENGINE_VERSION {
+            return Err(ToolError::new(
+                "engine_version_mismatch",
+                format!(
+                    "recording requires engine {}; current engine is {}",
+                    recording.engine_version,
+                    flex_physics::ENGINE_VERSION
+                ),
+            ));
+        }
+        if recording.commands.len() > MAX_RECORDED_COMMANDS {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!("recording is limited to {MAX_RECORDED_COMMANDS} commands"),
+            ));
+        }
+        let recording_bytes = serde_json::to_vec(&recording)
+            .map_err(|error| ToolError::new("invalid_recording", error.to_string()))?
+            .len();
+        if recording_bytes > MAX_RECORDING_BYTES {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!("recording is limited to {MAX_RECORDING_BYTES} bytes"),
+            ));
+        }
+        if self.recording.is_some() {
+            return Err(ToolError::new(
+                "recording_active",
+                "stop the active recording before replay",
+            ));
+        }
+        let mut replay = Server::new();
+        replay.call_tool("sim_create", recording.initial_scenario)?;
+        for (index, command) in recording.commands.iter().enumerate() {
+            if !RECORDABLE_TOOLS.contains(&command.name.as_str()) {
+                return Err(ToolError {
+                    code: "invalid_recording",
+                    message: format!("command {index} is not replayable"),
+                    data: None,
+                });
+            }
+            if let Err(mut error) = replay.call_tool(&command.name, command.arguments.clone()) {
+                error.data = Some(json!({ "command_index": index }));
+                return Err(error);
+            }
+        }
+        let final_state = replay.state(true);
+        let final_state_hash = state_hash(&final_state);
+        self.sim = replay.sim;
+        self.recording = None;
+        Ok(json!({
+            "commands_replayed": recording.commands.len(),
+            "engine_version": flex_physics::ENGINE_VERSION,
+            "final_state_hash": final_state_hash,
+            "hash_algorithm": "fnv1a64",
+            "final_state": final_state,
+        }))
     }
 
     fn box_id(&self, index: usize) -> Result<BoxId, ToolError> {
@@ -709,6 +948,38 @@ impl Server {
             "contacts": contacts,
         }))
     }
+}
+
+fn scenario_json(scenario: &Scenario) -> Value {
+    json!({
+        "seed": scenario.seed,
+        "gravity": scenario.gravity,
+        "floor_half_extents": scenario.floor_half_extents,
+        "floor_friction": scenario.floor_friction,
+        "floor_restitution": scenario.floor_restitution,
+        "solver_iterations": scenario.solver_iterations,
+        "boxes": scenario.boxes.iter().map(|b| json!({
+            "center": b.center,
+            "half_extents": b.half_extents,
+            "angle_z": b.angle_z,
+            "linear_velocity": b.linear_velocity,
+            "angular_velocity_z": b.angular_velocity_z,
+            "mass": b.mass,
+            "friction": b.friction,
+            "restitution": b.restitution,
+            "linear_damping": b.linear_damping,
+            "angular_damping": b.angular_damping,
+            "ccd": b.ccd,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn state_hash(state: &Value) -> String {
+    let bytes = serde_json::to_vec(state).expect("JSON state serialization is infallible");
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    format!("{hash:016x}")
 }
 
 #[derive(Deserialize, Default)]

@@ -48,7 +48,7 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 | AG-11 | Aplicar comandos del agente en la misma frontera segura que los del inspector, con rechazo y revalidación contra el mundo vivo. | cola de comandos compartida | ⏳ |
 | AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ⏳ |
 | AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ⏳ |
-| AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` | ⏳ |
+| AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` en `flex-mcp`; mismo toolchain/plataforma/engine version | ✅ |
 
 ### Etapa 2 — Escena y contenido editables por agentes
 
@@ -80,11 +80,32 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 |----|-----------|-------|
 | AG-T1 | Seguridad: stdio local solamente, sin red, sin E/S de ficheros desde herramientas en etapa 0; límites de pasos y cuerpos. Toda capacidad nueva de escritura se activa explícitamente. | 0 en adelante |
 | AG-T2 | Versionado del protocolo y de las herramientas; cambios incompatibles con nuevo nombre o versión. | 0 en adelante |
-| AG-T3 | Trazabilidad: cada respuesta de estado incluye pasos y tiempo simulado; las grabaciones incluyen versión del motor. | 1 |
-| AG-T4 | CI headless que ejecute los tests del protocolo y de física con el fork parcheado. | 1 |
+| AG-T3 | Trazabilidad: cada respuesta de estado incluye pasos y tiempo simulado; las grabaciones incluyen versión del motor. | 1 ✅ |
+| AG-T4 | CI headless que ejecute los tests del protocolo y de física con el fork parcheado. | 1 ✅ |
 | AG-T5 | Observabilidad: registro opcional de llamadas a herramientas en stderr o fichero, nunca en stdout. | 0 en adelante |
 
 ## Uso actual
 
 Ver [`crates/agent/README.md`](../crates/agent/README.md) y la skill
 [`motor-flex`](../.github/skills/motor-flex/SKILL.md).
+
+### Alcance pendiente de la etapa 1
+
+`sim_record` reinicia al escenario base vigente y captura solo llamadas de
+mutación exitosas a `sim_create`, `sim_reset`, `sim_step`, `sim_add_box`,
+`sim_configure` y `sim_set_box_properties` (máximo 10.000). `sim_replay`
+valida la versión y el esquema, ejecuta en una simulación aislada y solo
+reemplaza el estado del servidor si toda la secuencia termina correctamente.
+Las grabaciones se limitan a 8 MiB y quedan invalidadas al fallar cualquier
+comando de mutación.
+El hash FNV-1a de 64 bits cubre el JSON completo del estado final y garantiza
+comparación local, no determinismo entre plataformas o versiones.
+
+AG-10/11 siguen pendientes: la aplicación gráfica no depende de `flex-agent`
+y su `EventLoop` solo procesa eventos de ventana; aún no existe un adaptador
+IPC, una cola de eventos de comandos del agente ni revalidación de esos
+comandos en el límite del frame. AG-12 sigue pendiente porque el renderer solo
+presenta a la surface y descarta su color/depth de forma legible por CPU; no
+hay una ruta acotada de readback de ambos attachments. AG-13 sigue pendiente:
+el reporte de pacing solo se genera al terminar la medición y se guarda como
+archivo; no existe medición de memoria ni endpoint MCP del proceso gráfico.

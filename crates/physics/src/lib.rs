@@ -12,6 +12,7 @@ pub const MAX_FRAME_STEPS: u32 = 8;
 pub const MIN_STEP_SECONDS: f64 = 0.0001;
 pub const MAX_STEP_SECONDS: f64 = 1.0;
 pub const MAX_SOLVER_ITERATIONS: usize = 128;
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {

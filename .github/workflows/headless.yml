@@ -1,0 +1,26 @@
+name: Headless Rust tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  headless:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --profile minimal
+      - name: Prepare patched Rapier fork
+        shell: pwsh
+        run: |
+          git clone --branch v0.36.1 --depth 1 https://github.com/dimforge/rapier.git third_party\rapier
+          $base = git -C third_party\rapier rev-parse HEAD
+          if ($base -ne '3406750a38286a0d3c7d0f4be2f9d53153e81d90') { throw 'The Rapier tag does not match the validated base.' }
+          git -C third_party\rapier apply ..\..\friction-harness\solver-final.patch
+      - name: Test physics
+        run: cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\physics\Cargo.toml
+      - name: Test MCP protocol and replay
+        run: cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml

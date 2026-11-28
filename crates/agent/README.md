@@ -33,12 +33,22 @@ notificaciones del servidor.
 | `sim_configure` | Cambia gravedad, paso fijo o iteraciones; valida todo antes de aplicar. |
 | `sim_set_box_properties` | Cambia material, amortiguación o CCD de una caja. |
 | `sim_contacts` | Contactos reales de Rapier del último paso (máx. 4.096). |
+| `sim_record` | Inicia o finaliza una grabación de comandos; empezar reconstruye el escenario base vigente. |
+| `sim_replay` | Reproduce una grabación compatible y devuelve estado final y hash FNV-1a de 64 bits. |
+
+`sim_state` informa pasos y segundos simulados en `diagnostics`. Las
+grabaciones incluyen la versión de `flex-physics`, limitan la secuencia a
+10.000 comandos y 8 MiB, y se invalidan si falla un comando de mutación.
+El replay valida en una simulación aislada y solo sustituye el estado actual
+si termina por completo; el hash es una comparación local, no una promesa de
+determinismo entre plataformas o versiones.
 
 Los fallos de herramienta devuelven `isError: true` y
 `structuredContent.error.code`: `invalid_arguments`, `invalid_configuration`,
-`unknown_box`, `limit_exceeded` o `invalid_state`. Si `sim_step` falla, el
-error incluye en `data` las métricas hasta el paso fallido. Los errores de
-protocolo usan códigos JSON-RPC (-32700, -32600, -32601, -32602).
+`unknown_box`, `limit_exceeded`, `recording_invalidated` o `invalid_state`.
+Si `sim_step` falla, el error incluye en `data` las métricas hasta el paso
+fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
+-32601, -32602).
 
 Unidades: metros, segundos y radianes; cuaterniones `[x, y, z, w]`; la cara
 superior del suelo está en Y=0. Los ids de caja son índices en orden de
