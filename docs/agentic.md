@@ -58,7 +58,7 @@ Requiere un formato de escena más allá de cajas (DEP-008 del plan).
 |----|-----------|----------------------|--------|
 | AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json` | ⏳ |
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | watcher opcional | ⏳ |
-| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`; alcance disponible descrito abajo | ✅ |
+| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`; faltan escenarios guardados y esquema de escena | 🚧 |
 | AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
 | AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | herramientas por subsistema | ⏳ |
 
@@ -155,6 +155,25 @@ angular `f32::MAX` produjo `invalid_state` en el paso 5; reset y reanudación
 recuperaron el mismo proceso (17 pasos observados después de reanudar).
 Los procesos de prueba se cerraron. No se midió resistencia prolongada,
 latencia extrema, aislamiento entre usuarios ni readback visual/depth.
+
+En la integración sobre `25cdcc8`, con el experimento TASK-022 y las
+correcciones de reloj e interpolación, se repitió la prueba headless:
+
+```powershell
+'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sim_step","arguments":{"steps":600}}}' | cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\agent\Cargo.toml --bin flex-mcp
+```
+
+El escenario predeterminado completó 600 pasos (10 s), con penetración máxima
+0,000042886 m, deriva Z máxima 0 m, velocidad máxima 5,395512 m/s y sin fallo.
+No sustituye los horizontes ni escenarios de TEST-003/004.
+
+Con los binarios `target\debug\project-flex-rabbit.exe` y
+`target\debug\flex-mcp.exe`, ambos con el mismo `--agent-pipe`, el escenario
+7744 de dos cajas completó cuatro pasos en pausa: penetración y deriva Z 0 m,
+velocidad máxima 0,13333337 m/s y sin fallo. Se leyó la guía de deformables
+integrada sin avanzar la simulación, se rechazaron 61 pasos, se reinició el
+escenario y, tras detener la aplicación, la pipe devolvió -32001. No se midió
+readback visual ni resistencia prolongada.
 
 ### Grabación headless y alcance pendiente de la etapa 1
 

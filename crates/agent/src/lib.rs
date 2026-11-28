@@ -774,7 +774,13 @@ impl SimulationTools<'_> {
         let mut completed = 0u32;
         let mut failure = None;
         for _ in 0..input.steps {
-            if let Err(e) = self.sim.advance_steps(1) {
+            // Paused live steps must synchronize interpolation like inspector steps.
+            let step = if self.sim.is_paused() {
+                self.sim.single_step()
+            } else {
+                self.sim.advance_steps(1)
+            };
+            if let Err(e) = step {
                 failure = Some(e);
                 break;
             }

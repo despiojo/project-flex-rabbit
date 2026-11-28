@@ -288,6 +288,7 @@ impl PhysicalScene {
         now: Instant,
     ) -> Result<serde_json::Value, flex_agent::ToolError> {
         let replacing = matches!(name, "sim_create" | "sim_reset");
+        let was_paused = self.is_paused();
         // Reserve stable inspector IDs before a command can mutate the world.
         if matches!(name, "sim_create" | "sim_reset" | "sim_add_box")
             && self
@@ -346,7 +347,9 @@ impl PhysicalScene {
             if self.has_fault() {
                 self.simulation.set_paused(true);
             }
-            self.resume_clock(now);
+            if replacing || self.is_paused() != was_paused {
+                self.resume_clock(now);
+            }
         }
         result
     }
@@ -828,6 +831,61 @@ mod tests {
             .unwrap();
         assert_eq!(scene.simulation.diagnostics().steps, 1);
         assert!(scene.poses().is_ok());
+    }
+
+    #[test]
+    fn live_steps_render_the_current_pose_when_paused_and_after_resume() {
+        use serde_json::json;
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene
+            .apply_agent("sim_pause", json!({"paused": true}), now)
+            .unwrap();
+        scene
+            .apply_agent("sim_step", json!({"steps": 2}), now)
+            .unwrap();
+        let pose = scene.simulation.box_state(scene.ids[0].1).unwrap().pose;
+
+        scene.advance(now).unwrap();
+        assert_eq!(scene.poses().unwrap()[0].position, pose.translation);
+
+        scene
+            .apply_agent("sim_pause", json!({"paused": false}), now)
+            .unwrap();
+        scene.advance(now + Duration::from_millis(1)).unwrap();
+        assert_eq!(scene.poses().unwrap()[0].position, pose.translation);
+    }
+
+    #[test]
+    fn live_mutations_preserve_elapsed_running_time() {
+        use serde_json::json;
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.resume_clock(now);
+        scene
+            .apply_agent(
+                "sim_configure",
+                json!({"gravity": [0.0, -2.0, 0.0]}),
+                now + Duration::from_millis(5),
+            )
+            .unwrap();
+        scene
+            .apply_agent(
+                "sim_set_box_properties",
+                json!({"id": 0, "ccd": true}),
+                now + Duration::from_millis(10),
+            )
+            .unwrap();
+        scene
+            .apply_agent(
+                "sim_pause",
+                json!({"paused": false}),
+                now + Duration::from_millis(15),
+            )
+            .unwrap();
+
+        scene.advance(now + Duration::from_millis(20)).unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 1);
     }
 
     #[test]

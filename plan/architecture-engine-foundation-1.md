@@ -108,7 +108,7 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 ### Agentic catalog (AG-22)
 
-AG-22 is implemented for currently available assets: read-only MCP resource
+AG-22 is partially implemented for currently available assets: read-only MCP resource
 list/read and prompt list/get, bundled ADRs and experiment READMEs, published
 tool input schemas, and the built-in headless scenario. Prompts supply bounded
 experiment instructions and ADR review, not executable scene formats.
@@ -116,8 +116,9 @@ The catalog performs no runtime filesystem access or simulation mutation.
 No versioned saved scenarios or general scene schema are available; inspector
 ScenarioFile configurations are not implicitly imported or converted.
 URI templates, subscriptions and change notifications are not supported.
-AG-20 remains pending. Headless protocol
-tests cover discovery, error contracts, stdio and state/recording preservation.
+AG-22 remains in progress until saved scenes and the AG-20 scene schema exist.
+Headless protocol tests cover discovery, error contracts, stdio and
+state/recording preservation.
 
 ### Live engine control (AG-10/11)
 
@@ -129,9 +130,9 @@ outside rendering and stepping. Live supports explicit pause/resume, up to
 than substituting a headless world. AG-22's static catalog also uses this
 shared dispatch without accessing live state or recordings.
 
-Agent tests (19), root tests (22), strict agent clippy and a real Vulkan
-stdio-to-live run passed. Measured results, tested source revision and limits
-are recorded in docs\agentic.md. Long-duration IPC endurance, cross-user
+Agent tests (19), root tests (24), strict agent and root clippy, and a real
+Vulkan stdio-to-live run passed. Measured results, tested source revision and
+limits are recorded in docs\agentic.md. Long-duration IPC endurance, cross-user
 isolation and frame readback remain unverified; AG-12/13 remain pending.
 
 ## 3. Alternatives

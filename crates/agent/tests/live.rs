@@ -48,6 +48,8 @@ fn live_commands_revalidate_and_preserve_the_world_on_rejection() {
     let report = call_live_tool(&mut sim, "sim_step", json!({"steps": 3})).unwrap();
     assert_eq!(report["steps_completed"], 3);
     assert_eq!(sim.diagnostics().steps, 3);
+    let state = sim.box_state(sim.box_ids().next().unwrap()).unwrap();
+    assert_eq!(state.previous_pose, state.pose);
     call_live_tool(&mut sim, "sim_reset", json!({})).unwrap();
     assert!(sim.is_paused());
     assert_eq!(

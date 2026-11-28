@@ -68,6 +68,9 @@ JSON-RPC -32001, nunca un resultado de otra simulación.
 
 `sim_pause({"paused":true})` detiene el reloj; `sim_step` exige pausa y admite
 1–60 pasos, y `sim_create`/`sim_add_box` admiten hasta 64 cajas.
+Los pasos en pausa sincronizan las poses del render con la física. Las
+mutaciones que no cambian la pausa ni reconstruyen la escena conservan el
+tiempo de reloj pendiente.
 `sim_create` y `sim_reset` preservan la pausa. Los índices MCP se revalidan
 contra las cajas existentes al ejecutar, pero se reutilizan tras reset/create:
 consulte de nuevo `sim_state` antes de editar. Los IDs estables del inspector
