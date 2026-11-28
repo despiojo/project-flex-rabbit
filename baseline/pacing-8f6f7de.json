@@ -1,0 +1,58 @@
+{
+  "adapter": "NVIDIA GeForce RTX 4090 | Vulkan | NVIDIA 621.40 | format Bgra8UnormSrgb | present Fifo",
+  "finished_unix_ms": 1795898535177,
+  "frames": {
+    "definition": "CPU intervals between successful queue.present returns while visible, unoccluded and running; not display timestamps",
+    "interval_samples": 17025,
+    "mean_interval_seconds": 0.0176205975976504,
+    "p95_interval_seconds": 0.017956,
+    "paused": 0,
+    "present_calls": 17026,
+    "retry_events": 0,
+    "running_visible_unoccluded": 17026
+  },
+  "measured_wall_seconds": 300.0,
+  "physics": {
+    "definition": "CPU time around advance_frame or single_step divided by steps; p95 is over invocation averages, not individual step timings",
+    "discarded_seconds": 0.0,
+    "manual_steps": 0,
+    "mean_cpu_seconds_per_step": 0.00004616310555555678,
+    "p95_cpu_seconds_per_step_invocation_average": 0.0000589,
+    "steps": 18000,
+    "timed_invocations": 17025
+  },
+  "reason": "deadline",
+  "requested_seconds": 300.0,
+  "sampling": "Only operations completed within the monotonic measurement window are counted; nearest-rank p95.",
+  "scenario_change_commands": 0,
+  "schema_version": 1,
+  "started_unix_ms": 1795898235177,
+  "status": "completed",
+  "visibility": {
+    "durations_may_overlap": true,
+    "ever_hidden": false,
+    "ever_occluded": false,
+    "ever_paused": false,
+    "hidden_seconds": 0.0,
+    "occluded_seconds": 0.0,
+    "occlusion_detection": "winit events or wgpu acquisition; Windows does not report every covered window",
+    "occlusion_events": 0,
+    "pause_changes": 0,
+    "paused_seconds": 0.0,
+    "tools_changes": 0,
+    "tools_enabled_seconds": 0.0,
+    "visibility_changes": 0,
+    "visible_seconds": 300.0
+  },
+  "window": {
+    "final_physical_pixels": [
+      1280,
+      720
+    ],
+    "initial_physical_pixels": [
+      1280,
+      720
+    ],
+    "resize_events": 0
+  }
+}

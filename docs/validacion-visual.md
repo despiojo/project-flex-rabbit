@@ -59,5 +59,31 @@ seguía abierta y mostraba la escena al finalizar.
 El incremento de memoria privada fue 942.080 B; las muestras intermedias no
 mostraron crecimiento sostenido. Esto no mide memoria GPU, FPS ni percentiles
 de frame, y no demuestra que la ventana estuviera visible y presentando durante
-todo el intervalo. La validación completa de frame pacing y recursos sigue
-pendiente.
+todo el intervalo. La ejecución posterior amplía estas mediciones.
+
+## Pacing y memoria: ejecución de 300 segundos
+
+Con la revisión `8f6f7de`, perfil `debug`, Rust MSVC 1.99.1, RTX 4090,
+controlador NVIDIA 621.40, Vulkan FIFO, superficie Bgra8UnormSrgb y ventana
+1280×720, se midió la escena de una caja ya asentada, con el inspector desactivado.
+El informe completo está en [`baseline/pacing-8f6f7de.json`](../baseline/pacing-8f6f7de.json).
+
+Se registraron 17.026 llamadas de presentación y 18.000 pasos físicos, sin
+tiempo de simulación descartado, reintentos, pausas ni cambios de escenario o
+tamaño registrados. La media y el p95 de los 17.025 intervalos entre retornos
+de presentación fueron 17,621 y 17,956 ms; la media de CPU por paso físico
+fue 0,046 ms y el p95 de los promedios por invocación fue 0,059 ms. No son
+tiempos de GPU ni mediciones de FPS o presentación real en pantalla. El
+informe no registró oclusión, pero Windows no detecta todas las ventanas
+cubiertas; solo se observó la escena al principio y al final.
+
+Un muestreador independiente recogió memoria del mismo proceso cada unos
+31 segundos, entre 1,74 y 312,05 segundos desde su propio inicio, sin
+sincronización exacta con F2. La memoria privada pasó de 375.451.648 a
+375.930.880 B y el working set de 145.358.848 a 146.092.032 B. Los
+contadores WDDM por proceso permanecieron en 261.668.864 B de memoria GPU
+dedicada y 43.655.168 B de memoria compartida en las 11 muestras; no
+garantizan representar todas las reservas del controlador. Las muestras
+originales están en [`baseline/memory-8f6f7de.json`](../baseline/memory-8f6f7de.json).
+Esta ejecución no sustituye las capturas a ambas resoluciones ni las pruebas
+de redimensionamiento y recuperación visual.
