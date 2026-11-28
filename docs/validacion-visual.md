@@ -1,0 +1,27 @@
+# Validación visual de la escena inicial
+
+Este procedimiento es un criterio de aceptación; no acredita por sí solo
+que se haya ejecutado ni que el renderer haya superado las comprobaciones.
+
+1. En Windows, iniciar la escena con el backend Vulkan y las herramientas de
+   depuración desactivadas. Registrar GPU, controlador, adaptador, backend,
+   formato de surface y resolución; si no hay adaptador, registrar el error.
+2. Con la misma escena inicial, capturar el área de la ventana a 1280×720 y
+   1920×1080. Conservar las capturas sin escalar junto con la configuración
+   y la versión probada. Comprobar que la caja y el suelo son visibles, que
+   sus proporciones se mantienen y que no hay estiramiento al cambiar tamaño.
+3. Comprobar con geometría superpuesta a distinta profundidad que la
+   oclusión es coherente y no depende del orden de dibujo. Revisar colores,
+   bordes, fondos y orientación frente a la escena de referencia; registrar
+   cualquier clipping, parpadeo o variación de formato.
+4. Redimensionar, minimizar y restaurar repetidamente. Verificar que la
+   presentación se recupera, que el aspect ratio vuelve a ser correcto y que
+   cualquier error de surface o device aparece de forma explícita.
+5. Mantener el escenario durante 300 segundos. Registrar tiempos de frame,
+   memoria al principio y al final, y cualquier error o crecimiento sostenido.
+   Comparar el rendimiento con un baseline medido en el mismo hardware, sin
+   presentar un valor no medido como resultado.
+
+Los resultados y archivos de evidencia deben identificar la revisión exacta y
+el escenario. Las comprobaciones de física y determinismo se realizan por
+separado con los umbrales del plan.
