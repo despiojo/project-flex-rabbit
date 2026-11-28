@@ -1,0 +1,777 @@
+use std::time::Instant;
+
+use flex_physics::{AxisLocks, BoxId, BoxProperties, BoxSpec, PhysicsError, Scenario, Simulation};
+use flex_tools::{
+    BodyLocks, Command, DebugDraw, EngineSnapshot, Metrics, Parameters, SelectedBody,
+};
+use glam::{Quat, Vec3};
+
+use crate::render::{BoxPose, DebugLine};
+
+const MAX_BOXES: usize = 64;
+
+/// Bridges the monotonic wall clock and physics without letting rendering mutate physics.
+pub struct PhysicalScene {
+    simulation: Simulation,
+    last_tick: Option<Instant>,
+    alpha: f32,
+    parameters: Parameters,
+    recorded: flex_tools::Scenario,
+    debug: DebugDraw,
+    ids: Vec<(u64, BoxId)>,
+    next_id: u64,
+    notice: Option<String>,
+    profiling: bool,
+    physics_step_seconds: Option<f64>,
+    frame_seconds: Option<f64>,
+    rendering_seconds: Option<f64>,
+}
+
+impl PhysicalScene {
+    pub fn new() -> Result<Self, String> {
+        let simulation = Simulation::new(Scenario::default())
+            .map_err(|error| format!("No se pudo inicializar la física: {error:?}"))?;
+        let parameters = Parameters {
+            solver_iterations: simulation.solver_iterations() as u32,
+            body_locks: to_tools_locks(AxisLocks::default()),
+            ..Parameters::default()
+        };
+        let recorded = flex_tools::Scenario {
+            name: "Caja y suelo".into(),
+            seed: 0,
+            parameters: parameters.clone(),
+        };
+        let ids = simulation
+            .box_ids()
+            .enumerate()
+            .map(|(i, id)| (i as u64 + 1, id))
+            .collect();
+        Ok(Self {
+            simulation,
+            last_tick: None,
+            alpha: 0.0,
+            parameters,
+            recorded,
+            debug: DebugDraw::default(),
+            ids,
+            next_id: 2,
+            notice: None,
+            profiling: false,
+            physics_step_seconds: None,
+            frame_seconds: None,
+            rendering_seconds: None,
+        })
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.simulation.is_paused()
+    }
+
+    pub fn resume_clock(&mut self, now: Instant) {
+        self.last_tick = (!self.is_paused()).then_some(now);
+    }
+
+    pub fn suspend_clock(&mut self) {
+        self.last_tick = None;
+    }
+
+    pub fn advance(&mut self, now: Instant) -> Result<(), String> {
+        let elapsed = if self.is_paused() {
+            0.0
+        } else {
+            self.last_tick
+                .map(|last| now.saturating_duration_since(last).as_secs_f64())
+                .unwrap_or(0.0)
+        };
+        let started = self.profiling.then(Instant::now);
+        let result = self
+            .simulation
+            .advance_frame(elapsed)
+            .map_err(|error| format!("Fallo al avanzar la física: {error:?}"))?;
+        self.physics_step_seconds = started
+            .filter(|_| result.steps > 0)
+            .map(|started| started.elapsed().as_secs_f64() / result.steps as f64);
+        self.alpha = result.alpha;
+        if !self.is_paused() {
+            self.last_tick = Some(now);
+        }
+        Ok(())
+    }
+
+    pub fn set_paused(&mut self, paused: bool, now: Instant) {
+        self.simulation.set_paused(paused);
+        self.resume_clock(now);
+    }
+
+    pub fn reset(&mut self, now: Instant) -> Result<(), String> {
+        self.reset_to(self.recorded.clone(), now)
+    }
+
+    pub fn single_step(&mut self) -> Result<(), String> {
+        if !self.is_paused() {
+            return Err("El paso único requiere pausa".into());
+        }
+        self.simulation
+            .single_step()
+            .map_err(|error| format!("Fallo al ejecutar un paso físico: {error:?}"))?;
+        Ok(())
+    }
+
+    /// Spawn above the highest existing box so repeated commands do not start intersecting.
+    pub fn add_box(&mut self) -> Result<bool, String> {
+        let ids: Vec<_> = self.simulation.box_ids().collect();
+        if ids.len() >= MAX_BOXES {
+            return Ok(false);
+        }
+        let mut top = 0.0_f32;
+        for id in &ids {
+            let state = self
+                .simulation
+                .box_state(*id)
+                .map_err(|error| format!("No se pudo leer una caja física: {error:?}"))?;
+            if !state.enabled || !state.pose.translation.iter().all(|x| x.is_finite()) {
+                return Err("Estado físico inválido al añadir caja".into());
+            }
+            // The sum of half extents bounds the vertical extent at any orientation.
+            top = top.max(state.pose.translation[1] + state.half_extents.iter().sum::<f32>());
+        }
+        let spec = BoxSpec {
+            center: [((ids.len() % 5) as f32 - 2.0) * 1.2, top + 1.5, 0.0],
+            friction: self.parameters.friction,
+            restitution: self.parameters.restitution,
+            linear_damping: self.parameters.linear_damping,
+            angular_damping: self.parameters.angular_damping,
+            ccd: self.parameters.ccd,
+            ..BoxSpec::default()
+        };
+        let id = self
+            .simulation
+            .add_box(spec)
+            .map_err(|error| format!("No se pudo añadir la caja física: {error:?}"))?;
+        self.simulation
+            .set_box_locks(id, to_physics_locks(self.parameters.body_locks))
+            .map_err(|error| format!("No se pudieron aplicar locks a la nueva caja: {error:?}"))?;
+        self.ids.push((self.next_id, id));
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or("Se agotaron los IDs de cajas")?;
+        Ok(true)
+    }
+
+    pub fn set_notice(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        eprintln!("{message}");
+        self.notice = Some(message);
+    }
+
+    pub fn has_fault(&self) -> bool {
+        self.simulation.diagnostics().fault.is_some()
+    }
+
+    pub fn set_timings(&mut self, frame: Option<f64>, rendering: Option<f64>) {
+        self.frame_seconds = frame;
+        self.rendering_seconds = rendering;
+    }
+
+    pub fn set_profiling(&mut self, enabled: bool) {
+        self.profiling = enabled;
+        if !enabled {
+            self.physics_step_seconds = None;
+            self.frame_seconds = None;
+            self.rendering_seconds = None;
+        }
+    }
+
+    pub fn snapshot(&self) -> Result<EngineSnapshot, String> {
+        let d = self.simulation.diagnostics();
+        let selected_body = self
+            .ids
+            .first()
+            .map(|(id, body)| {
+                self.simulation
+                    .box_locks(*body)
+                    .map(|locks| SelectedBody {
+                        id: *id,
+                        locks: to_tools_locks(locks),
+                    })
+                    .map_err(|e| format!("No se pudieron leer locks: {e:?}"))
+            })
+            .transpose()?;
+        let mut warnings = vec![
+            "Sin joints en este escenario. La semilla es una etiqueta; no se genera aleatoriedad.".to_owned(),
+            "La grabación vive en memoria; se selecciona siempre la primera caja.".to_owned(),
+            "Los materiales se aplican al suelo y a todas las cajas; locks por defecto solo a cajas nuevas.".to_owned(),
+            "Tiempos de CPU; el paso es un promedio por frame, no tiempo GPU.".to_owned(),
+        ];
+        if let Some(message) = &self.notice {
+            warnings.push(message.clone());
+        }
+        Ok(EngineSnapshot {
+            paused: self.is_paused(),
+            parameters: self.parameters.clone(),
+            scenario: self.recorded.clone(),
+            selected_body,
+            debug_draw: self.debug,
+            metrics: Metrics {
+                frame_seconds: self.frame_seconds,
+                physics_step_seconds: self.physics_step_seconds,
+                rendering_seconds: self.rendering_seconds,
+                bodies: d.bodies,
+                colliders: d.colliders,
+                contacts: d.active_contacts,
+                islands: d.islands,
+                warnings,
+            },
+        })
+    }
+
+    /// Apply requests only after painting, in the order received.
+    pub fn apply(&mut self, command: Command, now: Instant) -> Result<(), String> {
+        match command {
+            Command::SetPaused(paused) => self.set_paused(paused, now),
+            Command::Step => {
+                if !self.is_paused() {
+                    return Err("El paso único requiere pausa".into());
+                }
+                self.single_step()?;
+            }
+            Command::AddBody => {
+                if !self.add_box()? {
+                    return Err("Límite de 64 cajas alcanzado".into());
+                }
+            }
+            Command::SetParameters(parameters) => {
+                validate_parameters(&parameters)?;
+                configure(&mut self.simulation, &parameters)?;
+                self.parameters = parameters;
+            }
+            Command::SetBodyLocks { body, locks } => {
+                let id = self
+                    .ids
+                    .iter()
+                    .find(|(stable, _)| *stable == body)
+                    .map(|(_, id)| *id)
+                    .ok_or("ID de caja obsoleto")?;
+                self.simulation
+                    .set_box_locks(id, to_physics_locks(locks))
+                    .map_err(|e| format!("No se pudieron aplicar locks: {e:?}"))?;
+            }
+            Command::SetDebugDraw(flags) => self.debug = flags,
+            Command::RecordScenario(scenario) => {
+                validate_scenario(&scenario)?;
+                self.recorded = scenario;
+            }
+            Command::Reset(scenario) => self.reset_to(scenario, now)?,
+        }
+        Ok(())
+    }
+
+    fn reset_to(&mut self, scenario: flex_tools::Scenario, now: Instant) -> Result<(), String> {
+        validate_scenario(&scenario)?;
+        let parameters = &scenario.parameters;
+        let mut simulation = Simulation::new(Scenario {
+            seed: scenario.seed,
+            gravity: parameters.gravity,
+            floor_friction: parameters.friction,
+            floor_restitution: parameters.restitution,
+            solver_iterations: parameters.solver_iterations as usize,
+            boxes: vec![BoxSpec {
+                friction: parameters.friction,
+                restitution: parameters.restitution,
+                linear_damping: parameters.linear_damping,
+                angular_damping: parameters.angular_damping,
+                ccd: parameters.ccd,
+                ..BoxSpec::default()
+            }],
+            ..Scenario::default()
+        })
+        .map_err(|e| format!("No se pudo reconstruir el escenario: {e:?}"))?;
+        configure(&mut simulation, parameters)?;
+        for id in simulation.box_ids().collect::<Vec<_>>() {
+            simulation
+                .set_box_locks(id, to_physics_locks(parameters.body_locks))
+                .map_err(|e| format!("No se pudieron restaurar locks: {e:?}"))?;
+        }
+        simulation.set_paused(self.is_paused());
+        let mut ids = Vec::new();
+        for id in simulation.box_ids() {
+            let stable = self.next_id;
+            self.next_id = self
+                .next_id
+                .checked_add(1)
+                .ok_or("Se agotaron los IDs de cajas")?;
+            ids.push((stable, id));
+        }
+        self.simulation = simulation;
+        self.ids = ids;
+        self.parameters = scenario.parameters.clone();
+        self.recorded = scenario;
+        self.alpha = 0.0;
+        self.resume_clock(now);
+        Ok(())
+    }
+
+    pub fn debug_lines(&self) -> Result<Vec<DebugLine>, String> {
+        let mut lines = Vec::new();
+        if !self.debug.colliders
+            && !self.debug.contacts
+            && !self.debug.sleeping
+            && !self.debug.velocities
+            && !self.debug.centers_of_mass
+        {
+            return Ok(lines);
+        }
+        let floor = self.simulation.floor_state();
+        if self.debug.colliders {
+            cuboid_lines(
+                &mut lines,
+                floor.pose,
+                floor.properties.half_extents,
+                [0.2, 1.0, 0.4, 1.0],
+            );
+        }
+        for (_, id) in &self.ids {
+            let state = self
+                .simulation
+                .box_state(*id)
+                .map_err(|e| format!("Estado de depuración inválido: {e:?}"))?;
+            if self.debug.colliders {
+                cuboid_lines(
+                    &mut lines,
+                    state.pose,
+                    state.half_extents,
+                    [0.2, 1.0, 0.4, 1.0],
+                );
+            }
+            if self.debug.sleeping && state.sleeping {
+                cuboid_lines(
+                    &mut lines,
+                    state.pose,
+                    state.half_extents,
+                    [0.3, 0.5, 1.0, 1.0],
+                );
+            }
+            if self.debug.velocities {
+                let start = Vec3::from_array(state.center_of_mass);
+                line(
+                    &mut lines,
+                    start,
+                    start + Vec3::from_array(state.linear_velocity) * 0.25,
+                    [1.0, 0.8, 0.1, 1.0],
+                );
+            }
+            if self.debug.centers_of_mass {
+                cross(
+                    &mut lines,
+                    Vec3::from_array(state.center_of_mass),
+                    [1.0, 0.2, 1.0, 1.0],
+                );
+            }
+        }
+        if self.debug.contacts {
+            for contact in self.simulation.debug_contacts() {
+                let p = Vec3::from_array(contact.point1);
+                cross(&mut lines, p, [1.0, 0.2, 0.2, 1.0]);
+                line(
+                    &mut lines,
+                    p,
+                    Vec3::from_array(contact.point2),
+                    [1.0, 0.3, 0.3, 1.0],
+                );
+                line(
+                    &mut lines,
+                    p,
+                    p + Vec3::from_array(contact.normal) * 0.35,
+                    [1.0, 0.2, 0.2, 1.0],
+                );
+            }
+        }
+        Ok(lines)
+    }
+
+    pub fn poses(&self) -> Result<Vec<BoxPose>, String> {
+        self.simulation
+            .box_ids()
+            .map(|id| {
+                let state = self
+                    .simulation
+                    .box_state(id)
+                    .map_err(|error| format!("No se pudo leer una caja física: {error:?}"))?;
+                if !state.enabled {
+                    return Err("La física devolvió una caja deshabilitada".into());
+                }
+                let pose = state
+                    .previous_pose
+                    .interpolate(state.pose, self.alpha)
+                    .ok_or("Pose física o interpolación inválida")?;
+                Ok(BoxPose {
+                    position: pose.translation,
+                    rotation: pose.rotation,
+                })
+            })
+            .collect()
+    }
+}
+
+fn validate_parameters(p: &Parameters) -> Result<(), String> {
+    p.validate().map_err(str::to_owned)?;
+    let dt = timestep_as_f64(p.timestep_seconds);
+    if !(flex_physics::MIN_STEP_SECONDS..=flex_physics::MAX_STEP_SECONDS).contains(&dt) {
+        return Err("Timestep fuera de los límites representables del backend físico".into());
+    }
+    Ok(())
+}
+
+fn timestep_as_f64(seconds: f32) -> f64 {
+    // The inspector's inclusive f32 minimum rounds just below the f64 minimum.
+    if seconds == flex_tools::MIN_STEP_SECONDS {
+        flex_physics::MIN_STEP_SECONDS
+    } else {
+        seconds as f64
+    }
+}
+
+fn validate_scenario(s: &flex_tools::Scenario) -> Result<(), String> {
+    s.validate().map_err(str::to_owned)?;
+    validate_parameters(&s.parameters)
+}
+
+fn configure(sim: &mut Simulation, p: &Parameters) -> Result<(), String> {
+    validate_parameters(p)?;
+    let report = |e: PhysicsError| format!("Error al aplicar parámetros físicos: {e:?}");
+    sim.set_timestep(timestep_as_f64(p.timestep_seconds))
+        .map_err(report)?;
+    sim.set_solver_iterations(p.solver_iterations as usize)
+        .map_err(report)?;
+    sim.set_gravity(p.gravity).map_err(report)?;
+    let mut floor = sim.floor_state().properties;
+    floor.friction = p.friction;
+    floor.restitution = p.restitution;
+    sim.set_floor_properties(floor).map_err(report)?;
+    let properties = BoxProperties {
+        friction: p.friction,
+        restitution: p.restitution,
+        linear_damping: p.linear_damping,
+        angular_damping: p.angular_damping,
+        ccd: p.ccd,
+    };
+    for id in sim.box_ids().collect::<Vec<_>>() {
+        sim.set_box_properties(id, properties).map_err(report)?;
+    }
+    Ok(())
+}
+
+fn to_tools_locks(locks: AxisLocks) -> BodyLocks {
+    BodyLocks {
+        translation: locks.translation,
+        rotation: locks.rotation,
+    }
+}
+
+fn to_physics_locks(locks: BodyLocks) -> AxisLocks {
+    AxisLocks {
+        translation: locks.translation,
+        rotation: locks.rotation,
+    }
+}
+
+fn line(lines: &mut Vec<DebugLine>, start: Vec3, end: Vec3, color: [f32; 4]) {
+    lines.push(DebugLine {
+        start: start.to_array(),
+        end: end.to_array(),
+        color,
+    });
+}
+
+fn cross(lines: &mut Vec<DebugLine>, point: Vec3, color: [f32; 4]) {
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        line(lines, point - axis * 0.08, point + axis * 0.08, color);
+    }
+}
+
+fn cuboid_lines(
+    lines: &mut Vec<DebugLine>,
+    pose: flex_physics::Pose,
+    half: [f32; 3],
+    color: [f32; 4],
+) {
+    let rotation = Quat::from_array(pose.rotation);
+    let center = Vec3::from_array(pose.translation);
+    let half = Vec3::from_array(half);
+    let corner = |i: usize| {
+        center
+            + rotation
+                * (half
+                    * Vec3::new(
+                        if i & 1 == 0 { -1.0 } else { 1.0 },
+                        if i & 2 == 0 { -1.0 } else { 1.0 },
+                        if i & 4 == 0 { -1.0 } else { 1.0 },
+                    ))
+    };
+    for i in 0..8 {
+        for bit in [1, 2, 4] {
+            if i & bit == 0 {
+                line(lines, corner(i), corner(i | bit), color);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flex_physics::STEP_SECONDS;
+    use std::time::Duration;
+
+    #[test]
+    fn pause_step_reset_and_resume_do_not_accumulate_paused_time() {
+        let start = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.resume_clock(start);
+        scene
+            .advance(start + Duration::from_secs_f64(1.5 * STEP_SECONDS))
+            .unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 1);
+        let interpolated = scene.poses().unwrap()[0].position[1];
+        let state = scene
+            .simulation
+            .box_state(scene.simulation.box_ids().next().unwrap())
+            .unwrap();
+        assert!(
+            interpolated < state.previous_pose.translation[1]
+                && interpolated > state.pose.translation[1]
+        );
+
+        scene.set_paused(true, start + Duration::from_secs_f64(1.5 * STEP_SECONDS));
+        scene.advance(start + Duration::from_secs(30)).unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 1);
+        scene.single_step().unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 2);
+        let state = scene
+            .simulation
+            .box_state(scene.simulation.box_ids().next().unwrap())
+            .unwrap();
+        assert_eq!(scene.poses().unwrap()[0].position, state.pose.translation);
+        assert!(scene.add_box().unwrap());
+        assert_eq!(scene.poses().unwrap().len(), 2);
+        scene.reset(start + Duration::from_secs(30)).unwrap();
+        assert!(scene.is_paused());
+        assert_eq!(scene.poses().unwrap().len(), 1);
+        scene.set_paused(false, start + Duration::from_secs(40));
+        scene
+            .advance(start + Duration::from_secs(40) + Duration::from_secs_f64(STEP_SECONDS * 1.1))
+            .unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 1);
+    }
+
+    #[test]
+    fn hidden_time_is_not_simulated_and_single_step_requires_pause() {
+        let start = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.resume_clock(start);
+        assert!(scene.single_step().is_err());
+        assert_eq!(scene.simulation.diagnostics().steps, 0);
+        scene.suspend_clock();
+        scene.resume_clock(start + Duration::from_secs(50));
+        scene.advance(start + Duration::from_secs(50)).unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 0);
+    }
+
+    #[test]
+    fn rotation_interpolates_and_reset_preserves_running_state() {
+        let start = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.simulation = Simulation::new(Scenario {
+            boxes: vec![BoxSpec {
+                angular_velocity_z: 1.0,
+                ..BoxSpec::default()
+            }],
+            ..Scenario::default()
+        })
+        .unwrap();
+        scene.resume_clock(start);
+        scene
+            .advance(start + Duration::from_secs_f64(1.5 * STEP_SECONDS))
+            .unwrap();
+        let id = scene.simulation.box_ids().next().unwrap();
+        let state = scene.simulation.box_state(id).unwrap();
+        let rotation = scene.poses().unwrap()[0].rotation;
+        assert!(rotation[2] > state.previous_pose.rotation[2]);
+        assert!(rotation[2] < state.pose.rotation[2]);
+        assert!((rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 1e-5);
+
+        scene.reset(start + Duration::from_secs(40)).unwrap();
+        assert!(!scene.is_paused());
+        scene.advance(start + Duration::from_secs(40)).unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 0);
+    }
+
+    #[test]
+    fn ordered_commands_apply_parameters_and_new_body_locks() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        let mut parameters = scene.parameters.clone();
+        parameters.gravity = [1.0, -3.0, 0.0];
+        parameters.timestep_seconds = 0.02;
+        parameters.friction = 0.8;
+        parameters.restitution = 0.3;
+        parameters.linear_damping = 0.4;
+        parameters.ccd = true;
+        parameters.solver_iterations = 12;
+        parameters.body_locks.translation = [true, false, false];
+        scene
+            .apply(Command::SetParameters(parameters.clone()), now)
+            .unwrap();
+        scene.apply(Command::SetPaused(true), now).unwrap();
+        scene.apply(Command::Step, now).unwrap();
+        scene.apply(Command::AddBody, now).unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 1);
+        assert_eq!(scene.simulation.gravity(), parameters.gravity);
+        assert_eq!(scene.simulation.solver_iterations(), 12);
+        assert_eq!(scene.simulation.floor_state().properties.friction, 0.8);
+        let ids: Vec<_> = scene.simulation.box_ids().collect();
+        for id in &ids {
+            let props = scene.simulation.box_properties(*id).unwrap();
+            assert_eq!(props.friction, 0.8);
+            assert_eq!(props.linear_damping, 0.4);
+            assert!(props.ccd);
+        }
+        assert_eq!(
+            scene.simulation.box_locks(ids[0]).unwrap(),
+            AxisLocks::default()
+        );
+        assert_eq!(
+            scene.simulation.box_locks(ids[1]).unwrap(),
+            to_physics_locks(parameters.body_locks)
+        );
+    }
+
+    #[test]
+    fn invalid_commands_leave_the_world_unchanged_and_minimum_timestep_works() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        let before = scene.simulation.diagnostics();
+        let mut invalid = scene.parameters.clone();
+        invalid.gravity[0] = f32::NAN;
+        assert!(scene.apply(Command::SetParameters(invalid), now).is_err());
+        assert_eq!(scene.simulation.diagnostics(), before);
+        assert!(scene.apply(Command::Step, now).is_err());
+        let mut minimum = scene.parameters.clone();
+        minimum.timestep_seconds = flex_tools::MIN_STEP_SECONDS;
+        scene.apply(Command::SetParameters(minimum), now).unwrap();
+        assert_eq!(
+            scene.simulation.timestep_seconds(),
+            flex_physics::MIN_STEP_SECONDS
+        );
+    }
+
+    #[test]
+    fn profiling_is_opt_in_and_clears_measurements_when_disabled() {
+        let start = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.resume_clock(start);
+        scene
+            .advance(start + Duration::from_secs_f64(STEP_SECONDS * 1.1))
+            .unwrap();
+        assert!(scene.physics_step_seconds.is_none());
+        assert!(scene.debug_lines().unwrap().is_empty());
+
+        scene.set_profiling(true);
+        scene
+            .advance(start + Duration::from_secs_f64(STEP_SECONDS * 2.2))
+            .unwrap();
+        assert!(scene.physics_step_seconds.is_some());
+        scene.set_timings(Some(0.1), Some(0.05));
+        scene.set_profiling(false);
+        assert!(scene.physics_step_seconds.is_none());
+        assert!(scene.frame_seconds.is_none());
+        assert!(scene.rendering_seconds.is_none());
+    }
+
+    #[test]
+    fn recording_reconstructs_deterministically_and_rejects_stale_ids() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.set_paused(true, now);
+        let old_id = scene.snapshot().unwrap().selected_body.unwrap().id;
+        let mut recording = scene.recorded.clone();
+        recording.name = "Prueba".into();
+        recording.seed = 42;
+        recording.parameters.gravity = [0.0, -5.0, 0.0];
+        recording.parameters.body_locks.translation = [true, false, true];
+        scene
+            .apply(Command::RecordScenario(recording.clone()), now)
+            .unwrap();
+        scene.apply(Command::AddBody, now).unwrap();
+        scene.reset(now).unwrap();
+        assert!(scene.is_paused());
+        assert_eq!(scene.simulation.scenario().seed, 42);
+        assert_eq!(scene.poses().unwrap().len(), 1);
+        assert!(
+            scene
+                .apply(
+                    Command::SetBodyLocks {
+                        body: old_id,
+                        locks: BodyLocks::default()
+                    },
+                    now
+                )
+                .is_err()
+        );
+        scene.simulation.advance_steps(100).unwrap();
+        let first = scene
+            .simulation
+            .box_state(scene.simulation.box_ids().next().unwrap())
+            .unwrap()
+            .pose;
+        scene.apply(Command::Reset(recording), now).unwrap();
+        scene.simulation.advance_steps(100).unwrap();
+        let second = scene
+            .simulation
+            .box_state(scene.simulation.box_ids().next().unwrap())
+            .unwrap()
+            .pose;
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn debug_draw_reads_real_state_without_mutating_simulation() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.simulation.advance_steps(120).unwrap();
+        let before = scene.simulation.diagnostics();
+        assert!(!scene.simulation.debug_contacts().is_empty());
+        scene
+            .apply(
+                Command::SetDebugDraw(DebugDraw {
+                    colliders: true,
+                    joints: true,
+                    contacts: true,
+                    sleeping: true,
+                    velocities: true,
+                    centers_of_mass: true,
+                }),
+                now,
+            )
+            .unwrap();
+        let lines = scene.debug_lines().unwrap();
+        assert!(lines.len() > 24);
+        let contact = scene.simulation.debug_contacts()[0];
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.start == contact.point1 || line.end == contact.point1)
+        );
+        assert_eq!(scene.simulation.diagnostics(), before);
+        assert!(
+            scene
+                .snapshot()
+                .unwrap()
+                .metrics
+                .warnings
+                .iter()
+                .any(|w| w.contains("Sin joints"))
+        );
+    }
+}
