@@ -58,7 +58,7 @@ Requiere un formato de escena más allá de cajas (DEP-008 del plan).
 |----|-----------|----------------------|--------|
 | AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json` | ⏳ |
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | watcher opcional | ⏳ |
-| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | `resources/list`, `prompts/list` | ⏳ |
+| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`; alcance disponible descrito abajo | ✅ |
 | AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
 | AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | herramientas por subsistema | ⏳ |
 
@@ -88,6 +88,25 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 
 Ver [`crates/agent/README.md`](../crates/agent/README.md) y la skill
 [`motor-flex`](../.github/skills/motor-flex/SKILL.md).
+
+### Alcance disponible de AG-22
+
+El servidor publica los `inputSchema` existentes de `tools/list`, los cinco
+ADR, el escenario predeterminado de `flex-physics` como argumentos de
+`sim_create` y los README de ragdoll/deformables. Dos prompts de solo lectura
+proporcionan una plantilla textual de experimento headless y una revisión de
+ADR. Los activos se incorporan al compilar: no se exploran directorios ni se
+leen rutas arbitrarias, y ninguna lectura modifica la simulación o grabación.
+Las listas son finitas, sin paginación, suscripciones ni avisos de cambios;
+`resources/templates/list` devuelve una lista vacía.
+
+El alcance no incluye escenarios guardados: no hay activos versionados de
+ese tipo disponibles. Las configuraciones locales `ScenarioFile` del
+inspector son distintas de `sim_create` y `sim_record`, y no se importan
+implícitamente. AG-20 sigue pendiente: no existe un esquema general de escena.
+Los experimentos aislados no tienen un formato declarativo publicado ni son
+ejecutables mediante las herramientas de cajas. Los URI, argumentos, errores
+y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
 
 ### Alcance pendiente de la etapa 1
 

@@ -106,6 +106,19 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 | TASK-024 | Evaluate fluids as a separate particle or external solver subsystem and determine whether Rapier integration is viable. | Partial: external coupling described; no fluid solver integrated or measured. | 2026-11-28 |
 | TASK-025 | Define an adapter boundary so an external deformable, destruction, or fluid system can coexist with Rapier rigid bodies. | Yes: data contract proposed, functional integration remains future work. | 2026-11-28 |
 
+### Agentic catalog (AG-22)
+
+AG-22 is implemented for currently available assets: read-only MCP resource
+list/read and prompt list/get, bundled ADRs and experiment READMEs, published
+tool input schemas, and the built-in headless scenario. Prompts supply bounded
+experiment instructions and ADR review, not executable scene formats.
+The catalog performs no runtime filesystem access or simulation mutation.
+No versioned saved scenarios or general scene schema are available; inspector
+ScenarioFile configurations are not implicitly imported or converted.
+URI templates, subscriptions and change notifications are not supported.
+AG-20 and live-control AG-10/11 are outside this change. Headless protocol
+tests cover discovery, error contracts, stdio and state/recording preservation.
+
 ## 3. Alternatives
 
 - **ALT-001**: Bevy instead of a custom engine. Reject for the foundation due to a broader ECS/game-runtime commitment; revisit if its renderer, physics, and tooling reduce integration cost enough to justify the tradeoff.

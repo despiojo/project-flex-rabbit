@@ -1,0 +1,299 @@
+//! Closed, build-time catalog: URIs are identifiers, never filesystem paths.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::{JSONRPC_INVALID_PARAMS, MAX_STEPS_PER_CALL, scenario_json, tool_definitions};
+
+type RpcResult = Result<Value, (i64, String)>;
+const RESOURCE_NOT_FOUND: i64 = -32002;
+const MAX_PROMPT_ARGUMENT_BYTES: usize = 128;
+
+struct Document {
+    uri: &'static str,
+    name: &'static str,
+    text: &'static str,
+}
+
+const DOCUMENTS: &[Document] = &[
+    Document {
+        uri: "flex://adr/0001",
+        name: "ADR 0001: Rust y bibliotecas",
+        text: include_str!("../../../docs/adr/0001-rust-y-bibliotecas.md"),
+    },
+    Document {
+        uri: "flex://adr/0002",
+        name: "ADR 0002: Mundo 3D lateral",
+        text: include_str!("../../../docs/adr/0002-mundo-3d-lateral.md"),
+    },
+    Document {
+        uri: "flex://adr/0003",
+        name: "ADR 0003: Fisicas Rapier",
+        text: include_str!("../../../docs/adr/0003-fisicas-rapier.md"),
+    },
+    Document {
+        uri: "flex://adr/0004",
+        name: "ADR 0004: Renderizado",
+        text: include_str!("../../../docs/adr/0004-renderizado.md"),
+    },
+    Document {
+        uri: "flex://adr/0005",
+        name: "ADR 0005: Interfaz agentic",
+        text: include_str!("../../../docs/adr/0005-interfaz-agentic.md"),
+    },
+    Document {
+        uri: "flex://experiments/ragdoll",
+        name: "Guia del experimento ragdoll (no ejecutable por MCP)",
+        text: include_str!("../../ragdoll/README.md"),
+    },
+    Document {
+        uri: "flex://experiments/deformables",
+        name: "Guia del experimento deformables (no ejecutable por MCP)",
+        text: include_str!("../../deformables/README.md"),
+    },
+    Document {
+        uri: "flex://catalog/availability",
+        name: "Disponibilidad y limites del catalogo",
+        text: "Catalogo cerrado incorporado al compilar, sin E/S de ficheros ni red. \
+Los esquemas publicados son los inputSchema de tools/list; no existe \
+schemas/scene.schema.json (AG-20). flex://scenarios/default es el escenario \
+predeterminado de flex-physics, no un fichero guardado ni el estado vivo. \
+No hay escenarios guardados versionados disponibles. Las grabaciones locales \
+del inspector (ScenarioFile version 1: name, seed, parameters) no son argumentos \
+de sim_create ni grabaciones sim_record; este servidor no las descubre ni convierte. \
+Las guias ragdoll y deformables describen experimentos Rust aislados, no formatos \
+de escena MCP. El prompt headless-experiment es una plantilla de instrucciones, \
+no ejecuta comandos ni aporta un formato nuevo de experimento. \
+No hay suscripciones, notificaciones de cambios, cursores ni plantillas de URI. \
+Para incorporar nuevos activos se requiere modificar este catalogo y recompilar.",
+    },
+];
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ListParams {
+    cursor: Option<String>,
+    #[serde(rename = "_meta")]
+    _meta: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadParams {
+    uri: String,
+    #[serde(rename = "_meta")]
+    _meta: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptParams {
+    name: String,
+    #[serde(default)]
+    arguments: BTreeMap<String, String>,
+    #[serde(rename = "_meta")]
+    _meta: Option<Value>,
+}
+
+fn params<T: DeserializeOwned>(value: Value) -> Result<T, (i64, String)> {
+    serde_json::from_value(value)
+        .map_err(|e| (JSONRPC_INVALID_PARAMS, format!("invalid parameters: {e}")))
+}
+
+fn validate_list(value: Value) -> Result<(), (i64, String)> {
+    let input: ListParams = params(if value.is_null() { json!({}) } else { value })?;
+    if input.cursor.is_some() {
+        return Err((
+            JSONRPC_INVALID_PARAMS,
+            "catalog fits in one response; omit cursor".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn descriptor(uri: &str, name: &str, mime: &str) -> Value {
+    json!({ "uri": uri, "name": name, "mimeType": mime })
+}
+
+pub(super) fn list_resources(value: Value) -> RpcResult {
+    validate_list(value)?;
+    let mut resources = vec![
+        descriptor(
+            "flex://schemas/tool-inputs",
+            "Input schemas from tools/list (not a general scene schema)",
+            "application/json",
+        ),
+        descriptor(
+            "flex://scenarios/default",
+            "Built-in headless scenario: sim_create arguments",
+            "application/json",
+        ),
+    ];
+    resources.extend(
+        DOCUMENTS
+            .iter()
+            .map(|d| descriptor(d.uri, d.name, "text/markdown")),
+    );
+    Ok(json!({ "resources": resources }))
+}
+
+pub(super) fn list_templates(value: Value) -> RpcResult {
+    validate_list(value)?;
+    Ok(json!({ "resourceTemplates": [] }))
+}
+
+pub(super) fn read_resource(value: Value) -> RpcResult {
+    let input: ReadParams = params(value)?;
+    let (mime, text) = match input.uri.as_str() {
+        "flex://schemas/tool-inputs" => {
+            let schemas: BTreeMap<String, Value> = tool_definitions()
+                .as_array()
+                .expect("tool definitions are an array")
+                .iter()
+                .map(|t| {
+                    (
+                        t["name"].as_str().expect("tool has a name").to_owned(),
+                        t["inputSchema"].clone(),
+                    )
+                })
+                .collect();
+            ("application/json", json!(schemas).to_string())
+        }
+        "flex://scenarios/default" => (
+            "application/json",
+            scenario_json(&flex_physics::Scenario::default()).to_string(),
+        ),
+        uri => {
+            let document = DOCUMENTS.iter().find(|d| d.uri == uri).ok_or((
+                RESOURCE_NOT_FOUND,
+                "resource not found; use an exact URI from resources/list; filesystem paths \
+                 and saved inspector scenarios are not supported"
+                    .to_owned(),
+            ))?;
+            ("text/markdown", document.text.to_owned())
+        }
+    };
+    Ok(json!({
+        "contents": [{ "uri": input.uri, "mimeType": mime, "text": text }]
+    }))
+}
+
+pub(super) fn list_prompts(value: Value) -> RpcResult {
+    validate_list(value)?;
+    Ok(json!({ "prompts": [
+        {
+            "name": "headless-experiment",
+            "description": "Plan a bounded box experiment using existing sim_create/sim_step contracts; does not execute tools.",
+            "arguments": [{
+                "name": "steps",
+                "description": "Decimal integer from 1 to 36000; default 600.",
+                "required": false
+            }]
+        },
+        {
+            "name": "review-architecture",
+            "description": "Review one bundled ADR against a proposed engine change; does not mutate simulation.",
+            "arguments": [{
+                "name": "adr",
+                "description": "Exact ADR identifier: 0001, 0002, 0003, 0004 or 0005.",
+                "required": true
+            }]
+        }
+    ] }))
+}
+
+pub(super) fn get_prompt(value: Value) -> RpcResult {
+    let input: PromptParams = params(value)?;
+    if input
+        .arguments
+        .iter()
+        .any(|(k, v)| k.len() > MAX_PROMPT_ARGUMENT_BYTES || v.len() > MAX_PROMPT_ARGUMENT_BYTES)
+    {
+        return Err((
+            JSONRPC_INVALID_PARAMS,
+            format!(
+                "prompt argument names and values must be at most {MAX_PROMPT_ARGUMENT_BYTES} bytes"
+            ),
+        ));
+    }
+    let text = match input.name.as_str() {
+        "headless-experiment" => {
+            only_argument(&input.arguments, "steps")?;
+            let value = input
+                .arguments
+                .get("steps")
+                .map(String::as_str)
+                .unwrap_or("600");
+            let steps = value
+                .parse::<u32>()
+                .ok()
+                .filter(|n| {
+                    !value.is_empty()
+                        && value.bytes().all(|c| c.is_ascii_digit())
+                        && (1..=MAX_STEPS_PER_CALL).contains(n)
+                })
+                .ok_or((
+                    JSONRPC_INVALID_PARAMS,
+                    format!("steps must be a decimal string from 1 to {MAX_STEPS_PER_CALL}"),
+                ))?;
+            format!(
+                "Prepara un experimento headless de cajas, sin ejecutar nada automaticamente. \
+Lee flex://schemas/tool-inputs y flex://scenarios/default. Usa ese escenario como \
+argumentos de sim_create, no el formato ScenarioFile del inspector ni una escena general. \
+Plantea cambios dentro del contrato publicado y solicita comandos explicitos para aplicarlos. \
+La plantilla de llamada sim_step es {{\"steps\":{steps}}}; lee sus metricas \
+max_penetration_m, max_abs_z_m, max_speed_mps y diagnostics.fault. \
+No afirmes resultados antes de medir. Ante invalid_state, no avances: usa sim_reset \
+o sim_create solo mediante comando explicito. Para TEST-003 usa 10000 pasos, \
+penetracion <= 0.001 m y deriva Z <= 0.001 m; para TEST-004 usa 20 cajas y \
+3600 pasos a 1/60 s, penetracion <= 0.005 m, velocidad <= 50 m/s y sin NaN. \
+Una ejecucion de {steps} pasos no demuestra otro horizonte. Registra escenario, \
+comandos, toolchain, version del motor, mediciones y limites en el README del \
+experimento o docs, sin sobrescribir resultados. Ragdoll y deformables solo \
+estan documentados en flex://experiments/ragdoll y flex://experiments/deformables; \
+no son herramientas de esta simulacion."
+            )
+        }
+        "review-architecture" => {
+            only_argument(&input.arguments, "adr")?;
+            let adr = input.arguments.get("adr").ok_or((
+                JSONRPC_INVALID_PARAMS,
+                "missing required argument adr; use 0001..0005".to_owned(),
+            ))?;
+            let uri = format!("flex://adr/{adr}");
+            let document = DOCUMENTS.iter().find(|d| d.uri == uri).ok_or((
+                JSONRPC_INVALID_PARAMS,
+                "adr must be one of 0001, 0002, 0003, 0004, 0005".to_owned(),
+            ))?;
+            format!(
+                "Revisa el cambio propuesto frente a esta ADR. Distingue decisiones \
+aceptadas, propuestas y limites no medidos; no ejecutes comandos ni modifiques \
+la simulacion. Fuente incorporada: {}.\n\n{}",
+                document.uri, document.text
+            )
+        }
+        _ => {
+            return Err((
+                JSONRPC_INVALID_PARAMS,
+                "unknown prompt; use a name from prompts/list".to_owned(),
+            ));
+        }
+    };
+    Ok(json!({
+        "description": input.name,
+        "messages": [{ "role": "user", "content": { "type": "text", "text": text } }]
+    }))
+}
+
+fn only_argument(arguments: &BTreeMap<String, String>, allowed: &str) -> Result<(), (i64, String)> {
+    if arguments.keys().any(|k| k != allowed) {
+        return Err((
+            JSONRPC_INVALID_PARAMS,
+            format!("only prompt argument {allowed} is supported"),
+        ));
+    }
+    Ok(())
+}

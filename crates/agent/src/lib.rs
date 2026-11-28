@@ -1,8 +1,8 @@
 //! MCP server that exposes the headless `flex-physics` simulation to agents.
 //!
 //! The server speaks JSON-RPC 2.0 over newline-delimited stdio and implements
-//! the MCP subset needed for tools: `initialize`, `ping`, `tools/list` and
-//! `tools/call`. It owns one simulation per process. Tools perform no file or
+//! tools plus read-only resource and prompt discovery. It owns one simulation
+//! per process. Tools, resources and prompts perform no file or
 //! network I/O. Tool failures are returned as results with `isError: true`
 //! and a stable `code`, so the caller can correct its arguments; malformed
 //! protocol messages receive JSON-RPC errors.
@@ -13,6 +13,8 @@ use flex_physics::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod catalog;
 
 /// Supported MCP revisions, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -516,6 +518,11 @@ impl Server {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tool_definitions() })),
             "tools/call" => self.tools_call(&params),
+            "resources/list" => catalog::list_resources(params),
+            "resources/templates/list" => catalog::list_templates(params),
+            "resources/read" => catalog::read_resource(params),
+            "prompts/list" => catalog::list_prompts(params),
+            "prompts/get" => catalog::get_prompt(params),
             _ => Err((
                 JSONRPC_METHOD_NOT_FOUND,
                 format!("method not found: {method}"),
@@ -993,7 +1000,11 @@ fn initialize_result(params: &Value) -> Value {
         .unwrap_or(PROTOCOL_VERSIONS[0]);
     json!({
         "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": {
+            "tools": { "listChanged": false },
+            "resources": { "subscribe": false, "listChanged": false },
+            "prompts": { "listChanged": false }
+        },
         "serverInfo": { "name": "flex-mcp", "version": env!("CARGO_PKG_VERSION") },
         "instructions": INSTRUCTIONS,
     })
