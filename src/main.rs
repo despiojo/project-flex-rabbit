@@ -3,7 +3,6 @@ mod render;
 mod scene;
 
 use std::{
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -79,7 +78,7 @@ impl App {
     fn save_pending_reports(&mut self) {
         let mut pending = Vec::new();
         for report in self.unsaved_reports.drain(..) {
-            match pacing::save(&report, Path::new("measurements")) {
+            match pacing::output_directory().and_then(|dir| pacing::save(&report, &dir)) {
                 Ok(path) => {
                     let message = format!("Medición guardada: {}", path.display());
                     eprintln!("{message}");

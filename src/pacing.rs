@@ -292,6 +292,17 @@ fn unix_millis() -> Option<u64> {
         .and_then(|d| u64::try_from(d.as_millis()).ok())
 }
 
+pub fn output_directory() -> io::Result<PathBuf> {
+    if let Some(directory) = std::env::var_os("FLEX_MEASUREMENTS_DIR") {
+        return Ok(PathBuf::from(directory));
+    }
+    let executable = std::env::current_exe()?;
+    let directory = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("El ejecutable no tiene directorio padre"))?;
+    Ok(directory.join("measurements"))
+}
+
 /// Each attempt creates a new file exclusively; existing reports are never replaced.
 pub fn save(report: &Value, dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;

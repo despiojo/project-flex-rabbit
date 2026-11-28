@@ -30,8 +30,9 @@ separado con los umbrales del plan.
 
 F2 inicia una medición optativa de 300 segundos; otra pulsación, cerrar la
 ventana o un fallo la interrumpe. Se guarda un JSON nuevo en `measurements`
-bajo el directorio de trabajo. Si falla la escritura, se informa del error y
-se conserva el informe en memoria mientras la aplicación siga abierta.
+junto al ejecutable, o en el directorio indicado por `FLEX_MEASUREMENTS_DIR`.
+Si falla la escritura, se informa del error y se conserva el informe en
+memoria mientras la aplicación siga abierta.
 Registrar aparte la revisión, el escenario y el perfil utilizados.
 
 El informe incluye el adaptador, tamaño físico inicial y cambios de tamaño,

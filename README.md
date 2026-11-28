@@ -49,9 +49,9 @@ compatible; todavía no hay fallback DX12. F1 activa o desactiva el inspector;
 `--tools` lo activa al inicio. Espacio o P pausa/reanuda, S ejecuta un paso
 en pausa, R reinicia, N añade una caja y Escape cierra la ventana. F2 inicia
 una medición de 300 segundos de pacing y física; otra pulsación la interrumpe.
-Los informes JSON se guardan sin sobrescribir en `measurements` bajo el
-directorio de trabajo. Los tiempos de presentación son intervalos de CPU,
-no tiempos de pantalla ni GPU.
+Los informes JSON se guardan sin sobrescribir en `measurements` junto al
+ejecutable; `FLEX_MEASUREMENTS_DIR` permite elegir otro directorio. Los tiempos
+de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
 
 El escenario inicial usa física 3D con movimiento restringido a XY. El
 inspector modifica parámetros mediante comandos explícitos y permite dibujar
