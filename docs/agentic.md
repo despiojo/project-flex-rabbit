@@ -44,8 +44,8 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-10 | Puente IPC local (named pipe en Windows) entre `flex-mcp` y la aplicación en ejecución, reutilizando el mismo protocolo; desactivado por defecto como `--tools`. | `--agent-pipe` | ⏳ |
-| AG-11 | Aplicar comandos del agente en la misma frontera segura que los del inspector, con rechazo y revalidación contra el mundo vivo. | cola de comandos compartida | ⏳ |
+| AG-10 | Puente IPC local (named pipe en Windows) entre `flex-mcp` y la aplicación en ejecución, reutilizando el mismo protocolo; desactivado por defecto como `--tools`. | `--agent-pipe NOMBRE` en ambos procesos | ✅ |
+| AG-11 | Aplicar comandos del agente en la misma frontera segura que los del inspector, con rechazo y revalidación contra el mundo vivo. | eventos acotados del `EventLoop`, ejecución en `PhysicalScene` | ✅ |
 | AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ⏳ |
 | AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ⏳ |
 | AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` en `flex-mcp`; mismo toolchain/plataforma/engine version | ✅ |
@@ -58,7 +58,7 @@ Requiere un formato de escena más allá de cajas (DEP-008 del plan).
 |----|-----------|----------------------|--------|
 | AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json` | ⏳ |
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | watcher opcional | ⏳ |
-| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | `resources/list`, `prompts/list` | ⏳ |
+| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`; faltan escenarios guardados y esquema de escena | 🚧 |
 | AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
 | AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | herramientas por subsistema | ⏳ |
 
@@ -89,7 +89,93 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 Ver [`crates/agent/README.md`](../crates/agent/README.md) y la skill
 [`motor-flex`](../.github/skills/motor-flex/SKILL.md).
 
-### Alcance pendiente de la etapa 1
+### Alcance disponible de AG-22
+
+El servidor publica los `inputSchema` existentes de `tools/list`, los cinco
+ADR, el escenario predeterminado de `flex-physics` como argumentos de
+`sim_create` y los README de ragdoll/deformables. Dos prompts de solo lectura
+proporcionan una plantilla textual de experimento headless y una revisión de
+ADR. Los activos se incorporan al compilar: no se exploran directorios ni se
+leen rutas arbitrarias, y ninguna lectura modifica la simulación o grabación.
+Las listas son finitas, sin paginación, suscripciones ni avisos de cambios;
+`resources/templates/list` devuelve una lista vacía.
+
+El alcance no incluye escenarios guardados: no hay activos versionados de
+ese tipo disponibles. Las configuraciones locales `ScenarioFile` del
+inspector son distintas de `sim_create` y `sim_record`, y no se importan
+implícitamente. AG-20 sigue pendiente: no existe un esquema general de escena.
+Los experimentos aislados no tienen un formato declarativo publicado ni son
+ejecutables mediante las herramientas de cajas. Los URI, argumentos, errores
+y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
+
+### Control live disponible (AG-10/11)
+
+La aplicación opta por `--agent-pipe NOMBRE`; el servidor MCP con el mismo
+argumento delega al mundo gráfico, sin fallback headless. El protocolo y
+validación de herramientas se comparten. El hilo IPC solo transporta datos:
+la física, IDs del inspector, reloj e interpolación se actualizan en el
+`EventLoop`, fuera del render y de los pasos físicos. Una solicitud pendiente,
+frames de 1 MiB y timeout de 5 s acotan la E/S. La pipe es local, restringida
+al propietario/SYSTEM y rechaza nombres duplicados. Las solicitudes caducadas
+no se aplican; tras un timeout de transporte el resultado puede ser desconocido.
+
+Live limita el mundo a 64 cajas y `sim_step` a 60 pasos con pausa explícita
+(`sim_pause`). Record/replay siguen siendo headless. Los recursos/prompts
+AG-22 se atienden en el dispatch compartido sin tocar la simulación:
+el catálogo, escenario y esquemas publicados son estáticos/headless.
+Los contratos del inspector para configuración de una caja no cambian.
+Detalles de uso y errores en [`crates/agent/README.md`](../crates/agent/README.md).
+
+### Evidencia AG-10/11 — 2026-11-28
+
+Código validado: `953f131f50992a49196ca5a2e4d27338e3c5539c`, sobre AG-22.
+Toolchain `+1.99.1-x86_64-pc-windows-msvc`, fork Rapier `3406750a…` con
+`friction-harness/solver-final.patch`. Comandos:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --manifest-path crates\agent\Cargo.toml --all-targets -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+cargo +1.99.1-x86_64-pc-windows-msvc build --locked
+```
+
+Pasaron 19 tests del crate agent (12 de protocolo, 5 live y 2 de transporte),
+22 de la aplicación y clippy sin warnings. Incluyen stdio→pipe real,
+ausencia de fallback, límite de 64 cajas/60 pasos, IDs obsoletos, cancelación,
+frames inválidos/parciales, cierre y catálogo estático en live.
+
+Se arrancó el ejecutable con `--agent-pipe` y se enviaron llamadas por
+`flex-mcp --agent-pipe` en Windows: Vulkan, RTX 4090, driver 621.40.
+Escenario 7744, dos cajas (una con extents no unitarios), suelo personalizado,
+gravedad `[0,-2,0]`, 12 iteraciones, material/CCD y 4 pasos: 0,0666667 s
+simulados, penetración y deriva Z máximas 0 m, velocidad máxima
+0,133333355 m/s, sin fallo. Las cinco operaciones de recursos/prompts
+funcionaron sin avanzar el estado pausado. Una caja añadida con velocidad
+angular `f32::MAX` produjo `invalid_state` en el paso 5; reset y reanudación
+recuperaron el mismo proceso (17 pasos observados después de reanudar).
+Los procesos de prueba se cerraron. No se midió resistencia prolongada,
+latencia extrema, aislamiento entre usuarios ni readback visual/depth.
+
+En la integración sobre `25cdcc8`, con el experimento TASK-022 y las
+correcciones de reloj e interpolación, se repitió la prueba headless:
+
+```powershell
+'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sim_step","arguments":{"steps":600}}}' | cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\agent\Cargo.toml --bin flex-mcp
+```
+
+El escenario predeterminado completó 600 pasos (10 s), con penetración máxima
+0,000042886 m, deriva Z máxima 0 m, velocidad máxima 5,395512 m/s y sin fallo.
+No sustituye los horizontes ni escenarios de TEST-003/004.
+
+Con los binarios `target\debug\project-flex-rabbit.exe` y
+`target\debug\flex-mcp.exe`, ambos con el mismo `--agent-pipe`, el escenario
+7744 de dos cajas completó cuatro pasos en pausa: penetración y deriva Z 0 m,
+velocidad máxima 0,13333337 m/s y sin fallo. Se leyó la guía de deformables
+integrada sin avanzar la simulación, se rechazaron 61 pasos, se reinició el
+escenario y, tras detener la aplicación, la pipe devolvió -32001. No se midió
+readback visual ni resistencia prolongada.
+
+### Grabación headless y alcance pendiente de la etapa 1
 
 `sim_record` reinicia al escenario base vigente y captura solo llamadas de
 mutación exitosas a `sim_create`, `sim_reset`, `sim_step`, `sim_add_box`,
@@ -101,11 +187,13 @@ comando de mutación.
 El hash FNV-1a de 64 bits cubre el JSON completo del estado final y garantiza
 comparación local, no determinismo entre plataformas o versiones.
 
-AG-10/11 siguen pendientes: la aplicación gráfica no depende de `flex-agent`
-y su `EventLoop` solo procesa eventos de ventana; aún no existe un adaptador
-IPC, una cola de eventos de comandos del agente ni revalidación de esos
-comandos en el límite del frame. AG-12 sigue pendiente porque el renderer solo
+AG-12 sigue pendiente porque el renderer solo
 presenta a la surface y descarta su color/depth de forma legible por CPU; no
 hay una ruta acotada de readback de ambos attachments. AG-13 sigue pendiente:
 el reporte de pacing solo se genera al terminar la medición y se guarda como
 archivo; no existe medición de memoria ni endpoint MCP del proceso gráfico.
+
+El experimento aislado de deformables (TASK-022) incluye una medición de 30 s
+con contacto de suelo y control Z, documentada en
+[`crates/deformables/README.md`](../crates/deformables/README.md). No integra
+deformables en la escena ni cambia el estado pendiente de AG-24.

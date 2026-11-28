@@ -101,10 +101,39 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-022 | Prototype Rapier soft bodies as the first deformable capability; evaluate particles, clusters, deformable colliders, plasticity, and tearing against target 2.5D scenarios. | Partial: spring-damper Z control reduces drift in a 3-second contact-free test; it is not an exact plane restriction, and sustained behavior with contacts remains unvalidated. | 2026-11-28 |
+| TASK-022 | Prototype Rapier soft bodies as the first deformable capability; evaluate particles, clusters, deformable colliders, plasticity, and tearing against target 2.5D scenarios. | Partial: spring-damper Z control reduces drift in contact-free and 30-second floor-contact experiments; it is not an exact plane restriction, and other loads and contacts remain unvalidated. | 2026-11-28 |
 | TASK-023 | Prototype destruction using only bonded fragments or Rapier soft-body tearing first; do not assume Rapier supplies general rigid-fracture tooling. | Partial: soft-body cutting and automatic cloth tearing tested; bonded rigid fragments not evaluated. | 2026-11-28 |
 | TASK-024 | Evaluate fluids as a separate particle or external solver subsystem and determine whether Rapier integration is viable. | Partial: external coupling described; no fluid solver integrated or measured. | 2026-11-28 |
 | TASK-025 | Define an adapter boundary so an external deformable, destruction, or fluid system can coexist with Rapier rigid bodies. | Yes: data contract proposed, functional integration remains future work. | 2026-11-28 |
+
+### Agentic catalog (AG-22)
+
+AG-22 is partially implemented for currently available assets: read-only MCP resource
+list/read and prompt list/get, bundled ADRs and experiment READMEs, published
+tool input schemas, and the built-in headless scenario. Prompts supply bounded
+experiment instructions and ADR review, not executable scene formats.
+The catalog performs no runtime filesystem access or simulation mutation.
+No versioned saved scenarios or general scene schema are available; inspector
+ScenarioFile configurations are not implicitly imported or converted.
+URI templates, subscriptions and change notifications are not supported.
+AG-22 remains in progress until saved scenes and the AG-20 scene schema exist.
+Headless protocol tests cover discovery, error contracts, stdio and
+state/recording preservation.
+
+### Live engine control (AG-10/11)
+
+AG-10/11 are implemented: opt-in Windows named pipes in the graphical
+application and flex-mcp, shared JSON-RPC/tool validation, and bounded pending
+events executed against authoritative physics on the simulation thread,
+outside rendering and stepping. Live supports explicit pause/resume, up to
+60 manual steps per call and 64 boxes; it rejects recording/replay rather
+than substituting a headless world. AG-22's static catalog also uses this
+shared dispatch without accessing live state or recordings.
+
+Agent tests (19), root tests (24), strict agent and root clippy, and a real
+Vulkan stdio-to-live run passed. Measured results, tested source revision and
+limits are recorded in docs\agentic.md. Long-duration IPC endurance, cross-user
+isolation and frame readback remain unverified; AG-12/13 remain pending.
 
 ## 3. Alternatives
 
@@ -155,7 +184,7 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 - **TEST-008**: Bench soft-body and deformable-collider prototypes separately before integrating them into the main scene.
 - **TEST-009**: Verify soft-body tearing/cutting isolates pieces, updates deformable meshes, and does not corrupt fixed-step state.
 - **TEST-010**: Document why fluid and general destruction remain external or future experiments if Rapier core APIs do not provide the required behavior.
-- **TEST-005/008/009/010 evidence**: Isolated experiment results and their limitations are documented in `crates\ragdoll\README.md` and `crates\deformables\README.md`. These do not establish renderer or integrated-engine acceptance.
+- **TEST-005/008/009/010 evidence**: Isolated experiment results and their limitations are documented in `crates\ragdoll\README.md` and `crates\deformables\README.md`. The deformable floor-contact experiment measures contact skin separately from geometric clearance. These do not establish renderer or integrated-engine acceptance.
 
 ## 7. Risks & Assumptions
 

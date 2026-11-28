@@ -1,8 +1,8 @@
 //! MCP server that exposes the headless `flex-physics` simulation to agents.
 //!
 //! The server speaks JSON-RPC 2.0 over newline-delimited stdio and implements
-//! the MCP subset needed for tools: `initialize`, `ping`, `tools/list` and
-//! `tools/call`. It owns one simulation per process. Tools perform no file or
+//! tools plus read-only resource and prompt discovery. It owns one simulation
+//! per process. Tools, resources and prompts perform no file or
 //! network I/O. Tool failures are returned as results with `isError: true`
 //! and a stable `code`, so the caller can correct its arguments; malformed
 //! protocol messages receive JSON-RPC errors.
@@ -13,6 +13,10 @@ use flex_physics::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+mod catalog;
+#[cfg(windows)]
+pub mod pipe;
 
 /// Supported MCP revisions, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -47,7 +51,7 @@ pub struct ToolError {
 }
 
 impl ToolError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -377,15 +381,6 @@ pub fn tool_definitions() -> Value {
     ])
 }
 
-fn tool_names() -> Vec<String> {
-    tool_definitions()
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|t| t["name"].as_str().map(str::to_owned))
-        .collect()
-}
-
 fn pose_json(p: &Pose) -> Value {
     json!({ "translation": p.translation, "rotation": p.rotation })
 }
@@ -497,59 +492,7 @@ impl Server {
 
     /// Handles one parsed JSON-RPC message. Notifications and responses yield `None`.
     pub fn handle(&mut self, message: Value) -> Option<Value> {
-        let Some(object) = message.as_object() else {
-            return Some(rpc_error(
-                Value::Null,
-                JSONRPC_INVALID_REQUEST,
-                "expected a single JSON-RPC object; batches are not supported",
-            ));
-        };
-        let id = object.get("id").cloned();
-        let Some(method) = object.get("method").and_then(Value::as_str) else {
-            return id.map(|id| rpc_error(id, JSONRPC_INVALID_REQUEST, "missing method"));
-        };
-        // Notifications (e.g. notifications/initialized) need no response.
-        let id = id?;
-        let params = object.get("params").cloned().unwrap_or(Value::Null);
-        let result = match method {
-            "initialize" => Ok(initialize_result(&params)),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-            "tools/call" => self.tools_call(&params),
-            _ => Err((
-                JSONRPC_METHOD_NOT_FOUND,
-                format!("method not found: {method}"),
-            )),
-        };
-        Some(match result {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err((code, message)) => rpc_error(id, code, &message),
-        })
-    }
-
-    fn tools_call(&mut self, params: &Value) -> Result<Value, (i64, String)> {
-        let name = params["name"]
-            .as_str()
-            .ok_or((JSONRPC_INVALID_PARAMS, "missing tool name".to_owned()))?;
-        if !tool_names().iter().any(|n| n == name) {
-            return Err((JSONRPC_INVALID_PARAMS, format!("unknown tool: {name}")));
-        }
-        let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-        Ok(match self.call_tool(name, arguments) {
-            Ok(value) => json!({
-                "content": [{ "type": "text", "text": value.to_string() }],
-                "structuredContent": value,
-                "isError": false
-            }),
-            Err(error) => {
-                let value = error.to_json();
-                json!({
-                    "content": [{ "type": "text", "text": value.to_string() }],
-                    "structuredContent": value,
-                    "isError": true
-                })
-            }
-        })
+        handle_request(message, false, |name, args| self.call_tool(name, args))
     }
 
     /// Executes a tool directly; useful for tests and in-process hosts.
@@ -581,27 +524,7 @@ impl Server {
             }
         }
         let record_arguments = arguments.clone();
-        let result = match name {
-            "sim_create" => self.create(parse(arguments)?),
-            "sim_reset" => {
-                parse::<Empty>(arguments)?;
-                self.sim.reset();
-                Ok(self.state(false))
-            }
-            "sim_step" => self.step(parse(arguments)?),
-            "sim_state" => {
-                let input: StateInput = parse(arguments)?;
-                Ok(self.state(input.include_boxes))
-            }
-            "sim_add_box" => self.add_box(parse(arguments)?),
-            "sim_configure" => self.configure(parse(arguments)?),
-            "sim_set_box_properties" => self.set_box_properties(parse(arguments)?),
-            "sim_contacts" => self.contacts(parse(arguments)?),
-            _ => Err(ToolError::new(
-                "unknown_tool",
-                format!("unknown tool: {name}"),
-            )),
-        };
+        let result = SimulationTools { sim: &mut self.sim }.call(name, arguments);
         if recordable && let Some(recording) = &mut self.recording {
             match &result {
                 Ok(_) => {
@@ -745,6 +668,40 @@ impl Server {
         }))
     }
 
+    fn state(&mut self, include_boxes: bool) -> Value {
+        SimulationTools { sim: &mut self.sim }.state(include_boxes)
+    }
+}
+
+struct SimulationTools<'a> {
+    sim: &'a mut Simulation,
+}
+
+impl SimulationTools<'_> {
+    fn call(&mut self, name: &str, arguments: Value) -> Result<Value, ToolError> {
+        match name {
+            "sim_create" => self.create(parse(arguments)?),
+            "sim_reset" => {
+                parse::<Empty>(arguments)?;
+                self.sim.reset();
+                Ok(self.state(false))
+            }
+            "sim_step" => self.step(parse(arguments)?),
+            "sim_state" => {
+                let input: StateInput = parse(arguments)?;
+                Ok(self.state(input.include_boxes))
+            }
+            "sim_add_box" => self.add_box(parse(arguments)?),
+            "sim_configure" => self.configure(parse(arguments)?),
+            "sim_set_box_properties" => self.set_box_properties(parse(arguments)?),
+            "sim_contacts" => self.contacts(parse(arguments)?),
+            _ => Err(ToolError::new(
+                "unknown_tool",
+                format!("unknown tool: {name}"),
+            )),
+        }
+    }
+
     fn box_id(&self, index: usize) -> Result<BoxId, ToolError> {
         self.sim
             .box_ids()
@@ -795,7 +752,7 @@ impl Server {
             solver_iterations: input.solver_iterations,
             boxes: input.boxes.into_iter().map(BoxSpec::from).collect(),
         };
-        self.sim = Simulation::new(scenario).map_err(|e| physics_error(&e))?;
+        *self.sim = Simulation::new(scenario).map_err(|e| physics_error(&e))?;
         Ok(self.state(true))
     }
 
@@ -817,7 +774,13 @@ impl Server {
         let mut completed = 0u32;
         let mut failure = None;
         for _ in 0..input.steps {
-            if let Err(e) = self.sim.advance_steps(1) {
+            // Paused live steps must synchronize interpolation like inspector steps.
+            let step = if self.sim.is_paused() {
+                self.sim.single_step()
+            } else {
+                self.sim.advance_steps(1)
+            };
+            if let Err(e) = step {
                 failure = Some(e);
                 break;
             }
@@ -986,6 +949,180 @@ fn state_hash(state: &Value) -> String {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
+pub const MAX_LIVE_BOXES: usize = 64;
+pub const MAX_LIVE_STEPS: u32 = 60;
+
+/// Revalidates a command against the authoritative world at the host's safe boundary.
+/// Recording/replay are intentionally unavailable while wall-clock simulation can advance.
+pub fn call_live_tool(
+    sim: &mut Simulation,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, ToolError> {
+    match name {
+        "sim_record" | "sim_replay" => {
+            return Err(ToolError::new(
+                "unsupported_live_tool",
+                "record/replay require headless mode",
+            ));
+        }
+        "sim_pause" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct PauseInput {
+                paused: bool,
+            }
+            let input: PauseInput = parse(arguments)?;
+            if !input.paused
+                && let Some(error) = sim.diagnostics().fault
+            {
+                return Err(physics_error(&error));
+            }
+            sim.set_paused(input.paused);
+            return Ok(json!({ "paused": sim.is_paused() }));
+        }
+        "sim_step" => {
+            let input: StepInput = parse(arguments.clone())?;
+            if !(1..=MAX_LIVE_STEPS).contains(&input.steps) {
+                return Err(ToolError::new(
+                    "limit_exceeded",
+                    "live steps must be in 1..=60",
+                ));
+            }
+            if !sim.is_paused() {
+                return Err(physics_error(&PhysicsError::NotPaused));
+            }
+        }
+        "sim_create" => {
+            let input: ScenarioInput = parse(arguments.clone())?;
+            if input.boxes.len() > MAX_LIVE_BOXES {
+                return Err(ToolError::new(
+                    "limit_exceeded",
+                    "live mode allows at most 64 boxes",
+                ));
+            }
+        }
+        "sim_add_box" if sim.box_ids().count() >= MAX_LIVE_BOXES => {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                "live mode allows at most 64 boxes",
+            ));
+        }
+        _ => {}
+    }
+    let paused = sim.is_paused();
+    let result = SimulationTools { sim }.call(name, arguments);
+    if name == "sim_create" && result.is_ok() {
+        sim.set_paused(paused);
+    }
+    result
+}
+
+/// Shared JSON-RPC envelope; hosts supply the executor, never a fallback world.
+pub fn handle_request(
+    message: Value,
+    live: bool,
+    mut execute: impl FnMut(&str, Value) -> Result<Value, ToolError>,
+) -> Option<Value> {
+    let Some(object) = message.as_object() else {
+        return Some(rpc_error(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "expected a single JSON-RPC object; batches are not supported",
+        ));
+    };
+    let id = object.get("id").cloned();
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        return id.map(|id| rpc_error(id, JSONRPC_INVALID_REQUEST, "missing method"));
+    };
+    let id = id?;
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => {
+            let mut result = initialize_result(&params);
+            if live {
+                result["instructions"] = json!(
+                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes. Box indices become obsolete after reset/create. Record/replay are headless-only."
+                );
+            }
+            Ok(result)
+        }
+        "ping" => Ok(json!({})),
+        "resources/list" => catalog::list_resources(params),
+        "resources/templates/list" => catalog::list_templates(params),
+        "resources/read" => catalog::read_resource(params),
+        "prompts/list" => catalog::list_prompts(params),
+        "prompts/get" => catalog::get_prompt(params),
+        "tools/list" => {
+            let mut tools = tool_definitions();
+            if live {
+                let definitions = tools.as_array_mut().expect("tool definitions are an array");
+                definitions
+                    .retain(|t| !matches!(t["name"].as_str(), Some("sim_record" | "sim_replay")));
+                for tool in definitions.iter_mut() {
+                    match tool["name"].as_str() {
+                        Some("sim_create") => {
+                            tool["inputSchema"]["properties"]["boxes"]["maxItems"] =
+                                json!(MAX_LIVE_BOXES)
+                        }
+                        Some("sim_add_box") => {
+                            tool["description"] =
+                                json!("Add a box to the live world; at most 64 boxes.")
+                        }
+                        Some("sim_step") => {
+                            tool["inputSchema"]["properties"]["steps"]["maximum"] =
+                                json!(MAX_LIVE_STEPS);
+                            tool["description"] =
+                                json!("Advance 1..=60 fixed steps; requires sim_pause(true).");
+                        }
+                        _ => {}
+                    }
+                }
+                definitions.push(json!({
+                    "name": "sim_pause", "description": "Pause/resume the live simulation clock.",
+                    "inputSchema": { "type": "object", "properties": { "paused": { "type": "boolean" } }, "required": ["paused"], "additionalProperties": false }
+                }));
+            }
+            Ok(json!({ "tools": tools }))
+        }
+        "tools/call" => match params["name"].as_str() {
+            None => Err((JSONRPC_INVALID_PARAMS, "missing tool name".to_owned())),
+            Some(name)
+                if name == "sim_pause" && live
+                    || tool_definitions()
+                        .as_array()
+                        .expect("tool array")
+                        .iter()
+                        .any(|t| t["name"] == name) =>
+            {
+                let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+                let (value, is_error) = match execute(name, args) {
+                    Ok(value) => (value, false),
+                    Err(error) => (error.to_json(), true),
+                };
+                Ok(json!({
+                    "content": [{ "type": "text", "text": value.to_string() }],
+                    "structuredContent": value, "isError": is_error
+                }))
+            }
+            Some(name) => Err((JSONRPC_INVALID_PARAMS, format!("unknown tool: {name}"))),
+        },
+        _ => Err((
+            JSONRPC_METHOD_NOT_FOUND,
+            format!("method not found: {method}"),
+        )),
+    };
+    Some(match result {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, message)) => rpc_error(id, code, &message),
+    })
+}
+
+/// Transport failures have an explicit JSON-RPC error, retaining the request id.
+pub fn transport_error(id: Value, message: &str) -> Value {
+    rpc_error(id, -32001, message)
+}
+
 fn initialize_result(params: &Value) -> Value {
     let requested = params["protocolVersion"].as_str();
     let version = requested
@@ -993,7 +1130,11 @@ fn initialize_result(params: &Value) -> Value {
         .unwrap_or(PROTOCOL_VERSIONS[0]);
     json!({
         "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": {
+            "tools": { "listChanged": false },
+            "resources": { "subscribe": false, "listChanged": false },
+            "prompts": { "listChanged": false }
+        },
         "serverInfo": { "name": "flex-mcp", "version": env!("CARGO_PKG_VERSION") },
         "instructions": INSTRUCTIONS,
     })

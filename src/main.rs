@@ -24,8 +24,16 @@ use winit::{
 const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
+pub enum AppEvent {
+    RendererError(String),
+    #[cfg(windows)]
+    Agent(flex_agent::pipe::Request),
+}
+
 struct App {
-    proxy: EventLoopProxy<String>,
+    proxy: EventLoopProxy<AppEvent>,
+    #[cfg(windows)]
+    agent_pipe: Option<flex_agent::pipe::Listener>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     scene: Option<PhysicalScene>,
@@ -181,11 +189,21 @@ impl App {
         if !self.visible {
             return;
         }
+        #[cfg(windows)]
+        if self.agent_pipe.is_some() && self.scene.as_ref().is_some_and(PhysicalScene::has_fault) {
+            return;
+        }
         let now = Instant::now();
         let (boxes, lines) = if let Some(scene) = &mut self.scene {
             if !self.surface_occluded
                 && let Err(error) = scene.advance(now)
             {
+                #[cfg(windows)]
+                if self.agent_pipe.is_some() && scene.has_fault() {
+                    scene.set_paused(true, now);
+                    scene.set_notice(error);
+                    return;
+                }
                 return self.fail(event_loop, error);
             }
             let poses = match scene.poses() {
@@ -223,6 +241,14 @@ impl App {
             })
             .flatten();
         self.last_frame = profiling.then_some(now);
+        #[cfg(windows)]
+        let floor = self
+            .agent_pipe
+            .as_ref()
+            .and(self.scene.as_ref())
+            .map(PhysicalScene::floor_pose);
+        #[cfg(not(windows))]
+        let floor = None;
         let snapshot = if profiling {
             match self.scene.as_ref().map(PhysicalScene::snapshot).transpose() {
                 Ok(snapshot) => snapshot,
@@ -238,7 +264,7 @@ impl App {
         let queue = renderer.queue.clone();
         let mut output = None;
         let started = profiling.then(Instant::now);
-        let result = renderer.render(&boxes, &lines, |encoder, view| {
+        let result = renderer.render(&boxes, floor, &lines, |encoder, view| {
             if let (Some(tools), Some(snapshot)) = (&mut self.tools, &snapshot) {
                 output = Some(tools.paint(&device, &queue, encoder, view, snapshot));
             }
@@ -443,7 +469,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<String> for App {
+impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(window) = self.window.clone() {
             self.set_visible(true, Instant::now());
@@ -492,8 +518,48 @@ impl ApplicationHandler<String> for App {
         self.set_visible(false, Instant::now());
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, error: String) {
-        self.fail(event_loop, error);
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::RendererError(error) => self.fail(event_loop, error),
+            #[cfg(windows)]
+            AppEvent::Agent(request) => {
+                request.respond(|message| {
+                    flex_agent::handle_request(message, true, |name, arguments| {
+                        let scene = self.scene.as_mut().ok_or_else(|| {
+                            flex_agent::ToolError::new(
+                                "live_unavailable",
+                                "physical scene is not initialized",
+                            )
+                        })?;
+                        let result = scene.apply_agent(name, arguments, Instant::now());
+                        if let Err(error) = &result {
+                            scene.set_notice(format!(
+                                "Comando agente rechazado: {}: {}",
+                                error.code, error.message
+                            ));
+                        } else if !matches!(
+                            name,
+                            "sim_state" | "sim_contacts" | "sim_pause" | "sim_step"
+                        ) && let Some(probe) = &mut self.pacing
+                        {
+                            probe.scenario_changed(Instant::now());
+                        }
+                        if !self.visible || self.surface_occluded {
+                            scene.suspend_clock();
+                        }
+                        result
+                    })
+                });
+                self.collect_physics_samples();
+                self.sync_pacing_state(Instant::now());
+                self.next_frame = None;
+                if self.visible
+                    && let Some(window) = &self.window
+                {
+                    window.request_redraw();
+                }
+            }
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -658,19 +724,53 @@ impl ApplicationHandler<String> for App {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let renderer_probe = std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--renderer-probe");
-    let start_tools = std::env::args().skip(1).any(|arg| arg == "--tools");
+    let mut args = std::env::args().skip(1);
+    let mut agent_pipe_name = None;
+    let mut renderer_probe = false;
+    let mut start_tools = false;
+    while let Some(arg) = args.next() {
+        if arg == "--agent-pipe" {
+            if agent_pipe_name.is_some() {
+                return Err("--agent-pipe duplicado".into());
+            }
+            agent_pipe_name = Some(args.next().ok_or("--agent-pipe requiere un nombre")?);
+        } else if arg == "--renderer-probe" {
+            renderer_probe = true;
+        } else if arg == "--tools" {
+            start_tools = true;
+        }
+    }
+    if renderer_probe && agent_pipe_name.is_some() {
+        return Err(
+            "--agent-pipe requiere la escena física; incompatible con --renderer-probe".into(),
+        );
+    }
+    #[cfg(not(windows))]
+    if agent_pipe_name.is_some() {
+        return Err("--agent-pipe requiere Windows".into());
+    }
     let scene = if renderer_probe {
         None
     } else {
         Some(PhysicalScene::new()?)
     };
-    let event_loop = EventLoop::<String>::with_user_event().build()?;
+    let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    #[cfg(windows)]
+    let agent_pipe = if let Some(name) = agent_pipe_name {
+        let proxy = event_loop.create_proxy();
+        let listener = flex_agent::pipe::listen(&name, move |request| {
+            proxy.send_event(AppEvent::Agent(request)).is_ok()
+        })?;
+        eprintln!("Control agente local activado: {name}");
+        Some(listener)
+    } else {
+        None
+    };
     let mut app = App {
         proxy: event_loop.create_proxy(),
+        #[cfg(windows)]
+        agent_pipe,
         window: None,
         renderer: None,
         scene,
@@ -688,6 +788,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         unsaved_reports: Vec::new(),
     };
     let result = event_loop.run_app(&mut app);
+    #[cfg(windows)]
+    drop(app.agent_pipe.take());
     app.complete_pacing_if_due(Instant::now());
     app.finish_pacing(Instant::now(), "event_loop_stopped");
     result?;

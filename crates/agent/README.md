@@ -20,8 +20,10 @@ contiene mensajes JSON-RPC, uno por línea; los diagnósticos van a stderr.
 ## Protocolo
 
 Implementa `initialize` (revisiones 2025-06-18, 2025-03-26 y 2024-11-05),
-`ping`, `tools/list` y `tools/call`. No admite lotes, recursos, prompts ni
-notificaciones del servidor.
+`ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`,
+`resources/templates/list`, `prompts/list` y `prompts/get`. No admite lotes,
+suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
+`listChanged: false`; recursos también `subscribe: false`.
 
 | Herramienta | Efecto |
 |-------------|--------|
@@ -54,8 +56,97 @@ Unidades: metros, segundos y radianes; cuaterniones `[x, y, z, w]`; la cara
 superior del suelo está en Y=0. Los ids de caja son índices en orden de
 creación. Las herramientas no hacen E/S de ficheros ni red.
 
+## Conexión live (AG-10/11)
+
+Sin argumentos, `flex-mcp` mantiene el comportamiento headless anterior.
+En Windows, inicie la aplicación con `--agent-pipe flex-demo` y este servidor
+con `--agent-pipe flex-demo` (ambos después de `--` al usar `cargo run`).
+No se crea una simulación headless en este modo: incluso `initialize`,
+`tools/list`, recursos y prompts se resuelven por el proceso gráfico.
+Una pipe ausente, ocupada hasta el timeout o desconectada devuelve un error
+JSON-RPC -32001, nunca un resultado de otra simulación.
+
+`sim_pause({"paused":true})` detiene el reloj; `sim_step` exige pausa y admite
+1–60 pasos, y `sim_create`/`sim_add_box` admiten hasta 64 cajas.
+Los pasos en pausa sincronizan las poses del render con la física. Las
+mutaciones que no cambian la pausa ni reconstruyen la escena conservan el
+tiempo de reloj pendiente.
+`sim_create` y `sim_reset` preservan la pausa. Los índices MCP se revalidan
+contra las cajas existentes al ejecutar, pero se reutilizan tras reset/create:
+consulte de nuevo `sim_state` antes de editar. Los IDs estables del inspector
+se renuevan para rechazar selecciones obsoletas. `sim_record` y `sim_replay`
+no se anuncian en live y devuelven `unsupported_live_tool` si se invocan.
+Un fallo físico se informa como `invalid_state`, pausa el mundo y permite
+recuperarlo con reset/create sin sustituir el proceso.
+
+La pipe `\\.\pipe\NOMBRE` acepta nombres ASCII de 1–80 letras, dígitos,
+guiones, puntos o guiones bajos. Su DACL permite al propietario y SYSTEM;
+rechaza clientes remotos y un segundo servidor con el mismo nombre.
+El transporte usa longitud u32 little-endian y JSON UTF-8, con frames de
+hasta 1 MiB, una solicitud pendiente y timeout de 5 segundos. El hilo IPC
+no posee física: entrega un evento y espera la respuesta del hilo de
+simulación. Las solicitudes caducadas antes de ejecutar no mutan el mundo;
+un timeout posterior al envío puede tener resultado desconocido: observe el
+estado antes de repetir una mutación. No se reintentan comandos.
+
+El hilo se detiene y libera la pipe al salir, incluso con lecturas parciales.
+No hay E/S de archivos desde herramientas, ni acceso al checkout principal.
+Los resets/grabaciones del inspector siguen siendo configuraciones de una
+caja; `sim_reset` reconstruye el escenario físico completo de `sim_create`.
+
+## Recursos y prompts (AG-22)
+
+El catálogo se incorpora al compilar mediante una lista cerrada; no lee el
+directorio de trabajo, grabaciones locales ni rutas proporcionadas por el
+cliente. Leer recursos u obtener prompts no avanza, reinicia ni modifica la
+simulación, ni altera una grabación activa. Los documentos corresponden al
+checkout de compilación, no necesariamente al árbol de trabajo actual.
+
+| URI | Contenido |
+|-----|-----------|
+| `flex://schemas/tool-inputs` | Objeto JSON indexado por nombre de herramienta con los `inputSchema` de `tools/list` headless. No es un esquema general de escena ni los límites reducidos de live. |
+| `flex://scenarios/default` | Argumentos JSON completos del escenario predeterminado de `flex-physics` para `sim_create`, independientes del estado vivo. No es un escenario guardado. |
+| `flex://adr/0001` a `flex://adr/0005` | Los cinco ADR del repositorio, como `text/markdown`. |
+| `flex://experiments/ragdoll`, `flex://experiments/deformables` | README de los experimentos Rust aislados, no escenas ejecutables por MCP. |
+| `flex://catalog/availability` | Disponibilidad y límites explícitos de los formatos y activos. |
+
+`resources/read` requiere `{"uri":"flex://adr/0005"}` y devuelve
+`contents: [{uri, mimeType, text}]`. Las URI se comparan literalmente, sin
+interpretar rutas, decodificar ni acceder al sistema de ficheros. Una URI
+desconocida devuelve -32002 e indica consultar `resources/list`.
+
+`prompts/get` devuelve mensajes MCP de rol `user` con contenido de texto:
+
+- `headless-experiment`: plantilla de instrucciones para diseñar, medir y
+  documentar un experimento con los contratos existentes. Argumento opcional
+  `steps`, cadena decimal de 1 a 36.000 (predeterminado `"600"`).
+- `review-architecture`: revisión guiada contra un ADR incorporado. Argumento
+  obligatorio `adr`, una de las cadenas `"0001"` a `"0005"`.
+
+Ejemplo: `{"name":"headless-experiment","arguments":{"steps":"10000"}}`.
+Los prompts no ejecutan herramientas. Los argumentos tienen un máximo de
+128 bytes por nombre y valor; nombres desconocidos, argumentos extra, tipos
+incorrectos y valores fuera de rango devuelven -32602 con una corrección
+accionable. Las listas completas caben en una respuesta, sin `nextCursor`;
+un cursor suministrado se rechaza con -32602. `resources/templates/list`
+devuelve una lista vacía: no se anuncian plantillas de URI.
+
+No hay escenarios guardados versionados disponibles ni
+`schemas/scene.schema.json` (AG-20). El inspector guarda configuraciones locales
+`ScenarioFile` versión 1 (`name`, `seed`, `parameters`); no son argumentos de
+`sim_create` ni grabaciones de comandos `sim_record`. No se descubren ni
+convierten implícitamente. Tampoco existe un formato declarativo de experimento
+publicado: el prompt es una plantilla textual, y los README son guías de
+reproducción. Añadir activos requiere cambiar el catálogo y recompilar.
+
+El mismo catálogo está disponible en live sin tocar física ni grabaciones.
+El escenario predeterminado y los esquemas siguen siendo contratos headless;
+el prompt `headless-experiment` no es una secuencia ejecutable en live.
+Consulte `tools/list` para los límites y herramientas efectivos del proceso.
+
 ## Límites
 
 - Una simulación por proceso; no hay persistencia entre sesiones.
 - Solo cajas y suelo; joints, ragdoll y deformables no están expuestos.
-- No controla la aplicación con ventana (etapa 1 de `docs/agentic.md`).
+- El modo live requiere Windows y una aplicación Vulkan activa; no hay HTTP,
+  captura de frame, replay live ni modificación de joints/deformables.

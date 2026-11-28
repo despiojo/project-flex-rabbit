@@ -75,6 +75,31 @@ primera caja. La captura de profundidad y el procedimiento visual están en
 [`baseline`](baseline/renderer-depth-baseline.png) y
 [`docs/validacion-visual.md`](docs/validacion-visual.md).
 
+## Control agente del proceso gráfico
+
+En Windows, `--agent-pipe NOMBRE` activa una named pipe local; sin ese argumento
+no se abre IPC ni se inicia su hilo. En dos terminales, con el mismo nombre:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --agent-pipe flex-demo
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\agent\Cargo.toml --bin flex-mcp -- --agent-pipe flex-demo
+```
+
+El segundo proceso sigue hablando MCP por stdio, pero las llamadas se ejecutan
+contra la física de la ventana, no una simulación alternativa. `.mcp.json`
+mantiene el modo headless por defecto. `sim_pause` controla el reloj y
+`sim_step` requiere pausa (1–60 pasos por llamada); el mundo vivo admite hasta
+64 cajas. El render lee poses y dimensiones de ese mundo. Los comandos se
+revalidan en el hilo del `EventLoop`, fuera de pasos físicos y del render,
+también cuando la ventana está pausada u oculta.
+
+Los resets y grabaciones del inspector conservan su contrato de configuración
+de una caja; para reconstruir el escenario completo enviado por el agente,
+use `sim_reset`. No hay grabación/replay live. Los recursos y prompts de AG-22
+son un catálogo estático, no observaciones del mundo vivo. Límites, errores y
+evidencia en [`crates/agent/README.md`](crates/agent/README.md) y
+[`docs/agentic.md`](docs/agentic.md).
+
 ## Código de terceros
 
 El parche modifica código de [Rapier](https://github.com/dimforge/rapier),

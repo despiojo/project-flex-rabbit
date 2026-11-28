@@ -1,4 +1,6 @@
-use deformables_experiment::lateral::{Disturbance, measure_automatic_tearing, measure_drift};
+use deformables_experiment::lateral::{
+    Disturbance, measure_automatic_tearing, measure_drift, measure_ground_contact,
+};
 use deformables_experiment::{Scenario, benchmark, check_state, cut_in_half, skinned_scene};
 
 fn main() -> Result<(), String> {
@@ -45,6 +47,10 @@ fn main() -> Result<(), String> {
     for enabled in [false, true] {
         let measurement = measure_automatic_tearing(enabled)?;
         println!("Automatic tear threshold enabled={enabled}: {measurement:?}");
+    }
+    for controlled in [false, true] {
+        let measurement = measure_ground_contact(controlled)?;
+        println!("Ground contact controlled={controlled}: {measurement:?}");
     }
     Ok(())
 }

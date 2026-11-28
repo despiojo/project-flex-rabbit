@@ -30,6 +30,14 @@ fn initialize_negotiates_supported_versions() {
     );
     assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(r["result"]["serverInfo"]["name"], "flex-mcp");
+    assert_eq!(
+        r["result"]["capabilities"],
+        json!({
+            "tools": { "listChanged": false },
+            "resources": { "subscribe": false, "listChanged": false },
+            "prompts": { "listChanged": false }
+        })
+    );
     let r = request(
         &mut server,
         2,
@@ -274,6 +282,232 @@ fn tool_errors_are_actionable_and_leave_state_unchanged() {
 }
 
 #[test]
+fn resource_catalog_is_closed_bounded_and_uses_published_contracts() {
+    let mut server = Server::new();
+    let listed = request(&mut server, 1, "resources/list", json!({ "_meta": {} }));
+    assert!(listed["result"].get("nextCursor").is_none());
+    let resources = listed["result"]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 10);
+    let mut uris = std::collections::BTreeSet::new();
+    for resource in resources {
+        let uri = resource["uri"].as_str().unwrap();
+        assert!(uris.insert(uri));
+        let read = request(&mut server, 2, "resources/read", json!({ "uri": uri }));
+        let contents = read["result"]["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0]["uri"], uri);
+        assert_eq!(contents[0]["mimeType"], resource["mimeType"]);
+        let text = contents[0]["text"].as_str().unwrap();
+        assert!(!text.is_empty());
+        assert!(text.len() <= 65_536);
+    }
+    let read = request(
+        &mut server,
+        3,
+        "resources/read",
+        json!({ "uri": "flex://schemas/tool-inputs" }),
+    );
+    let schemas: Value =
+        serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    for tool in flex_agent::tool_definitions().as_array().unwrap() {
+        assert_eq!(schemas[tool["name"].as_str().unwrap()], tool["inputSchema"]);
+    }
+    let read = request(
+        &mut server,
+        4,
+        "resources/read",
+        json!({ "uri": "flex://scenarios/default" }),
+    );
+    let scenario: Value =
+        serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    let default_state = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(call(&mut server, "sim_create", scenario)["isError"], false);
+    assert_eq!(
+        call(&mut server, "sim_state", json!({}))["structuredContent"],
+        default_state
+    );
+    let adr = request(
+        &mut server,
+        5,
+        "resources/read",
+        json!({ "uri": "flex://adr/0005" }),
+    );
+    assert_eq!(
+        adr["result"]["contents"][0]["text"],
+        include_str!("../../../docs/adr/0005-interfaz-agentic.md")
+    );
+    assert_eq!(
+        request(&mut server, 6, "resources/templates/list", Value::Null)["result"],
+        json!({ "resourceTemplates": [] })
+    );
+}
+
+#[test]
+fn prompts_are_discoverable_and_validate_string_arguments() {
+    let mut server = Server::new();
+    let listed = request(&mut server, 1, "prompts/list", Value::Null);
+    assert!(listed["result"].get("nextCursor").is_none());
+    let prompts = listed["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 2);
+    for prompt in prompts {
+        let args = if prompt["name"] == "review-architecture" {
+            json!({ "adr": "0005" })
+        } else {
+            json!({})
+        };
+        let r = request(
+            &mut server,
+            2,
+            "prompts/get",
+            json!({
+                "name": prompt["name"], "arguments": args
+            }),
+        );
+        assert_eq!(r["result"]["messages"][0]["role"], "user");
+        assert_eq!(r["result"]["messages"][0]["content"]["type"], "text");
+        assert!(
+            !r["result"]["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    for steps in ["1", "36000"] {
+        let r = request(
+            &mut server,
+            3,
+            "prompts/get",
+            json!({
+                "name": "headless-experiment", "arguments": { "steps": steps }, "_meta": {}
+            }),
+        );
+        assert!(r.get("error").is_none(), "{r}");
+        assert!(
+            r["result"]["messages"][0]["content"]["text"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{{\"steps\":{steps}}}"))
+        );
+    }
+    for steps in ["", "0", "36001", "-1", "+1", "1.5", " 60", "4294967296"] {
+        let r = request(
+            &mut server,
+            4,
+            "prompts/get",
+            json!({
+                "name": "headless-experiment", "arguments": { "steps": steps }
+            }),
+        );
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+        assert!(r["error"]["message"].as_str().unwrap().contains("steps"));
+    }
+}
+
+#[test]
+fn discovery_errors_are_actionable_and_reads_preserve_state_and_recording() {
+    let mut server = Server::new();
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    call(&mut server, "sim_step", json!({ "steps": 17 }));
+    let before = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    for uri in [
+        "file:///C:/secret",
+        "flex://adr/../0005",
+        "flex://scenarios/saved",
+    ] {
+        let r = request(&mut server, 1, "resources/read", json!({ "uri": uri }));
+        assert_eq!(r["error"]["code"], -32002);
+        assert!(
+            r["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("resources/list")
+        );
+    }
+    for (method, params) in [
+        ("resources/list", json!({ "cursor": "anything" })),
+        ("resources/templates/list", json!({ "cursor": "" })),
+        ("prompts/list", json!({ "cursor": "anything" })),
+        ("resources/list", json!({ "path": "." })),
+        ("resources/read", json!({})),
+        ("resources/read", json!({ "uri": 5 })),
+        ("prompts/get", json!({ "name": "unknown" })),
+        ("prompts/get", json!({ "name": "review-architecture" })),
+        (
+            "prompts/get",
+            json!({ "name": "review-architecture", "arguments": { "adr": "../0005" } }),
+        ),
+        (
+            "prompts/get",
+            json!({ "name": "headless-experiment", "arguments": { "steps": 600 } }),
+        ),
+        (
+            "prompts/get",
+            json!({ "name": "headless-experiment", "arguments": { "steps": "1".repeat(129) } }),
+        ),
+        (
+            "prompts/get",
+            json!({ "name": "headless-experiment", "arguments": { "path": "." } }),
+        ),
+    ] {
+        let r = request(&mut server, 2, method, params);
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+        assert!(!r["error"]["message"].as_str().unwrap().is_empty());
+    }
+    let resources =
+        request(&mut server, 3, "resources/list", Value::Null)["result"]["resources"].clone();
+    for resource in resources.as_array().unwrap() {
+        assert!(
+            request(
+                &mut server,
+                4,
+                "resources/read",
+                json!({ "uri": resource["uri"] })
+            )
+            .get("error")
+            .is_none()
+        );
+    }
+    for arguments in [json!({}), json!({ "steps": "60" })] {
+        assert!(
+            request(
+                &mut server,
+                5,
+                "prompts/get",
+                json!({
+                    "name": "headless-experiment", "arguments": arguments
+                })
+            )
+            .get("error")
+            .is_none()
+        );
+    }
+    assert!(
+        request(
+            &mut server,
+            6,
+            "prompts/get",
+            json!({
+                "name": "review-architecture", "arguments": { "adr": "0005" }
+            })
+        )
+        .get("error")
+        .is_none()
+    );
+    assert_eq!(
+        call(&mut server, "sim_state", json!({}))["structuredContent"],
+        before
+    );
+    let recording = call(&mut server, "sim_record", json!({ "action": "stop" }));
+    assert_eq!(recording["isError"], false);
+    assert_eq!(
+        recording["structuredContent"]["commands"],
+        json!([
+            { "name": "sim_step", "arguments": { "steps": 17 } }
+        ])
+    );
+}
+
+#[test]
 fn stdio_binary_speaks_newline_delimited_json_rpc() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_flex-mcp"))
         .stdin(Stdio::piped())
@@ -286,6 +520,11 @@ fn stdio_binary_speaks_newline_delimited_json_rpc() {
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } } }),
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "sim_step", "arguments": { "steps": 60 } } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" }),
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": { "uri": "flex://scenarios/default" } }),
+        json!({ "jsonrpc": "2.0", "id": 5, "method": "prompts/list" }),
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "prompts/get", "params": { "name": "headless-experiment" } }),
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/templates/list" }),
     ];
     for m in &messages {
         writeln!(stdin, "{m}").unwrap();
@@ -298,11 +537,22 @@ fn stdio_binary_speaks_newline_delimited_json_rpc() {
         line.clear();
     }
     assert!(child.wait().unwrap().success());
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 7);
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["id"], 2);
     assert_eq!(
         lines[1]["result"]["structuredContent"]["steps_completed"],
         60
     );
+    assert_eq!(
+        lines[2]["result"]["resources"].as_array().unwrap().len(),
+        10
+    );
+    assert_eq!(
+        lines[3]["result"]["contents"][0]["mimeType"],
+        "application/json"
+    );
+    assert_eq!(lines[4]["result"]["prompts"].as_array().unwrap().len(), 2);
+    assert_eq!(lines[5]["result"]["messages"][0]["role"], "user");
+    assert_eq!(lines[6]["result"]["resourceTemplates"], json!([]));
 }
