@@ -1,4 +1,9 @@
-use std::time::Instant;
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use flex_physics::{AxisLocks, BoxId, BoxProperties, BoxSpec, PhysicsError, Scenario, Simulation};
 use flex_tools::{
@@ -17,6 +22,7 @@ pub struct PhysicalScene {
     alpha: f32,
     parameters: Parameters,
     recorded: flex_tools::Scenario,
+    recordings_dir: PathBuf,
     debug: DebugDraw,
     ids: Vec<(u64, BoxId)>,
     next_id: u64,
@@ -52,6 +58,7 @@ impl PhysicalScene {
             alpha: 0.0,
             parameters,
             recorded,
+            recordings_dir: PathBuf::from("recordings"),
             debug: DebugDraw::default(),
             ids,
             next_id: 2,
@@ -200,7 +207,7 @@ impl PhysicalScene {
             .transpose()?;
         let mut warnings = vec![
             "Sin joints en este escenario. La semilla es una etiqueta; no se genera aleatoriedad.".to_owned(),
-            "La grabación vive en memoria; se selecciona siempre la primera caja.".to_owned(),
+            "La grabación en memoria no se guarda automáticamente; se selecciona siempre la primera caja.".to_owned(),
             "Los materiales se aplican al suelo y a todas las cajas; locks por defecto solo a cajas nuevas.".to_owned(),
             "Tiempos de CPU; el paso es un promedio por frame, no tiempo GPU.".to_owned(),
         ];
@@ -261,6 +268,16 @@ impl PhysicalScene {
             Command::RecordScenario(scenario) => {
                 validate_scenario(&scenario)?;
                 self.recorded = scenario;
+            }
+            Command::SaveScenario(scenario) => {
+                save_scenario(&self.recordings_dir, &scenario)?;
+                self.set_notice(format!("Escenario guardado: {}", scenario.name));
+                self.recorded = scenario;
+            }
+            Command::LoadScenario(name) => {
+                let scenario = load_scenario(&self.recordings_dir, &name)?;
+                self.reset_to(scenario, now)?;
+                self.set_notice(format!("Escenario cargado: {name}"));
             }
             Command::Reset(scenario) => self.reset_to(scenario, now)?,
         }
@@ -439,6 +456,108 @@ fn timestep_as_f64(seconds: f32) -> f64 {
 fn validate_scenario(s: &flex_tools::Scenario) -> Result<(), String> {
     s.validate().map_err(str::to_owned)?;
     validate_parameters(&s.parameters)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioFile {
+    version: u32,
+    #[serde(with = "ScenarioDef")]
+    scenario: flex_tools::Scenario,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "flex_tools::Scenario", deny_unknown_fields)]
+struct ScenarioDef {
+    name: String,
+    seed: u64,
+    #[serde(with = "ParametersDef")]
+    parameters: Parameters,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "Parameters", deny_unknown_fields)]
+struct ParametersDef {
+    gravity: [f32; 3],
+    timestep_seconds: f32,
+    linear_damping: f32,
+    angular_damping: f32,
+    restitution: f32,
+    friction: f32,
+    ccd: bool,
+    solver_iterations: u32,
+    #[serde(with = "BodyLocksDef")]
+    body_locks: BodyLocks,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(remote = "BodyLocks", deny_unknown_fields)]
+struct BodyLocksDef {
+    translation: [bool; 3],
+    rotation: [bool; 3],
+}
+
+// Hex encoding is injective, portable and independent of case-insensitive
+// filesystems; splitting it keeps each component below filesystem limits.
+fn scenario_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+    flex_tools::validate_scenario_name(name).map_err(str::to_owned)?;
+    let encoded: String = name.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let split = encoded.len().min(128);
+    Ok(root
+        .join(format!("name-{}", &encoded[..split]))
+        .join(format!("scenario-{}.json", &encoded[split..])))
+}
+
+fn save_scenario(root: &Path, scenario: &flex_tools::Scenario) -> Result<(), String> {
+    validate_scenario(scenario)?;
+    let path = scenario_path(root, &scenario.name)?;
+    let data = serde_json::to_vec_pretty(&ScenarioFile {
+        version: 1,
+        scenario: scenario.clone(),
+    })
+    .map_err(|e| format!("No se pudo serializar el escenario: {e}"))?;
+    fs::create_dir_all(path.parent().expect("scenario path has a parent"))
+        .map_err(|e| format!("No se pudo crear el directorio de grabación: {e}"))?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().expect("scenario path has a parent"))
+            .map_err(|e| format!("No se pudo preparar la grabación: {e}"))?;
+    file.write_all(&data)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|e| format!("No se pudo escribir la grabación: {e}"))?;
+    file.persist_noclobber(&path).map_err(|e| {
+        format!(
+            "No se pudo guardar {} (no se sobrescriben grabaciones): {}",
+            path.display(),
+            e.error
+        )
+    })?;
+    Ok(())
+}
+
+fn load_scenario(root: &Path, name: &str) -> Result<flex_tools::Scenario, String> {
+    let path = scenario_path(root, name)?;
+    let file =
+        fs::File::open(&path).map_err(|e| format!("No se pudo abrir {}: {e}", path.display()))?;
+    let mut data = Vec::new();
+    file.take(65_537)
+        .read_to_end(&mut data)
+        .map_err(|e| format!("No se pudo leer {}: {e}", path.display()))?;
+    if data.len() > 65_536 {
+        return Err(format!("Grabación demasiado grande: {}", path.display()));
+    }
+    let stored: ScenarioFile = serde_json::from_slice(&data)
+        .map_err(|e| format!("Grabación inválida {}: {e}", path.display()))?;
+    if stored.version != 1 {
+        return Err(format!(
+            "Versión de grabación no compatible: {}",
+            stored.version
+        ));
+    }
+    if stored.scenario.name != name {
+        return Err("El nombre de la grabación no coincide con el solicitado".into());
+    }
+    validate_scenario(&stored.scenario)?;
+    Ok(stored.scenario)
 }
 
 fn configure(sim: &mut Simulation, p: &Parameters) -> Result<(), String> {
@@ -737,6 +856,152 @@ mod tests {
             .unwrap()
             .pose;
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn disk_recordings_round_trip_across_scenes_without_overwriting() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.recordings_dir = root.clone();
+        let mut a = scene.recorded.clone();
+        a.name = "../Caja/Ñ".into();
+        a.seed = u64::MAX;
+        a.parameters.gravity = [1.0, -4.0, 0.5];
+        a.parameters.body_locks.rotation = [true, false, true];
+        scene.apply(Command::SaveScenario(a.clone()), now).unwrap();
+        let mut b = a.clone();
+        b.name = "../caja/ñ".into();
+        b.seed = 123;
+        scene.apply(Command::SaveScenario(b.clone()), now).unwrap();
+        let mut duplicate = a.clone();
+        duplicate.seed = 17;
+        assert!(scene.apply(Command::SaveScenario(duplicate), now).is_err());
+        let parent = scenario_path(&root, &a.name)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+        assert_eq!(load_scenario(&root, &a.name).unwrap(), a);
+        assert_eq!(load_scenario(&root, &b.name).unwrap(), b);
+        assert!(scenario_path(&root, &a.name).unwrap().starts_with(&root));
+
+        let mut restored = PhysicalScene::new().unwrap();
+        restored.recordings_dir = root.clone();
+        restored.set_paused(true, now);
+        let old_id = restored.snapshot().unwrap().selected_body.unwrap().id;
+        restored
+            .apply(Command::LoadScenario(a.name.clone()), now)
+            .unwrap();
+        assert!(restored.is_paused());
+        assert_eq!(restored.recorded, a);
+        assert_eq!(restored.parameters, a.parameters);
+        assert_eq!(restored.simulation.scenario().seed, u64::MAX);
+        assert!(
+            restored
+                .apply(
+                    Command::SetBodyLocks {
+                        body: old_id,
+                        locks: BodyLocks::default()
+                    },
+                    now
+                )
+                .is_err()
+        );
+        restored.simulation.advance_steps(100).unwrap();
+        let first = restored
+            .simulation
+            .box_state(restored.simulation.box_ids().next().unwrap())
+            .unwrap()
+            .pose;
+        restored
+            .apply(Command::LoadScenario(a.name.clone()), now)
+            .unwrap();
+        restored.simulation.advance_steps(100).unwrap();
+        assert_eq!(
+            first,
+            restored
+                .simulation
+                .box_state(restored.simulation.box_ids().next().unwrap())
+                .unwrap()
+                .pose
+        );
+    }
+
+    #[test]
+    fn invalid_disk_recordings_and_io_errors_leave_scene_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.recordings_dir = root.clone();
+        let before = scene.snapshot().unwrap();
+        let name = "bad";
+        assert!(
+            scene
+                .apply(Command::LoadScenario(name.into()), now)
+                .is_err()
+        );
+        let path = scenario_path(&root, name).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for data in [
+            "{",
+            r#"{"version":2,"scenario":{}}"#,
+            r#"{"version":1,"scenario":{"name":"bad","seed":1,"parameters":{"gravity":[0,0,0],"timestep_seconds":0,"linear_damping":0,"angular_damping":0,"restitution":0,"friction":0,"ccd":false,"solver_iterations":4,"body_locks":{"translation":[false,false,false],"rotation":[false,false,false]}}}}"#,
+        ] {
+            fs::write(&path, data).unwrap();
+            assert!(
+                scene
+                    .apply(Command::LoadScenario(name.into()), now)
+                    .is_err()
+            );
+            assert_eq!(scene.snapshot().unwrap(), before);
+        }
+        let valid = ScenarioFile {
+            version: 1,
+            scenario: flex_tools::Scenario {
+                name: name.into(),
+                ..scene.recorded.clone()
+            },
+        };
+        let mut json = serde_json::to_value(valid).unwrap();
+        json["version"] = 2.into();
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(
+            scene
+                .apply(Command::LoadScenario(name.into()), now)
+                .unwrap_err()
+                .contains("Versión")
+        );
+        json["version"] = 1.into();
+        json["scenario"]["name"] = "other".into();
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(
+            scene
+                .apply(Command::LoadScenario(name.into()), now)
+                .unwrap_err()
+                .contains("no coincide")
+        );
+        fs::write(&path, vec![b' '; 65_537]).unwrap();
+        assert!(
+            scene
+                .apply(Command::LoadScenario(name.into()), now)
+                .unwrap_err()
+                .contains("demasiado grande")
+        );
+        assert_eq!(scene.snapshot().unwrap(), before);
+        let mut invalid = scene.recorded.clone();
+        invalid.parameters.friction = -1.0;
+        assert!(scene.apply(Command::SaveScenario(invalid), now).is_err());
+        scene.recordings_dir = path;
+        assert!(
+            scene
+                .apply(Command::SaveScenario(scene.recorded.clone()), now)
+                .is_err()
+        );
+        assert_eq!(scene.snapshot().unwrap(), before);
     }
 
     #[test]

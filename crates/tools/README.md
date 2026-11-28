@@ -100,11 +100,14 @@ proof that the host applied them successfully.
 
 Recording produces a name, `u64` seed and current parameter configuration; the
 host owns scenario storage, the named factory, and reproducible creation order.
-The recorded baseline can be reset independently of subsequent parameter
-changes. Individual body edits, input history, and complete world state are not
-recorded. Identical configurations and seeds do not guarantee identical results
-across engine versions, platforms or floating-point implementations. The host
-must report failed application and decide its own deterministic replay policy.
+The host can implement the explicit `SaveScenario` and `LoadScenario` commands
+to persist and restore a named configuration; the inspector itself does no
+file I/O. The recorded baseline can be reset independently of subsequent
+parameter changes. Individual body edits, input history, and complete world
+state are not recorded. Identical configurations and seeds do not guarantee
+identical results across engine versions, platforms or floating-point
+implementations. The host must report failed application and decide its own
+deterministic replay policy.
 
 Timing inputs are optional seconds; invalid measurements are displayed as such.
 The inspector rejects non-finite numeric parameters, timesteps outside

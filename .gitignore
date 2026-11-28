@@ -1,6 +1,7 @@
 /.cargo-home/
 /.tmp/
 /scratch/
+/recordings/
 /target/
 /target-f64-check/
 /third_party/rapier/

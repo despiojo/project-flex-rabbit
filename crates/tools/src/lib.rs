@@ -19,6 +19,8 @@
 //! cross-platform or cross-version determinism. Reset requests carry the
 //! complete recorded scenario, preserve the paused state, and do not capture
 //! per-body edits or user-input history. Recording requests do not reset the world.
+//! Save requests carry a validated draft, while load requests carry an exact name.
+//! The host reports I/O errors and defines the storage location and overwrite policy.
 //! Parameter changes target the engine's uniform scenario defaults; the host
 //! decides and documents how these affect existing bodies/colliders. Body
 //! locks are separately addressed to the selected body.
@@ -125,11 +127,17 @@ pub struct Scenario {
 
 impl Scenario {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.name.trim().is_empty() || self.name.len() > 128 {
-            return Err("scenario name must contain 1 to 128 bytes");
-        }
+        validate_scenario_name(&self.name)?;
         self.parameters.validate()
     }
+}
+
+/// Validate a scenario name without interpreting it as a filesystem path.
+pub fn validate_scenario_name(name: &str) -> Result<(), &'static str> {
+    if name.trim().is_empty() || name.len() > 128 {
+        return Err("scenario name must contain 1 to 128 bytes");
+    }
+    Ok(())
 }
 
 /// Debug drawing requests only. Rendering the geometry is the host's responsibility.
@@ -187,6 +195,14 @@ pub enum Action {
         seed: String,
         parameters: Parameters,
     },
+    SaveScenario {
+        name: String,
+        seed: String,
+        parameters: Parameters,
+    },
+    LoadScenario {
+        name: String,
+    },
     ResetToScenario {
         name: String,
         seed: String,
@@ -206,6 +222,8 @@ pub enum Command {
     SetBodyLocks { body: BodyId, locks: BodyLocks },
     SetDebugDraw(DebugDraw),
     RecordScenario(Scenario),
+    SaveScenario(Scenario),
+    LoadScenario(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,6 +294,14 @@ pub fn commands_for(snapshot: &EngineSnapshot, actions: &[Action]) -> CommandBat
                 seed,
                 parameters,
             } => scenario(name, seed, parameters).map(Command::RecordScenario),
+            Action::SaveScenario {
+                name,
+                seed,
+                parameters,
+            } => scenario(name, seed, parameters).map(Command::SaveScenario),
+            Action::LoadScenario { name } => {
+                validate_scenario_name(name).map(|()| Command::LoadScenario(name.clone()))
+            }
             Action::ResetToScenario {
                 name,
                 seed,
@@ -298,6 +324,7 @@ pub fn commands_for(snapshot: &EngineSnapshot, actions: &[Action]) -> CommandBat
 pub struct ToolsUi {
     enabled: bool,
     scenario_draft: Option<(String, String)>,
+    last_scenario: Option<Scenario>,
     rejections: Vec<Rejection>,
 }
 
@@ -323,6 +350,13 @@ impl ToolsUi {
         if !self.enabled {
             return Vec::new();
         }
+        if self.last_scenario.as_ref() != Some(&snapshot.scenario) {
+            self.scenario_draft = Some((
+                snapshot.scenario.name.clone(),
+                snapshot.scenario.seed.to_string(),
+            ));
+            self.last_scenario = Some(snapshot.scenario.clone());
+        }
         let draft = self.scenario_draft.get_or_insert_with(|| {
             (
                 snapshot.scenario.name.clone(),
@@ -330,7 +364,10 @@ impl ToolsUi {
             )
         });
         let mut actions = Vec::new();
-        egui::Window::new("Engine tools").show(ctx, |ui| {
+        egui::Window::new("Engine tools")
+            .vscroll(true)
+            .max_height((ctx.content_rect().height() - 16.0).max(1.0))
+            .show(ctx, |ui| {
             for rejection in &self.rejections {
                 ui.colored_label(
                     egui::Color32::RED,
@@ -368,7 +405,8 @@ impl ToolsUi {
                 ui.label("Seed");
                 ui.text_edit_singleline(&mut draft.1);
             });
-            ui.label("Uses current parameters; storage and deterministic reset are host-owned.");
+            ui.label("Record is in memory. Save uses current parameters; existing names are never overwritten.");
+            ui.label("Load uses the exact name and resets the world, preserving pause. Files: recordings in the working directory.");
             ui.horizontal(|ui| {
                 if ui.button("Record").clicked() {
                     actions.push(Action::RecordScenario {
@@ -383,6 +421,18 @@ impl ToolsUi {
                         seed: draft.1.clone(),
                         parameters: snapshot.parameters.clone(),
                     });
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Save to disk").clicked() {
+                    actions.push(Action::SaveScenario {
+                        name: draft.0.clone(),
+                        seed: draft.1.clone(),
+                        parameters: snapshot.parameters.clone(),
+                    });
+                }
+                if ui.button("Load from disk").clicked() {
+                    actions.push(Action::LoadScenario { name: draft.0.clone() });
                 }
             });
 

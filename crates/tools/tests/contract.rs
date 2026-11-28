@@ -234,6 +234,49 @@ fn scenario_validation_rejects_bad_recorded_and_current_configurations() {
 }
 
 #[test]
+fn disk_actions_validate_and_preserve_order() {
+    let state = snapshot(true);
+    let result = commands_for(
+        &state,
+        &[
+            Action::SaveScenario {
+                name: "../ñ".into(),
+                seed: "42".into(),
+                parameters: state.parameters.clone(),
+            },
+            Action::LoadScenario { name: " ".into() },
+            Action::LoadScenario {
+                name: "../ñ".into(),
+            },
+            Action::SaveScenario {
+                name: "valid".into(),
+                seed: "-1".into(),
+                parameters: state.parameters.clone(),
+            },
+        ],
+    );
+    assert_eq!(
+        result
+            .rejected
+            .iter()
+            .map(|r| r.action_index)
+            .collect::<Vec<_>>(),
+        vec![1, 3]
+    );
+    assert_eq!(
+        result.commands,
+        vec![
+            Command::SaveScenario(Scenario {
+                name: "../ñ".into(),
+                seed: 42,
+                parameters: state.parameters
+            }),
+            Command::LoadScenario("../ñ".into()),
+        ]
+    );
+}
+
+#[test]
 fn locks_target_only_snapshot_selection_and_debug_flags_are_explicit() {
     let state = snapshot(true);
     let locks = BodyLocks {

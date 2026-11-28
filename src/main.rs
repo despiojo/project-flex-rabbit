@@ -304,11 +304,6 @@ impl ApplicationHandler<String> for App {
                     .scene
                     .as_ref()
                     .map(|_| ToolsOverlay::new(window.clone(), renderer.surface_format));
-                if let Some(tools) = &mut tools
-                    && let Err(error) = tools.set_zoom_factor(0.7)
-                {
-                    return self.fail(event_loop, format!("Zoom de egui inválido: {error:?}"));
-                }
                 if self.start_tools
                     && let Some(tools) = &mut tools
                     && let Err(error) = tools.enable(&renderer.device)
