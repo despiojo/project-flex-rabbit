@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.99.1-x86_64-pc-windows-msvc
+  RAPIER_TAG: v0.36.1
+  RAPIER_COMMIT: 3406750a38286a0d3c7d0f4be2f9d53153e81d90
+  CARGO_TERM_COLOR: always
+
+jobs:
+  friction-harness:
+    name: Friction harness (Windows MSVC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --no-self-update
+          rustc +$env:RUST_TOOLCHAIN --version
+          cargo +$env:RUST_TOOLCHAIN --version
+
+      - name: Prepare patched Rapier fork
+        run: |
+          git clone --branch $env:RAPIER_TAG --depth 1 https://github.com/dimforge/rapier.git third_party\rapier
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $base = git -C third_party\rapier rev-parse HEAD
+          if ($base -ne $env:RAPIER_COMMIT) { throw "El tag Rapier no coincide con la base validada: $base" }
+          git -C third_party\rapier apply ..\..\friction-harness\solver-final.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: friction-harness -> target
+          key: ${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('friction-harness/solver-final.patch') }}
+
+      - name: Run friction regressions
+        run: |
+          cargo +$env:RUST_TOOLCHAIN test --locked --manifest-path friction-harness\Cargo.toml -- --nocapture --test-threads=1 2>&1 |
+            Tee-Object -FilePath friction-harness-test.txt
+          exit $LASTEXITCODE
+
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: friction-harness-test
+          path: friction-harness-test.txt
+          if-no-files-found: ignore
+
+  release:
+    name: Publish release
+    needs: friction-harness
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: friction-harness-test
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            friction-harness/solver-final.patch \
+            friction-harness-test.txt \
+            third_party/licenses/rapier-LICENSE \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag
