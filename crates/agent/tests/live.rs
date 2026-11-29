@@ -326,40 +326,81 @@ fn frame_capture_is_live_only_bounded_and_never_a_headless_success() {
         simulated_seconds: 5.0 / 60.0,
         paused: true,
     };
-    let reply = handle_request(call(json!({})), true, |name, _| {
-        assert_eq!(name, "frame_capture");
-        capture::result(&frame)
-    })
-    .unwrap();
-    let bytes = serde_json::to_vec(&reply).unwrap();
-    assert!(
-        bytes.len() < 1024 * 1024,
-        "{} bytes exceed the IPC frame",
-        bytes.len()
-    );
-    let result = &reply["result"];
-    assert_eq!(result["isError"], false);
-    assert_eq!(result["content"][0]["type"], "image");
-    assert_eq!(result["content"][0]["mimeType"], "image/png");
-    assert!(
-        result["content"][0]["data"]
-            .as_str()
+    let expected_depth = capture::base64(
+        &frame
+            .depth
+            .as_ref()
             .unwrap()
-            .starts_with("iVBORw0KGgo")
+            .iter()
+            .flat_map(|d| d.to_le_bytes())
+            .collect::<Vec<_>>(),
     );
-    let summary: Value =
-        serde_json::from_str(result["content"][1]["text"].as_str().unwrap()).unwrap();
-    assert!(summary["depth"].get("data").is_none());
-    let depth = &result["structuredContent"]["depth"];
-    assert_eq!(
-        depth["data"].as_str().unwrap().len(),
-        pixels * 4 / 3 * 4 + 4
-    );
+    assert_eq!(expected_depth.len(), pixels * 4 / 3 * 4 + 4);
     let background = (0..pixels).filter(|i| i % 997 == 996).count();
     assert!(background > 0);
-    assert_eq!(depth["covered_pixels"], pixels - background);
-    assert_eq!(depth["min"], 0.0);
-    assert!(depth["max"].as_f64().unwrap() < 1.0);
-    assert!(result["structuredContent"]["color"].get("data").is_none());
-    assert_eq!(result["structuredContent"]["physics"]["steps"], 5);
+    // Every negotiated version must reach color and depth through `content`
+    // alone; structuredContent only exists from 2025-06-18.
+    for version in flex_agent::PROTOCOL_VERSIONS {
+        let init = handle_request(
+            json!({"id": 1, "method": "initialize", "params": {"protocolVersion": version}}),
+            true,
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], version);
+        let reply = handle_request(call(json!({})), true, |name, _| {
+            assert_eq!(name, "frame_capture");
+            capture::result(&frame)
+        })
+        .unwrap();
+        let bytes = serde_json::to_vec(&reply).unwrap();
+        assert!(
+            bytes.len() < 1024 * 1024,
+            "{version}: {} bytes exceed the IPC frame",
+            bytes.len()
+        );
+        let result = &reply["result"];
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["content"].as_array().unwrap().len(), 2);
+        assert_eq!(result["content"][0]["type"], "image");
+        assert_eq!(result["content"][0]["mimeType"], "image/png");
+        assert!(
+            result["content"][0]["data"]
+                .as_str()
+                .unwrap()
+                .starts_with("iVBORw0KGgo")
+        );
+        assert_eq!(result["content"][1]["type"], "text");
+        let text: Value =
+            serde_json::from_str(result["content"][1]["text"].as_str().unwrap()).unwrap();
+        let depth = &text["depth"];
+        assert_eq!(depth["data"].as_str().unwrap(), expected_depth, "{version}");
+        assert_eq!(depth["covered_pixels"], pixels - background);
+        assert_eq!(depth["min"], 0.0);
+        assert!(depth["max"].as_f64().unwrap() < 1.0);
+        assert_eq!(text["color"]["content_index"], 0);
+        assert!(text["color"].get("data").is_none());
+        assert_eq!(text["physics"]["steps"], 5);
+        let structured = &result["structuredContent"];
+        assert!(structured["depth"].get("data").is_none());
+        assert_eq!(structured["depth"]["data_in"], "content[1].text");
+        assert!(structured["color"].get("data").is_none());
+        let mut summary = text.clone();
+        summary["depth"].as_object_mut().unwrap().remove("data");
+        summary["depth"]["data_in"] = json!("content[1].text");
+        let structured: Value = serde_json::from_str(&structured.to_string()).unwrap();
+        assert_eq!(structured, summary);
+    }
+    // A running simulation is rejected before execution reaches the renderer,
+    // with the code readable from the text content for older clients.
+    let reply = handle_request(call(json!({})), true, |_, _| {
+        capture::require_paused(false).map(|_| unreachable!())
+    })
+    .unwrap();
+    let result = &reply["result"];
+    assert_eq!(result["isError"], true);
+    let error: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(error["error"]["code"], "simulation_running");
+    assert!(capture::require_paused(true).is_ok());
 }

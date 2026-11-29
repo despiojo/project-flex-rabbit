@@ -1049,7 +1049,7 @@ pub fn handle_request(
             let mut result = initialize_result(&params);
             if live {
                 result["instructions"] = json!(
-                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes. Box indices become obsolete after reset/create. Record/replay are headless-only. frame_capture reads back the visible window's color (PNG) and depth (f32) without advancing physics."
+                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes. Box indices become obsolete after reset/create. Record/replay are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics."
                 );
             }
             Ok(result)

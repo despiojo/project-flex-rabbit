@@ -73,12 +73,30 @@ pub fn live_required() -> ToolError {
     )
 }
 
+/// Detects only what winit/wgpu report: minimized, hidden, zero-sized, or an
+/// explicit occlusion event/surface status. Windows does not report windows
+/// merely covered by others; the capture is offscreen, so it still succeeds.
 pub fn window_not_visible() -> ToolError {
     ToolError::new(
         "window_not_visible",
-        "the live window is minimized, hidden, occluded or zero-sized; restore it and retry \
-         (physics was not advanced)",
+        "the live window is minimized, hidden, zero-sized or reported occluded by the system; \
+         restore it and retry (physics was not advanced)",
     )
+}
+
+/// The capture waits for the GPU on the simulation thread; while running, that
+/// wait would be clamped and discarded as simulated time by the next frame.
+pub fn require_paused(paused: bool) -> Result<(), ToolError> {
+    if paused {
+        Ok(())
+    } else {
+        Err(ToolError::new(
+            "simulation_running",
+            "frame_capture requires a paused simulation so the GPU wait cannot stall physics; \
+             call sim_pause({\"paused\":true}), capture, then sim_pause({\"paused\":false}). \
+             Nothing was rendered and the clock was not touched",
+        ))
+    }
 }
 
 /// Orthographic lateral camera used to interpret depth.
@@ -179,23 +197,25 @@ pub fn result(frame: &CapturedFrame) -> Result<Value, ToolError> {
     }))
 }
 
-/// Moves the PNG into an MCP image content item and keeps depth in structured
-/// content, so no payload is duplicated in the response.
+/// Payloads travel only in `content`, which every negotiated MCP version
+/// (2024-11-05, 2025-03-26, 2025-06-18) supports: the PNG as an image item and
+/// the full result, including `depth.data`, as JSON text. `structuredContent`
+/// (2025-06-18 only) repeats that JSON without payloads, so nothing is duplicated.
 pub(crate) fn tool_response(mut value: Value) -> Value {
     let data = value["color"]
         .as_object_mut()
         .and_then(|color| color.remove("data"))
         .unwrap_or(Value::Null);
     value["color"]["content_index"] = json!(0);
-    let mut summary = value.clone();
-    if let Some(depth) = summary["depth"].as_object_mut() {
+    let text = value.to_string();
+    if let Some(depth) = value["depth"].as_object_mut() {
         depth.remove("data");
-        depth.insert("data_in".into(), json!("structuredContent.depth.data"));
+        depth.insert("data_in".into(), json!("content[1].text"));
     }
     json!({
         "content": [
             { "type": "image", "data": data, "mimeType": "image/png" },
-            { "type": "text", "text": summary.to_string() }
+            { "type": "text", "text": text }
         ],
         "structuredContent": value,
         "isError": false
@@ -205,7 +225,7 @@ pub(crate) fn tool_response(mut value: Value) -> Value {
 pub fn tool_definition() -> Value {
     json!({
         "name": CAPTURE_TOOL,
-        "description": "Render the live window's current scene state (scene and debug lines, without the egui overlay) to a bounded offscreen target and read back sRGB color as PNG plus optional Depth32Float depth. Does not advance or mutate physics. Requires a visible window; at most 256 px on the longest side.",
+        "description": "Render the live window's current scene state (scene and debug lines, without the egui overlay) to a bounded offscreen target and read back sRGB color as PNG plus optional Depth32Float depth. Does not advance or mutate physics. Requires sim_pause(true) (otherwise error simulation_running) and a non-minimized window; at most 256 px on the longest side. Depth data is in the JSON of content[1].",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -193,6 +193,13 @@ impl App {
     ) -> Result<serde_json::Value, flex_agent::ToolError> {
         use flex_agent::{ToolError, capture};
         let request = capture::parse_request(arguments)?;
+        let unavailable =
+            |what: &str| ToolError::new("live_unavailable", format!("{what} is not initialized"));
+        let scene = self
+            .scene
+            .as_ref()
+            .ok_or_else(|| unavailable("physical scene"))?;
+        capture_allowed(scene)?;
         let window = self
             .window
             .as_ref()
@@ -208,12 +215,6 @@ impl App {
         let size = window.inner_size();
         let window_size = [size.width, size.height];
         let [width, height] = capture::capture_size(window_size, request.max_side)?;
-        let unavailable =
-            |what: &str| ToolError::new("live_unavailable", format!("{what} is not initialized"));
-        let scene = self
-            .scene
-            .as_ref()
-            .ok_or_else(|| unavailable("physical scene"))?;
         let renderer = self
             .renderer
             .as_mut()
@@ -871,4 +872,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(error.into());
     }
     Ok(())
+}
+
+/// AG-12 precondition, checked before any window, GPU or clock access.
+#[cfg(windows)]
+fn capture_allowed(scene: &PhysicalScene) -> Result<(), flex_agent::ToolError> {
+    flex_agent::capture::require_paused(scene.is_paused())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_requires_pause_and_rejection_leaves_physics_unchanged() {
+        let mut scene = PhysicalScene::new().unwrap();
+        let now = Instant::now();
+        scene.set_paused(false, now);
+        scene.advance(now).unwrap();
+        let before = (
+            scene.physics_clock(),
+            format!("{:?}", scene.poses().unwrap()),
+        );
+        let error = capture_allowed(&scene).unwrap_err();
+        assert_eq!(error.code, "simulation_running");
+        assert!(error.message.contains("sim_pause"));
+        assert_eq!(
+            (
+                scene.physics_clock(),
+                format!("{:?}", scene.poses().unwrap())
+            ),
+            before
+        );
+        assert!(!scene.is_paused());
+        scene.set_paused(true, now);
+        capture_allowed(&scene).unwrap();
+        assert_eq!(scene.physics_clock(), before.0);
+    }
 }

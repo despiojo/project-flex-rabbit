@@ -192,8 +192,16 @@ contrato en [`crates/agent/README.md`](../crates/agent/README.md)). Renderiza
 bajo demanda las poses interpoladas actuales, el suelo y las líneas de debug en
 texturas offscreen (sin overlay egui ni presentación), copia color y
 Depth32Float a buffers temporales y espera a la GPU como máximo 2 s. No avanza
-la física, no toca el reloj y no hay readback continuo. Headless responde
-`live_required`; ventana minimizada, oculta u ocluida, `window_not_visible`.
+la física, no toca el reloj y no hay readback continuo. Exige la simulación
+pausada: en marcha responde `simulation_running` antes de cualquier trabajo,
+porque la espera bloqueante haría que el siguiente frame recortara pasos y
+descartara tiempo. Headless responde `live_required`; ventana minimizada,
+oculta, de tamaño cero u ocluida según winit o la surface de wgpu,
+`window_not_visible`. Windows no notifica las ventanas tapadas por otras: no se
+rechazan y la captura offscreen sigue siendo correcta. Color y profundidad
+viajan en `content` (imagen PNG y JSON de texto con `depth.data`), válido en
+las tres versiones MCP negociadas; `structuredContent` repite el JSON sin
+datos binarios.
 
 Medición (Vulkan, RTX 4090, driver NVIDIA 621.40, ventana 1280×720, escenario
 predeterminado pausado en el paso 778):
@@ -214,10 +222,22 @@ predeterminado pausado en el paso 778):
   extra: `invalid_arguments`; proceso cerrado: -32001; headless:
   `live_required`.
 
+Revisión del contrato (misma GPU y escenario, 1280×720):
+
+- Con `protocolVersion` 2024-11-05, 2025-03-26 y 2025-06-18, la captura en
+  marcha devolvió `simulation_running` y, tras `sim_pause(true)`, 256×144:
+  PNG de 147.691 bytes y 36.864 valores leídos de `content[1].text`, 4.932
+  cubiertos, mínimo 0,0740741; pasos sin cambio durante la captura (p. ej.
+  250→250); `structuredContent` sin `depth.data`. 181–246 ms por sesión de
+  nueve llamadas, incluido el arranque de `flex-mcp`.
+- Ritmo en marcha durante ~5 s: 60,3 y 59,9 Hz sin capturas; 60,0 y 60,1 Hz
+  con cinco capturas rechazadas en cada intervalo.
+
 Límites: solo Windows/Vulkan y superficies `Bgra8UnormSrgb`/`Rgba8UnormSrgb`;
 lado máximo 256 px; PNG sin compresión (bloques *stored*); la captura excluye
 el overlay egui y reproduce la escena, no el contenido presentado por el
-compositor; bloquea el hilo de la aplicación hasta 2 s. No se midió con GPU
+compositor; exige pausa y, pausada, bloquea el hilo de la aplicación hasta
+2 s; no detecta ventanas tapadas por otras. No se midió con GPU
 integrada ni con capturas prolongadas.
 
 AG-13 sigue pendiente:

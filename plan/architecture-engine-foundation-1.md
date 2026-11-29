@@ -136,8 +136,11 @@ limits are recorded in docs\agentic.md. Long-duration IPC endurance, cross-user
 isolation remain unverified; AG-13 remains pending. AG-12 adds the live-only
 `frame_capture` tool: an on-demand offscreen render of the current scene,
 read back as an sRGB PNG (longest side ≤ 256 px) plus optional linear
-Depth32Float values, with a 2 s GPU wait and no physics stepping. Headless
-calls return `live_required`; Vulkan measurements are in docs\agentic.md.
+Depth32Float values, with a 2 s GPU wait and no physics stepping. It requires
+a paused simulation (`simulation_running` otherwise) and returns both payloads
+through `content` for every negotiated MCP version. Headless calls return
+`live_required`; covered windows are not detected on Windows. Vulkan
+measurements are in docs\agentic.md.
 
 ## 3. Alternatives
 

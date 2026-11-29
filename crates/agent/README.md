@@ -105,14 +105,24 @@ La aplicación renderiza en texturas offscreen las poses interpoladas actuales,
 el suelo y las líneas de debug con la cámara lateral, sin overlay egui ni
 presentación, y copia color y profundidad a buffers temporales. El tamaño
 conserva la proporción de la ventana sin ampliar (1280×720 → 256×144). No
-avanza la física ni el reloj, funciona en pausa y no hay readback continuo.
+avanza la física ni el reloj y no hay readback continuo.
+
+Requiere la simulación pausada: la espera a la GPU ocurre en el hilo de la
+simulación y, en marcha, el siguiente frame recortaría ese tiempo a 8 pasos y
+descartaría el resto. Con la simulación en marcha responde
+`simulation_running` antes de tocar ventana, GPU o reloj. Secuencia:
+`sim_pause({"paused":true})`, `frame_capture`, `sim_pause({"paused":false})`.
 
 Resultado:
 
 - `content[0]`: imagen MCP `image/png`, RGBA8 codificado sRGB, origen arriba a
   la izquierda, alfa 255, sin compresión.
-- `content[1]`: resumen JSON de texto sin los datos binarios.
-- `structuredContent`: `source:"live"`, `width`, `height`, `window_size`,
+- `content[1]`: JSON de texto con el resultado completo, incluido
+  `depth.data`; es la vía para todas las versiones negociadas (2024-11-05,
+  2025-03-26 y 2025-06-18).
+- `structuredContent` (solo lo usan clientes 2025-06-18): el mismo JSON sin
+  datos binarios; `depth.data_in` apunta a `content[1].text`. Ningún dato se
+  duplica. Campos: `source:"live"`, `width`, `height`, `window_size`,
   `physics{steps, simulated_seconds, paused}`, `camera` (ortográfica, `eye`,
   `target`, `half_height_m`, `near_m`, `far_m`), `color.content_index` y
   `depth`.
@@ -121,11 +131,17 @@ Resultado:
   Al ser ortográfica es lineal: `distancia_m = near_m + d*(far_m - near_m)`
   sobre el eje de la cámara. Incluye `covered_pixels`, `min` y `max`.
 
-Errores: `window_not_visible` (minimizada, oculta, ocluida o tamaño cero;
-restaure y repita), `live_unavailable`, `capture_timeout` (GPU > 2 s) y
+Errores: `simulation_running` (pause y repita), `window_not_visible`
+(minimizada, oculta, tamaño cero u oclusión notificada por winit o por la
+surface de wgpu; restaure y repita), `live_unavailable`, `capture_timeout`
+(GPU > 2 s) y
 `capture_failed` (formato de surface sin readback o error de validación/memoria
 de wgpu). La captura más grande cabe en el frame de 1 MiB y en el timeout de
-5 s de la pipe; bloquea el hilo de la aplicación mientras espera a la GPU.
+5 s de la pipe; bloquea el hilo de la aplicación (sin avanzar la física)
+mientras espera a la GPU.
+
+Windows no notifica cuándo otra ventana tapa la del motor, así que una ventana
+cubierta no se rechaza. La captura es offscreen y sigue mostrando la escena.
 
 ## Recursos y prompts (AG-22)
 
