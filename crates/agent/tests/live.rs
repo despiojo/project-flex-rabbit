@@ -3,6 +3,68 @@ use flex_physics::{Scenario, Simulation};
 use serde_json::{Value, json};
 
 #[test]
+fn live_player_control_and_platform_limits_use_the_authoritative_world() {
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    assert_eq!(
+        call_live_tool(
+            &mut sim,
+            "sim_control",
+            json!({ "move_x": 1, "jump": false })
+        )
+        .unwrap_err()
+        .code,
+        "no_controller"
+    );
+    call_live_tool(
+        &mut sim,
+        "sim_create",
+        json!({
+            "gravity": [0, 0, 0], "controller": {}, "platforms": [{}]
+        }),
+    )
+    .unwrap();
+    let state = call_live_tool(
+        &mut sim,
+        "sim_control",
+        json!({ "move_x": 1, "jump": false }),
+    )
+    .unwrap();
+    assert_eq!(state["diagnostics"]["steps"], 0);
+    assert_eq!(state["controller"]["input"]["move_x"], 1.0);
+    assert_eq!(state["platforms"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        call_live_tool(
+            &mut sim,
+            "sim_create",
+            json!({ "platforms": vec![json!({}); 65] })
+        )
+        .unwrap_err()
+        .code,
+        "limit_exceeded"
+    );
+    call_live_tool(&mut sim, "sim_pause", json!({ "paused": true })).unwrap();
+    call_live_tool(&mut sim, "sim_step", json!({ "steps": 60 })).unwrap();
+    let state = call_live_tool(&mut sim, "sim_state", json!({})).unwrap();
+    assert!(
+        state["boxes"][0]["pose"]["translation"][0]
+            .as_f64()
+            .unwrap()
+            > 4.0
+    );
+    let listed = handle_request(json!({ "id": 1, "method": "tools/list" }), true, |_, _| {
+        panic!("not a command")
+    })
+    .unwrap();
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "sim_control")
+    );
+}
+
+#[test]
 fn live_resources_are_closed_validated_bounded_and_separate_from_tools() {
     use flex_agent::{ToolError, handle_request_with_resources, measurements};
     let request = |params: Value, live, result: Result<Value, ToolError>| {
@@ -255,6 +317,11 @@ fn native_pipe_routes_stdio_to_the_authoritative_world_and_reconnects() {
     let owner = thread::spawn(move || {
         let mut sim = Simulation::new(Scenario {
             seed: 987,
+            controller: Some(flex_physics::ControllerSpec::default()),
+            platforms: vec![flex_physics::PlatformSpec {
+                center: [8.0, 1.0, 0.0],
+                ..flex_physics::PlatformSpec::default()
+            }],
             ..Scenario::default()
         })
         .unwrap();
@@ -284,6 +351,9 @@ fn native_pipe_routes_stdio_to_the_authoritative_world_and_reconnects() {
             json!({"id": 8, "friction": 0.1}),
         ),
         (6, "sim_state", json!({})),
+        (7, "sim_control", json!({ "move_x": 1, "jump": false })),
+        (8, "sim_step", json!({ "steps": 1 })),
+        (9, "sim_state", json!({})),
     ] {
         writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": args}})).unwrap();
     }
@@ -301,7 +371,7 @@ fn native_pipe_routes_stdio_to_the_authoritative_world_and_reconnects() {
         .collect();
     assert_eq!(
         replies.len(),
-        6,
+        9,
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -318,9 +388,27 @@ fn native_pipe_routes_stdio_to_the_authoritative_world_and_reconnects() {
         "unknown_box"
     );
     assert_eq!(replies[5]["result"]["structuredContent"]["box_count"], 2);
+    assert_eq!(
+        replies[6]["result"]["structuredContent"]["controller"]["input"]["move_x"],
+        1.0
+    );
+    assert_eq!(
+        replies[6]["result"]["structuredContent"]["diagnostics"]["steps"],
+        5
+    );
+    assert_eq!(
+        replies[8]["result"]["structuredContent"]["platforms"][0]["pose"]["translation"],
+        json!([8.0, 1.0, 0.0])
+    );
+    assert!(
+        replies[8]["result"]["structuredContent"]["boxes"][0]["linear_velocity"][0]
+            .as_f64()
+            .unwrap()
+            > 0.0
+    );
     drop(listener);
     let sim = owner.join().unwrap();
-    assert_eq!(sim.diagnostics().steps, 5);
+    assert_eq!(sim.diagnostics().steps, 6);
     assert_eq!(sim.box_ids().count(), 2);
     assert!(flex_agent::pipe::exchange(&name, json!({"id": 9, "method": "ping"})).is_err());
 }

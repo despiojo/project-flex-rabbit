@@ -8,7 +8,8 @@
 //! protocol messages receive JSON-RPC errors.
 
 use flex_physics::{
-    BoxId, BoxProperties, BoxSpec, BoxState, Diagnostics, PhysicsError, Pose, Scenario, Simulation,
+    BoxId, BoxProperties, BoxSpec, BoxState, ControlInput, ControllerSpec, Diagnostics,
+    PhysicsError, PlatformSpec, Pose, Scenario, Simulation,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,7 @@ pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-0
 pub const MAX_STEPS_PER_CALL: u32 = 36_000;
 /// Upper bound on boxes in a scenario plus runtime additions.
 pub const MAX_BOXES: usize = 1_000;
+pub const MAX_PLATFORMS: usize = 1_000;
 /// Upper bound on contacts returned by `sim_contacts`.
 pub const MAX_CONTACTS: usize = 4_096;
 pub const MAX_RECORDED_COMMANDS: usize = 10_000;
@@ -39,7 +41,8 @@ Units: metres, seconds, radians; quaternions are [x, y, z, w]; the floor top is 
 A default scenario (one box) exists at start. Use sim_create to define a scenario, or \
 sim_load_scene to load a flex-scene v1 document with joints (schema flex://schemas/scene, \
 examples flex://scenes/examples/*); sim_step advances and returns validation metrics, and \
-sim_state or sim_contacts inspect; sim_evaluate scores candidate scenarios in isolated \
+sim_state or sim_contacts inspect; platforms are static boxes and an optional controller \
+accepts held move_x/jump input through sim_control. sim_evaluate scores candidate scenarios in isolated \
 simulations without changing the world. Errors carry a stable code; an invalid_state fault persists \
 until sim_reset, sim_create or sim_load_scene.";
 
@@ -82,7 +85,8 @@ fn physics_error(error: &PhysicsError) -> ToolError {
         PhysicsError::InvalidConfiguration => ToolError::new(
             "invalid_configuration",
             "values must be finite; extents, mass > 0; friction, damping >= 0; restitution in 0..=1; \
-             solver_iterations in 1..=128; timestep in 0.0001..=1 s; box Z velocity must be 0",
+             solver_iterations in 1..=128; timestep in 0.0001..=1 s; box Z velocity must be 0; \
+             controller body must reference a scenario box, speeds/accelerations >= 0 and ground_normal_min_y in 0..=1",
         ),
         PhysicsError::InvalidElapsed => ToolError::new("invalid_elapsed", "invalid elapsed time"),
         PhysicsError::UnknownBox => ToolError::new("unknown_box", "box id does not exist"),
@@ -165,6 +169,98 @@ impl From<BoxInput> for BoxSpec {
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct PlatformInput {
+    center: [f32; 3],
+    half_extents: [f32; 3],
+    angle_z: f32,
+    friction: f32,
+    restitution: f32,
+}
+
+impl Default for PlatformInput {
+    fn default() -> Self {
+        let p = PlatformSpec::default();
+        Self {
+            center: p.center,
+            half_extents: p.half_extents,
+            angle_z: p.angle_z,
+            friction: p.friction,
+            restitution: p.restitution,
+        }
+    }
+}
+
+impl From<PlatformInput> for PlatformSpec {
+    fn from(p: PlatformInput) -> Self {
+        Self {
+            center: p.center,
+            half_extents: p.half_extents,
+            angle_z: p.angle_z,
+            friction: p.friction,
+            restitution: p.restitution,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ControllerInput {
+    body: usize,
+    max_speed: f32,
+    acceleration: f32,
+    air_acceleration: f32,
+    jump_speed: f32,
+    ground_normal_min_y: f32,
+}
+
+impl Default for ControllerInput {
+    fn default() -> Self {
+        let c = ControllerSpec::default();
+        Self {
+            body: c.body.index(),
+            max_speed: c.max_speed,
+            acceleration: c.acceleration,
+            air_acceleration: c.air_acceleration,
+            jump_speed: c.jump_speed,
+            ground_normal_min_y: c.ground_normal_min_y,
+        }
+    }
+}
+
+impl From<ControllerInput> for ControllerSpec {
+    fn from(c: ControllerInput) -> Self {
+        Self {
+            body: BoxId::from_index(c.body),
+            max_speed: c.max_speed,
+            acceleration: c.acceleration,
+            air_acceleration: c.air_acceleration,
+            jump_speed: c.jump_speed,
+            ground_normal_min_y: c.ground_normal_min_y,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlToolInput {
+    move_x: f32,
+    jump: bool,
+}
+
+impl ControlToolInput {
+    fn validate(&self) -> Result<(), ToolError> {
+        if !self.move_x.is_finite() || !(-1.0..=1.0).contains(&self.move_x) {
+            return Err(ToolError::new(
+                "invalid_arguments",
+                "move_x must be finite and in -1..=1",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct ScenarioInput {
     seed: u64,
     gravity: [f32; 3],
@@ -173,6 +269,8 @@ struct ScenarioInput {
     floor_restitution: f32,
     solver_iterations: usize,
     boxes: Vec<BoxInput>,
+    platforms: Vec<PlatformInput>,
+    controller: Option<ControllerInput>,
 }
 
 impl Default for ScenarioInput {
@@ -186,6 +284,8 @@ impl Default for ScenarioInput {
             floor_restitution: s.floor_restitution,
             solver_iterations: s.solver_iterations,
             boxes: vec![BoxInput::default()],
+            platforms: Vec::new(),
+            controller: None,
         }
     }
 }
@@ -200,8 +300,12 @@ impl From<ScenarioInput> for Scenario {
             floor_restitution: input.floor_restitution,
             solver_iterations: input.solver_iterations,
             boxes: input.boxes.into_iter().map(BoxSpec::from).collect(),
-            platforms: Vec::new(),
-            controller: None,
+            platforms: input
+                .platforms
+                .into_iter()
+                .map(PlatformSpec::from)
+                .collect(),
+            controller: input.controller.map(ControllerSpec::from),
         }
     }
 }
@@ -335,6 +439,40 @@ fn box_properties_schema() -> Value {
     })
 }
 
+fn platform_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false,
+        "properties": {
+            "center": vec3_schema("Default [0, 1, 0] metres."),
+            "half_extents": vec3_schema("Positive half extents; default [1, 0.25, 0.5]."),
+            "angle_z": { "type": "number", "description": "Radians; default 0." },
+            "friction": { "type": "number", "minimum": 0, "default": 0.5 },
+            "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 }
+        }
+    })
+}
+
+fn controller_schema() -> Value {
+    json!({
+        "type": ["object", "null"], "additionalProperties": false,
+        "properties": {
+            "body": { "type": "integer", "minimum": 0, "default": 0, "description": "Scenario box index." },
+            "max_speed": { "type": "number", "minimum": 0, "default": 5 },
+            "acceleration": { "type": "number", "minimum": 0, "default": 40 },
+            "air_acceleration": { "type": "number", "minimum": 0, "default": 15 },
+            "jump_speed": { "type": "number", "minimum": 0, "default": 6 },
+            "ground_normal_min_y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 }
+        }
+    })
+}
+
+fn control_properties_schema() -> Value {
+    json!({
+        "move_x": { "type": "number", "minimum": -1, "maximum": 1, "description": "Held horizontal input." },
+        "jump": { "type": "boolean", "description": "Held jump; fires only on press edge while grounded." }
+    })
+}
+
 /// MCP tool definitions advertised by `tools/list`.
 pub fn tool_definitions() -> Value {
     let box_schema = json!({
@@ -353,7 +491,9 @@ pub fn tool_definitions() -> Value {
                     "floor_friction": { "type": "number", "minimum": 0 },
                     "floor_restitution": { "type": "number", "minimum": 0, "maximum": 1 },
                     "solver_iterations": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Default 8." },
-                    "boxes": { "type": "array", "items": box_schema, "maxItems": MAX_BOXES }
+                    "boxes": { "type": "array", "items": box_schema, "maxItems": MAX_BOXES },
+                    "platforms": { "type": "array", "items": platform_schema(), "maxItems": MAX_PLATFORMS },
+                    "controller": controller_schema()
                 },
                 "additionalProperties": false
             }
@@ -391,8 +531,16 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "sim_control",
+            "description": "Set held player input before subsequent fixed steps, without advancing physics. Requires a controller; available headless and live. Reset clears input and jumps.",
+            "inputSchema": {
+                "type": "object", "properties": control_properties_schema(),
+                "required": ["move_x", "jump"], "additionalProperties": false
+            }
+        },
+        {
             "name": "sim_state",
-            "description": "Return diagnostics, floor state and, optionally, every box's pose, velocities, sleep state and AABB bottom.",
+            "description": "Return diagnostics, floor, static platforms, controller spec/input/grounded/jumps and, optionally, every box's pose, velocities, sleep state and AABB bottom.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "include_boxes": { "type": "boolean", "description": "Default true." } },
@@ -554,7 +702,7 @@ struct ReplayInput {
     recording: Recording,
 }
 
-const RECORDABLE_TOOLS: [&str; 7] = [
+const RECORDABLE_TOOLS: [&str; 8] = [
     "sim_create",
     "sim_load_scene",
     "sim_reset",
@@ -562,6 +710,7 @@ const RECORDABLE_TOOLS: [&str; 7] = [
     "sim_add_box",
     "sim_configure",
     "sim_set_box_properties",
+    "sim_control",
 ];
 
 impl Default for Server {
@@ -859,6 +1008,7 @@ impl SimulationTools<'_> {
                 Ok(self.state(false))
             }
             "sim_step" => self.step(parse(arguments)?),
+            "sim_control" => self.control(parse(arguments)?),
             "sim_state" => {
                 let input: StateInput = parse(arguments)?;
                 Ok(self.state(input.include_boxes))
@@ -888,6 +1038,15 @@ impl SimulationTools<'_> {
             "gravity": self.sim.gravity(),
             "box_count": self.sim.box_ids().count(),
             "diagnostics": diagnostics_json(&self.sim.diagnostics()),
+            "platforms": self.sim.platform_states().iter().enumerate().map(|(id, p)| json!({
+                "id": id, "pose": pose_json(&p.pose),
+                "half_extents": p.half_extents, "collider": p.collider_handle,
+            })).collect::<Vec<_>>(),
+            "controller": self.sim.controller_state().map(|c| json!({
+                "spec": controller_json(&c.spec),
+                "input": { "move_x": c.input.move_x, "jump": c.input.jump },
+                "grounded": c.grounded, "jumps": c.jumps,
+            })),
             "floor": {
                 "pose": pose_json(&floor.pose),
                 "half_extents": floor.properties.half_extents,
@@ -915,11 +1074,46 @@ impl SimulationTools<'_> {
                 format!("at most {MAX_BOXES} boxes"),
             ));
         }
+        if input.platforms.len() > MAX_PLATFORMS {
+            return Err(ToolError::new(
+                "limit_exceeded",
+                format!("at most {MAX_PLATFORMS} platforms"),
+            ));
+        }
         *self.sim = Simulation::new(Scenario::from(input)).map_err(|e| physics_error(&e))?;
         Ok(self.state(true))
     }
 
     fn step(&mut self, input: StepInput) -> Result<Value, ToolError> {
+        self.step_script(input, &[])
+    }
+
+    fn control(&mut self, input: ControlToolInput) -> Result<Value, ToolError> {
+        self.apply_control(input)?;
+        Ok(self.state(false))
+    }
+
+    fn apply_control(&mut self, input: ControlToolInput) -> Result<(), ToolError> {
+        input.validate()?;
+        if self.sim.controller_state().is_none() {
+            return Err(ToolError::new(
+                "no_controller",
+                "scenario has no controller",
+            ));
+        }
+        self.sim
+            .set_control_input(ControlInput {
+                move_x: input.move_x,
+                jump: input.jump,
+            })
+            .map_err(|e| physics_error(&e))
+    }
+
+    fn step_script(
+        &mut self,
+        input: StepInput,
+        script: &[evaluate::ScriptInput],
+    ) -> Result<Value, ToolError> {
         if !(1..=MAX_STEPS_PER_CALL).contains(&input.steps) {
             return Err(ToolError::new(
                 "invalid_arguments",
@@ -936,7 +1130,14 @@ impl SimulationTools<'_> {
         let mut max_speed = 0.0f32;
         let mut completed = 0u32;
         let mut failure = None;
-        for _ in 0..input.steps {
+        let mut changes = script.iter().peekable();
+        for step_index in 0..input.steps {
+            if let Some(change) = changes.peek()
+                && change.step == step_index
+            {
+                self.apply_control(change.control())?;
+                changes.next();
+            }
             // Paused live steps must synchronize interpolation like inspector steps.
             let step = if self.sim.is_paused() {
                 self.sim.single_step()
@@ -956,6 +1157,7 @@ impl SimulationTools<'_> {
                 }
             }
         }
+        let state = self.state(false);
         let report = json!({
             "steps_requested": input.steps,
             "steps_completed": completed,
@@ -963,6 +1165,8 @@ impl SimulationTools<'_> {
             "max_abs_z_m": max_abs_z,
             "max_speed_mps": max_speed,
             "diagnostics": diagnostics_json(&self.sim.diagnostics()),
+            "platforms": state["platforms"],
+            "controller": state["controller"],
         });
         match failure {
             None => Ok(report),
@@ -1076,6 +1280,14 @@ impl SimulationTools<'_> {
     }
 }
 
+fn controller_json(c: &ControllerSpec) -> Value {
+    json!({
+        "body": c.body.index(), "max_speed": c.max_speed, "acceleration": c.acceleration,
+        "air_acceleration": c.air_acceleration, "jump_speed": c.jump_speed,
+        "ground_normal_min_y": c.ground_normal_min_y,
+    })
+}
+
 fn scenario_json(scenario: &Scenario) -> Value {
     json!({
         "seed": scenario.seed,
@@ -1084,6 +1296,11 @@ fn scenario_json(scenario: &Scenario) -> Value {
         "floor_friction": scenario.floor_friction,
         "floor_restitution": scenario.floor_restitution,
         "solver_iterations": scenario.solver_iterations,
+        "platforms": scenario.platforms.iter().map(|p| json!({
+            "center": p.center, "half_extents": p.half_extents, "angle_z": p.angle_z,
+            "friction": p.friction, "restitution": p.restitution,
+        })).collect::<Vec<_>>(),
+        "controller": scenario.controller.as_ref().map(controller_json),
         "boxes": scenario.boxes.iter().map(|b| json!({
             "center": b.center,
             "half_extents": b.half_extents,
@@ -1113,6 +1330,7 @@ fn state_hash(state: &Value) -> String {
 struct Empty {}
 
 pub const MAX_LIVE_BOXES: usize = 64;
+pub const MAX_LIVE_PLATFORMS: usize = 64;
 pub const MAX_LIVE_STEPS: u32 = 60;
 
 /// Revalidates a command against the authoritative world at the host's safe boundary.
@@ -1182,6 +1400,12 @@ pub fn call_live_tool(
                     "live mode allows at most 64 boxes",
                 ));
             }
+            if input.platforms.len() > MAX_LIVE_PLATFORMS {
+                return Err(ToolError::new(
+                    "limit_exceeded",
+                    "live mode allows at most 64 platforms",
+                ));
+            }
         }
         "sim_add_box" if sim.box_ids().count() >= MAX_LIVE_BOXES => {
             return Err(ToolError::new(
@@ -1238,7 +1462,7 @@ pub fn handle_request_with_resources(
             let mut result = initialize_result(&params);
             if live {
                 result["instructions"] = json!(
-                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes. Box indices become obsolete after reset/create. Record/replay and sim_load_scene are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics."
+                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes and 64 platforms. sim_control sets held player input without stepping. Box indices become obsolete after reset/create. Record/replay, sim_evaluate and sim_load_scene are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics."
                 );
             }
             Ok(result)
@@ -1268,7 +1492,9 @@ pub fn handle_request_with_resources(
                     match tool["name"].as_str() {
                         Some("sim_create") => {
                             tool["inputSchema"]["properties"]["boxes"]["maxItems"] =
-                                json!(MAX_LIVE_BOXES)
+                                json!(MAX_LIVE_BOXES);
+                            tool["inputSchema"]["properties"]["platforms"]["maxItems"] =
+                                json!(MAX_LIVE_PLATFORMS);
                         }
                         Some("sim_add_box") => {
                             tool["description"] =

@@ -75,6 +75,14 @@ fn every_listed_tool_accepts_its_defaults() {
     for tool in tools.as_array().unwrap() {
         let name = tool["name"].as_str().unwrap();
         assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+        if name == "sim_control" {
+            call(&mut server, "sim_create", json!({ "controller": {} }));
+            assert_eq!(
+                call(&mut server, name, json!({ "move_x": 0, "jump": false }))["isError"],
+                false
+            );
+            continue;
+        }
         if name == "sim_record" {
             assert_eq!(
                 call(&mut server, name, json!({ "action": "start" }))["isError"],
@@ -1061,4 +1069,282 @@ fn evaluate_leaves_the_server_world_and_recording_unchanged() {
         recording["structuredContent"]["initial_scenario"]["seed"],
         7
     );
+}
+
+fn player_scenario() -> Value {
+    json!({
+        "boxes": [{ "center": [0, 0.5, 0], "friction": 0 }],
+        "floor_friction": 0,
+        "platforms": [{ "center": [8, 1, 0] }],
+        "controller": { "body": 0 }
+    })
+}
+
+#[test]
+fn player_control_moves_jumps_on_edges_and_replays_exactly() {
+    let mut server = Server::new();
+    let created = call(&mut server, "sim_create", player_scenario());
+    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(
+        created["structuredContent"]["platforms"][0]["pose"]["translation"],
+        json!([8.0, 1.0, 0.0])
+    );
+    assert_eq!(
+        created["structuredContent"]["controller"]["spec"]["max_speed"],
+        5.0
+    );
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    call(&mut server, "sim_step", json!({ "steps": 60 }));
+    let controlled = call(
+        &mut server,
+        "sim_control",
+        json!({ "move_x": 1, "jump": true }),
+    );
+    assert_eq!(controlled["isError"], false, "{controlled}");
+    assert_eq!(controlled["structuredContent"]["diagnostics"]["steps"], 60);
+    let first = call(&mut server, "sim_step", json!({ "steps": 1 }));
+    assert_eq!(first["structuredContent"]["controller"]["jumps"], 1);
+    call(&mut server, "sim_step", json!({ "steps": 119 }));
+    let held = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(
+        held["controller"]["jumps"], 1,
+        "holding jump must not auto-repeat"
+    );
+    assert_eq!(held["controller"]["grounded"], true);
+    let x = held["boxes"][0]["pose"]["translation"][0].as_f64().unwrap();
+    assert!(
+        (6.49..=6.51).contains(&x),
+        "player stops against the platform side: {held}"
+    );
+    assert!(
+        held["boxes"][0]["linear_velocity"][0]
+            .as_f64()
+            .unwrap()
+            .abs()
+            < 0.001
+    );
+    call(
+        &mut server,
+        "sim_control",
+        json!({ "move_x": 0, "jump": false }),
+    );
+    call(&mut server, "sim_step", json!({ "steps": 1 }));
+    call(
+        &mut server,
+        "sim_control",
+        json!({ "move_x": 0, "jump": true }),
+    );
+    call(&mut server, "sim_step", json!({ "steps": 1 }));
+    let final_state = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(final_state["controller"]["jumps"], 2);
+    assert!(
+        final_state["boxes"][0]["linear_velocity"][1]
+            .as_f64()
+            .unwrap()
+            > 5.0
+    );
+    let recording =
+        call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
+    assert_eq!(
+        recording["initial_scenario"]["platforms"][0]["center"],
+        json!([8.0, 1.0, 0.0])
+    );
+    assert_eq!(recording["initial_scenario"]["controller"]["body"], 0);
+    assert_eq!(
+        recording["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["name"] == "sim_control")
+            .count(),
+        3
+    );
+    let replay = call(
+        &mut server,
+        "sim_replay",
+        json!({ "recording": recording.clone() }),
+    );
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(replay["structuredContent"]["final_state"], final_state);
+    let second = call(&mut server, "sim_replay", json!({ "recording": recording }));
+    assert_eq!(
+        replay["structuredContent"]["final_state_hash"],
+        second["structuredContent"]["final_state_hash"]
+    );
+    println!(
+        "player: x_after_180_steps={x:.6}, jumps=2, replay_hash={}",
+        replay["structuredContent"]["final_state_hash"]
+    );
+    let reset = call(&mut server, "sim_reset", json!({}))["structuredContent"].clone();
+    assert_eq!(
+        reset["controller"]["input"],
+        json!({ "move_x": 0.0, "jump": false })
+    );
+    assert_eq!(reset["controller"]["jumps"], 0);
+    assert_eq!(
+        reset["platforms"],
+        created["structuredContent"]["platforms"]
+    );
+}
+
+#[test]
+fn player_inputs_are_validated_atomically_and_bounded() {
+    let mut server = Server::new();
+    assert_eq!(
+        call(
+            &mut server,
+            "sim_control",
+            json!({ "move_x": 0, "jump": false })
+        )["structuredContent"]["error"]["code"],
+        "no_controller"
+    );
+    call(&mut server, "sim_create", player_scenario());
+    let before = call(&mut server, "sim_state", json!({}));
+    for arguments in [
+        json!({ "move_x": 1.01, "jump": false }),
+        json!({ "move_x": -1.01, "jump": false }),
+        json!({ "move_x": 1e39, "jump": false }),
+        json!({ "move_x": 0 }),
+        json!({ "move_x": 0, "jump": false, "extra": true }),
+    ] {
+        assert_eq!(
+            call(&mut server, "sim_control", arguments)["structuredContent"]["error"]["code"],
+            "invalid_arguments"
+        );
+        assert_eq!(call(&mut server, "sim_state", json!({})), before);
+    }
+    for arguments in [
+        json!({ "controller": { "body": 1 } }),
+        json!({ "controller": { "max_speed": -1 } }),
+        json!({ "controller": { "acceleration": 1e39 } }),
+        json!({ "controller": { "ground_normal_min_y": 1.1 } }),
+        json!({ "platforms": [{ "half_extents": [0, 1, 1] }] }),
+        json!({ "platforms": [{ "restitution": 2 }] }),
+    ] {
+        assert_eq!(
+            call(&mut server, "sim_create", arguments)["structuredContent"]["error"]["code"],
+            "invalid_configuration"
+        );
+        assert_eq!(call(&mut server, "sim_state", json!({})), before);
+    }
+    assert_eq!(
+        call(
+            &mut server,
+            "sim_create",
+            json!({ "platforms": vec![json!({}); 1001] })
+        )["structuredContent"]["error"]["code"],
+        "limit_exceeded"
+    );
+    assert_eq!(call(&mut server, "sim_state", json!({})), before);
+}
+
+#[test]
+fn evaluate_player_script_matches_commands_without_touching_world_or_recording() {
+    let mut server = Server::new();
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    let before = call(&mut server, "sim_state", json!({}));
+    let arguments = json!({
+        "candidates": [{
+            "scenario": player_scenario(),
+            "input_script": [
+                { "step": 0, "move_x": 0, "jump": false },
+                { "step": 60, "move_x": 1, "jump": true },
+                { "step": 61, "move_x": 1, "jump": false }
+            ]
+        }],
+        "steps": 120,
+        "objective": { "metric": "max_abs_z_m", "goal": "minimize" }
+    });
+    let result = evaluate(&mut server, arguments.clone());
+    assert_eq!(result["candidates"][0]["status"], "ok", "{result}");
+    assert_eq!(
+        result["body_steps"], 240,
+        "static platforms count toward work limits"
+    );
+    assert_eq!(
+        result["candidates"][0]["final_state"]["controller"]["jumps"],
+        1
+    );
+    assert_eq!(result, evaluate(&mut server, arguments));
+    assert_eq!(call(&mut server, "sim_state", json!({})), before);
+    let recording = call(&mut server, "sim_record", json!({ "action": "stop" }));
+    assert_eq!(recording["structuredContent"]["commands"], json!([]));
+    let mut manual = Server::new();
+    call(&mut manual, "sim_create", player_scenario());
+    call(
+        &mut manual,
+        "sim_control",
+        json!({ "move_x": 0, "jump": false }),
+    );
+    call(&mut manual, "sim_step", json!({ "steps": 60 }));
+    call(
+        &mut manual,
+        "sim_control",
+        json!({ "move_x": 1, "jump": true }),
+    );
+    let first = call(&mut manual, "sim_step", json!({ "steps": 1 }))["structuredContent"].clone();
+    call(
+        &mut manual,
+        "sim_control",
+        json!({ "move_x": 1, "jump": false }),
+    );
+    let last = call(&mut manual, "sim_step", json!({ "steps": 59 }))["structuredContent"].clone();
+    assert_eq!(
+        result["candidates"][0]["final_state"],
+        call(&mut manual, "sim_state", json!({}))["structuredContent"]
+    );
+    let metrics = &result["candidates"][0]["metrics"];
+    assert!(metrics["max_speed_mps"].as_f64().unwrap() >= first["max_speed_mps"].as_f64().unwrap());
+    assert!(metrics["max_speed_mps"].as_f64().unwrap() >= last["max_speed_mps"].as_f64().unwrap());
+    println!("script_120_steps: {metrics}");
+}
+
+#[test]
+fn evaluate_rejects_invalid_scripts_with_candidate_index() {
+    let mut server = Server::new();
+    let before = call(&mut server, "sim_state", json!({}));
+    let change = |step| json!({ "step": step, "move_x": 1, "jump": false });
+    for (script, code) in [
+        (json!([change(2), change(1)]), "invalid_arguments"),
+        (json!([change(1), change(1)]), "invalid_arguments"),
+        (json!([change(10)]), "invalid_arguments"),
+        (
+            json!([{ "step": 0, "move_x": -2, "jump": false }]),
+            "invalid_arguments",
+        ),
+        (
+            json!([{ "step": 0, "move_x": 1e39, "jump": false }]),
+            "invalid_arguments",
+        ),
+        (json!([{ "step": 0, "move_x": 0 }]), "invalid_arguments"),
+        (json!(vec![change(0); 3601]), "limit_exceeded"),
+    ] {
+        let result = evaluate(
+            &mut server,
+            json!({
+                "candidates": [{ "scenario": {} }, { "scenario": player_scenario(), "input_script": script }],
+                "steps": 10, "objective": { "metric": "max_speed_mps", "goal": "minimize" }
+            }),
+        );
+        assert_eq!(result["error"]["code"], code, "{result}");
+        assert_eq!(result["error"]["data"]["candidate_index"], 1);
+        assert_eq!(call(&mut server, "sim_state", json!({})), before);
+    }
+    let result = evaluate(
+        &mut server,
+        json!({
+            "candidates": [{ "scenario": {}, "input_script": [change(0)] }],
+            "steps": 10, "objective": { "metric": "max_speed_mps", "goal": "minimize" }
+        }),
+    );
+    assert_eq!(result["error"]["code"], "no_controller");
+    assert_eq!(result["error"]["data"]["candidate_index"], 0);
+    let result = evaluate(
+        &mut server,
+        json!({
+            "candidates": [{ "scenario": { "boxes": [], "platforms": vec![json!({}); 257] } }],
+            "steps": 10, "objective": { "metric": "max_speed_mps", "goal": "minimize" }
+        }),
+    );
+    assert_eq!(result["error"]["code"], "limit_exceeded");
 }
