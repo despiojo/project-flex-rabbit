@@ -352,6 +352,36 @@ fn removed_and_reset_invalidated_joint_ids_are_rejected() {
 }
 
 #[test]
+fn joint_ids_from_another_simulation_are_rejected_without_mutation() {
+    fn handle_and_epoch(id: impl std::fmt::Debug) -> String {
+        let text = format!("{id:?}");
+        text[text.find("handle").unwrap()..].to_owned()
+    }
+    let mut a = pendulum(revolute_z());
+    let mut b = pendulum(revolute_z());
+    for reset in [false, true] {
+        if reset {
+            a.reset();
+            b.reset();
+        }
+        let id_a = a.joint_ids().next().unwrap();
+        let id_b = b.joint_ids().next().unwrap();
+        assert_eq!(
+            handle_and_epoch(id_a),
+            handle_and_epoch(id_b),
+            "handles and epochs coincide (reset: {reset})"
+        );
+        assert_ne!(id_a, id_b);
+        let joints_before = b.debug_joints().unwrap();
+        assert_eq!(b.joint_spec(id_a), Err(PhysicsError::InvalidJoint));
+        assert_eq!(b.remove_joint(id_a), Err(PhysicsError::InvalidJoint));
+        assert_eq!(b.joint_ids().collect::<Vec<_>>(), vec![id_b]);
+        assert_eq!(b.debug_joints().unwrap(), joints_before);
+        assert!(a.joint_spec(id_a).is_ok() && b.joint_spec(id_b).is_ok());
+    }
+}
+
+#[test]
 fn reset_reproduces_articulated_motion_exactly() {
     let (scenario, articulation) = chain_scenario();
     let mut sim = Simulation::with_articulation(scenario, articulation.clone()).unwrap();

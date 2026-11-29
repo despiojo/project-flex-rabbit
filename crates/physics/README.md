@@ -79,8 +79,9 @@ Toda la validación ocurre antes de mutar: caja inexistente devuelve
 `UnknownBox`; autojoint (incluido World–World), anclas no finitas y ejes no
 finitos o de longitud < `MIN_JOINT_AXIS_LENGTH` devuelven `InvalidJoint`, y
 con un fallo activo se devuelve ese fallo. `remove_joint`, `joint_spec` y
-`joint_ids` usan `JointId`; un id eliminado o emitido antes de un reset
-devuelve `InvalidJoint`. `BoxId::from_index` nombra cajas por su índice denso.
+`joint_ids` usan `JointId`; un id eliminado, emitido antes de un reset o
+creado por otra `Simulation` (aunque coincidan handle y época) devuelve
+`InvalidJoint` sin mutar. `BoxId::from_index` nombra cajas por su índice denso.
 
 `Simulation::with_articulation(scenario, Articulation)` aplica, en orden,
 bloqueos de ejes y joints sobre las cajas del escenario; cualquier entrada

@@ -6,6 +6,10 @@
 use rapier3d::parry::utils::PoseOpt;
 use rapier3d::prelude::*;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Process-unique identity of each `Simulation`, preserved across `reset`.
+static NEXT_SIMULATION_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
 pub const STEP_SECONDS: f64 = 1.0 / 60.0;
 pub const MAX_FRAME_STEPS: u32 = 8;
@@ -177,6 +181,10 @@ pub struct BoxProperties {
 }
 
 /// `true` locks the corresponding world-space axis.
+///
+/// The default locks Z translation, which makes impulse joints unstable in
+/// measured runs (anchor separation up to 1.466 m and 345 m/s within 300
+/// steps for a two-link chain); see `JointSpec` and the crate README.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AxisLocks {
     pub translation: [bool; 3],
@@ -243,6 +251,14 @@ pub enum JointKind {
 
 /// Rapier impulse joint between two distinct endpoints, with anchors in
 /// each endpoint's local frame. Limits and motors are not exposed.
+///
+/// **Known limit:** joined boxes that keep the default Z-translation lock
+/// (`AxisLocks::default`) were measured to diverge (two-link chain: 1.466 m
+/// anchor separation and 345 m/s within 300 steps; a single box hung from
+/// `World`: 40.7 mm in 1,200 steps). Unlocking translation and locking only
+/// X/Y rotation kept the same chain within 0.28 mm over 1,200 steps. This is
+/// not rejected because other combinations were not measured and locks can
+/// change after creation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct JointSpec {
     pub body1: JointBody,
@@ -254,9 +270,11 @@ pub struct JointSpec {
     pub contacts_enabled: bool,
 }
 
-/// Valid only for the simulation instance and reset epoch that created it.
+/// Valid only for the simulation instance and reset epoch that created it;
+/// ids from another `Simulation` are rejected even when handles coincide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct JointId {
+    instance: u64,
     handle: ImpulseJointHandle,
     epoch: u64,
 }
@@ -319,6 +337,7 @@ pub struct Simulation {
     world_anchor: Option<RigidBodyHandle>,
     /// Live joints in insertion order.
     joints: Vec<(ImpulseJointHandle, JointSpec)>,
+    instance: u64,
     epoch: u64,
     floor_body: RigidBodyHandle,
     floor_collider: ColliderHandle,
@@ -401,6 +420,7 @@ impl Simulation {
             boxes: Vec::new(),
             world_anchor: None,
             joints: Vec::new(),
+            instance: NEXT_SIMULATION_INSTANCE.fetch_add(1, Ordering::Relaxed),
             epoch: 0,
             floor_body,
             floor_collider,
@@ -638,13 +658,16 @@ impl Simulation {
 
     /// Rebuilds the entire solver, scenario and construction articulation.
     /// Runtime-added boxes and joints and runtime lock changes are discarded,
-    /// and every previously issued `JointId` becomes stale.
+    /// and every previously issued `JointId` becomes stale. The instance
+    /// identity is kept, so ids from other simulations stay foreign.
     pub fn reset(&mut self) {
         let paused = self.paused;
+        let instance = self.instance;
         let epoch = self.epoch + 1;
         *self = Self::with_articulation(self.scenario.clone(), self.articulation.clone())
             .expect("validated articulation");
         self.paused = paused;
+        self.instance = instance;
         self.epoch = epoch;
     }
 
@@ -659,7 +682,9 @@ impl Simulation {
 
     /// Validates everything before mutating; on error the world is unchanged.
     /// Unknown boxes return `UnknownBox`; self-joints, non-finite anchors and
-    /// degenerate or non-finite axes return `InvalidJoint`.
+    /// degenerate or non-finite axes return `InvalidJoint`. Boxes keeping the
+    /// default Z-translation lock are accepted but were measured to diverge;
+    /// see `JointSpec`.
     pub fn add_joint(&mut self, spec: JointSpec) -> Result<JointId, PhysicsError> {
         if let Some(e) = &self.fault {
             return Err(e.clone());
@@ -710,6 +735,7 @@ impl Simulation {
         self.joints.push((handle, spec));
         self.contacts_valid = false;
         Ok(JointId {
+            instance: self.instance,
             handle,
             epoch: self.epoch,
         })
@@ -730,7 +756,7 @@ impl Simulation {
     }
 
     fn joint_index(&self, id: JointId) -> Result<usize, PhysicsError> {
-        if id.epoch != self.epoch {
+        if id.instance != self.instance || id.epoch != self.epoch {
             return Err(PhysicsError::InvalidJoint);
         }
         self.joints
@@ -746,6 +772,7 @@ impl Simulation {
     /// Live joints in insertion order.
     pub fn joint_ids(&self) -> impl Iterator<Item = JointId> + '_ {
         self.joints.iter().map(|(handle, _)| JointId {
+            instance: self.instance,
             handle: *handle,
             epoch: self.epoch,
         })
