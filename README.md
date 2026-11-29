@@ -74,6 +74,14 @@ Los informes JSON se guardan sin sobrescribir en `measurements` junto al
 ejecutable; `FLEX_MEASUREMENTS_DIR` permite elegir otro directorio. Los tiempos
 de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
 
+Con `--agent-pipe NAME` en la aplicación y en `flex-mcp`, `resources/read`
+expone `measurements://live/pacing` (snapshot F2 y último informe terminado,
+solo en memoria) y `measurements://live/memory` (working set y commit privado
+reales del proceso gráfico Windows, en bytes). Leer no inicia F2, no avanza
+física ni reinicia clocks. Headless no anuncia estas URI y devuelve
+`live_required`; no lee informes del disco. Contrato y límites en
+[`crates/agent/README.md`](crates/agent/README.md#mediciones-live-ag-13).
+
 ### Galería de escenas declarativas
 
 Ejecuta `cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --tools`

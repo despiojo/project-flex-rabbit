@@ -109,6 +109,77 @@ fn decode_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
 }
 
 #[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn live_measurements_read_actual_memory_without_starting_pacing_or_stepping() {
+    let pipe = format!("flex-measurements-test-{}", std::process::id());
+    let app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))
+        .args(["--agent-pipe", &pipe])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "aplicación live no disponible");
+        thread::sleep(Duration::from_millis(100));
+    }
+    request(&pipe, "sim_pause", json!({"paused": true})).unwrap();
+    let before = text(&request(&pipe, "sim_state", json!({})).unwrap(), 0);
+    for method in ["resources/list", "resources/templates/list"] {
+        let reply =
+            flex_agent::pipe::exchange(&pipe, json!({"jsonrpc": "2.0", "id": 2, "method": method}))
+                .unwrap()
+                .unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        if method == "resources/list" {
+            assert_eq!(
+                reply["result"]["resources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| r["uri"].as_str().unwrap().starts_with("measurements://"))
+                    .count(),
+                2
+            );
+        } else {
+            assert_eq!(reply["result"]["resourceTemplates"], json!([]));
+        }
+    }
+    let read =
+        |uri: &str| {
+            let reply = flex_agent::pipe::exchange(&pipe,
+            json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": uri}}))
+            .unwrap().unwrap();
+            assert!(reply.get("error").is_none(), "{reply}");
+            let content = &reply["result"]["contents"][0];
+            assert_eq!(content["uri"], uri);
+            assert_eq!(content["mimeType"], "application/json");
+            let text = content["text"].as_str().unwrap();
+            assert!(text.len() <= flex_agent::measurements::MAX_RESOURCE_BYTES);
+            serde_json::from_str::<Value>(text).unwrap()
+        };
+    for _ in 0..3 {
+        let pacing = read(flex_agent::measurements::PACING_URI);
+        assert_eq!(pacing["status"], "not_started");
+        assert!(pacing["active"].is_null() && pacing["last_report"].is_null());
+        assert_eq!(pacing["process_id"], app.0.id());
+        let memory = read(flex_agent::measurements::MEMORY_URI);
+        assert_eq!(memory["source"], "live");
+        assert_eq!(memory["process_id"], app.0.id(), "no mide el proxy MCP");
+        assert_eq!(memory["units"], "bytes");
+        assert!(memory["working_set_bytes"].as_u64().unwrap() > 0);
+        assert!(memory["private_commit_bytes"].as_u64().unwrap() > 0);
+        eprintln!("AG-13: {memory}");
+    }
+    assert_eq!(
+        text(&request(&pipe, "sim_state", json!({})).unwrap(), 0),
+        before
+    );
+    drop(app);
+}
+
+#[test]
 #[ignore = "necesita Vulkan y un escritorio interactivo: cargo test --test live_capture -- --ignored"]
 fn scene_file_startup_and_paused_hot_reload_are_transactional() {
     let dir = tempfile::tempdir().unwrap();

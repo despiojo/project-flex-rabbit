@@ -147,6 +147,10 @@ pub struct Request {
 }
 
 impl Request {
+    pub fn method(&self) -> Option<&str> {
+        self.message["method"].as_str()
+    }
+
     pub fn respond(self, execute: impl FnOnce(Value) -> Option<Value>) {
         let response = if Instant::now() >= self.deadline || self.stop.load(Ordering::Acquire) {
             Some(crate::transport_error(

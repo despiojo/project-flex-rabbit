@@ -47,7 +47,7 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 | AG-10 | Puente IPC local (named pipe en Windows) entre `flex-mcp` y la aplicación en ejecución, reutilizando el mismo protocolo; desactivado por defecto como `--tools`. | `--agent-pipe NOMBRE` en ambos procesos | ✅ |
 | AG-11 | Aplicar comandos del agente en la misma frontera segura que los del inspector, con rechazo y revalidación contra el mundo vivo. | eventos acotados del `EventLoop`, ejecución en `PhysicalScene` | ✅ |
 | AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ✅ |
-| AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ⏳ |
+| AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ✅ |
 | AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` en `flex-mcp`; mismo toolchain/plataforma/engine version | ✅ |
 
 ### Etapa 2 — Escena y contenido editables por agentes
@@ -366,9 +366,56 @@ compositor; exige pausa y, pausada, bloquea el hilo de la aplicación hasta
 2 s; no detecta ventanas tapadas por otras. No se midió con GPU
 integrada ni con capturas prolongadas.
 
-AG-13 sigue pendiente:
-el reporte de pacing solo se genera al terminar la medición y se guarda como
-archivo; no existe medición de memoria ni endpoint MCP del proceso gráfico.
+AG-13 implementado: `measurements://live/pacing` y
+`measurements://live/memory` son recursos finitos, solo con `--agent-pipe`,
+resueltos en EventLoop sin herramientas, avance físico, reset de clocks ni
+redraw. Headless no los anuncia y devuelve -32003 `live_required`; no lee
+ficheros ni fabrica medidas. El catálogo cerrado también incorpora ADR 0006
+de plugins y permite `review-architecture` con `adr: "0006"`.
+
+Pacing expone los contadores del F2 activo (`null` antes de iniciarlo) y el
+último reporte completado/interrumpido retenido en memoria, no un historial
+de archivos. Leer no inicia F2, vacía muestras ni termina el probe; las
+duraciones del snapshot se proyectan al instante de lectura con límite de
+300 s. Los percentiles solo están en el reporte terminado. Memoria usa
+`K32GetProcessMemoryInfo/PROCESS_MEMORY_COUNTERS_EX`: working set, peak
+working set desde el arranque y commit privado, todos en bytes y del proceso
+gráfico entero, no del proxy ni de la GPU. Fallos OS o de inicialización se
+devuelven explícitamente como -32003 `memory_unavailable`/`live_unavailable`;
+texto de recurso máximo 64 KiB, error `measurement_limit_exceeded`.
+Contrato detallado en [`crates/agent/README.md`](../crates/agent/README.md#mediciones-live-ag-13).
+
+Validación 2026-11-29, base `daed9c434a10b3e5dcc9b79b5fe2210497eb3348`
+más los cambios AG-13 de esta revisión, toolchain
+`1.99.1-x86_64-pc-windows-msvc`, siempre `--locked`:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --manifest-path crates\agent\Cargo.toml --all-targets -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --all-targets -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture live_measurements_read_actual_memory_without_starting_pacing_or_stepping -- --ignored --nocapture
+```
+
+Pasaron 30 tests de agent y 32 de raíz, clippy estricto de ambos y el test
+live selectivo (1,77 s). En Windows/Vulkan, RTX 4090, driver NVIDIA 621.40,
+escena predeterminada pausada: tres lecturas de cada recurso mantuvieron el
+estado físico completo idéntico y F2 en `not_started`. Cada snapshot de
+memoria devolvió working set y peak 149.475.328 bytes, commit privado
+377.405.440 bytes; PID coincidió con el proceso gráfico. Son tres muestras
+de una ejecución, no límites de consumo ni prueba de estabilidad temporal.
+El test unitario del probe comprueba lecturas repetidas sin alterar clocks,
+muestras ni el reporte posterior, con ventana sintética hasta 300 s.
+No se repitió una medición F2 live de 300 s, no se midió GPU ni impacto de
+lecturas sostenidas, ni una segunda GPU; la app del test se cerró.
+
+Repetición final tras separar también `resources/list` y
+`resources/templates/list` del bloque mutable: mismo resultado funcional,
+1,62 s. Las tres muestras devolvieron working set 139.726.848,
+139.730.944 y 139.730.944 bytes; peak 145.592.320 y commit privado
+372.133.888 bytes en las tres. Ambas listas y las seis lecturas conservaron
+el estado físico pausado. Se repitieron tests y clippy de ambos targets
+con los mismos resultados anteriores.
 
 El experimento aislado de deformables (TASK-022) incluye una medición de 30 s
 con contacto de suelo y control Z, documentada en

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 pub mod capture;
 mod catalog;
 pub mod evaluate;
+pub mod measurements;
 #[cfg(windows)]
 pub mod pipe;
 
@@ -1200,7 +1201,22 @@ pub fn call_live_tool(
 pub fn handle_request(
     message: Value,
     live: bool,
+    execute: impl FnMut(&str, Value) -> Result<Value, ToolError>,
+) -> Option<Value> {
+    handle_request_with_resources(message, live, execute, |_| {
+        Err(ToolError::new(
+            "live_unavailable",
+            "host does not supply live measurements",
+        ))
+    })
+}
+
+/// Resource callbacks are immutable host snapshots, separate from tool commands.
+pub fn handle_request_with_resources(
+    message: Value,
+    live: bool,
     mut execute: impl FnMut(&str, Value) -> Result<Value, ToolError>,
+    measure: impl FnMut(&str) -> Result<Value, ToolError>,
 ) -> Option<Value> {
     let Some(object) = message.as_object() else {
         return Some(rpc_error(
@@ -1226,9 +1242,9 @@ pub fn handle_request(
             Ok(result)
         }
         "ping" => Ok(json!({})),
-        "resources/list" => catalog::list_resources(params),
+        "resources/list" => catalog::list_resources(params, live),
         "resources/templates/list" => catalog::list_templates(params),
-        "resources/read" => catalog::read_resource(params),
+        "resources/read" => catalog::read_resource(params, live, measure),
         "prompts/list" => catalog::list_prompts(params),
         "prompts/get" => catalog::get_prompt(params),
         "tools/list" => {

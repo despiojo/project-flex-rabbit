@@ -294,7 +294,7 @@ fn resource_catalog_is_closed_bounded_and_uses_published_contracts() {
     let listed = request(&mut server, 1, "resources/list", json!({ "_meta": {} }));
     assert!(listed["result"].get("nextCursor").is_none());
     let resources = listed["result"]["resources"].as_array().unwrap();
-    assert_eq!(resources.len(), 17);
+    assert_eq!(resources.len(), 18);
     let mut uris = std::collections::BTreeSet::new();
     for resource in resources {
         let uri = resource["uri"].as_str().unwrap();
@@ -343,6 +343,16 @@ fn resource_catalog_is_closed_bounded_and_uses_published_contracts() {
         adr["result"]["contents"][0]["text"],
         include_str!("../../../docs/adr/0005-interfaz-agentic.md")
     );
+    let plugins = request(
+        &mut server,
+        7,
+        "resources/read",
+        json!({"uri": "flex://adr/0006"}),
+    );
+    assert_eq!(
+        plugins["result"]["contents"][0]["text"],
+        include_str!("../../../docs/adr/0006-plugins-nativos.md")
+    );
     assert_eq!(
         request(&mut server, 6, "resources/templates/list", Value::Null)["result"],
         json!({ "resourceTemplates": [] })
@@ -358,7 +368,7 @@ fn prompts_are_discoverable_and_validate_string_arguments() {
     assert_eq!(prompts.len(), 2);
     for prompt in prompts {
         let args = if prompt["name"] == "review-architecture" {
-            json!({ "adr": "0005" })
+            json!({ "adr": "0006" })
         } else {
             json!({})
         };
@@ -378,6 +388,14 @@ fn prompts_are_discoverable_and_validate_string_arguments() {
                 .unwrap()
                 .is_empty()
         );
+        if prompt["name"] == "review-architecture" {
+            assert!(
+                r["result"]["messages"][0]["content"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(include_str!("../../../docs/adr/0006-plugins-nativos.md"))
+            );
+        }
     }
     for steps in ["1", "36000"] {
         let r = request(
@@ -553,7 +571,7 @@ fn stdio_binary_speaks_newline_delimited_json_rpc() {
     );
     assert_eq!(
         lines[2]["result"]["resources"].as_array().unwrap().len(),
-        17
+        18
     );
     assert_eq!(
         lines[3]["result"]["contents"][0]["mimeType"],

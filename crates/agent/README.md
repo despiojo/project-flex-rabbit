@@ -272,7 +272,7 @@ checkout de compilación, no necesariamente al árbol de trabajo actual.
 | `flex://scenarios/default` | Argumentos JSON completos del escenario predeterminado de `flex-physics` para `sim_create`, independientes del estado vivo. No es un escenario guardado. |
 | `flex://schemas/scene` | `schemas/scene.schema.json` (AG-20, `application/schema+json`), idéntico a `flex_scene::SCHEMA`. |
 | `flex://scenes/examples/{id}` | Los seis ejemplos declarativos de la galería del inspector (`default`, `stack`, `bounce`, `friction`, `two-link-chain`, `box-rain`), como `application/json`; se cargan con `sim_load_scene`. |
-| `flex://adr/0001` a `flex://adr/0005` | Los cinco ADR del repositorio, como `text/markdown`. |
+| `flex://adr/0001` a `flex://adr/0006` | Los seis ADR del repositorio, incluidos los plugins nativos, como `text/markdown`. |
 | `flex://experiments/ragdoll`, `flex://experiments/deformables` | README de los experimentos Rust aislados, no escenas ejecutables por MCP. |
 | `flex://catalog/availability` | Disponibilidad y límites explícitos de los formatos y activos. |
 
@@ -287,7 +287,7 @@ desconocida devuelve -32002 e indica consultar `resources/list`.
   documentar un experimento con los contratos existentes. Argumento opcional
   `steps`, cadena decimal de 1 a 36.000 (predeterminado `"600"`).
 - `review-architecture`: revisión guiada contra un ADR incorporado. Argumento
-  obligatorio `adr`, una de las cadenas `"0001"` a `"0005"`.
+  obligatorio `adr`, una de las cadenas `"0001"` a `"0006"`.
 
 Ejemplo: `{"name":"headless-experiment","arguments":{"steps":"10000"}}`.
 Los prompts no ejecutan herramientas. Los argumentos tienen un máximo de
@@ -310,6 +310,46 @@ El mismo catálogo está disponible en live sin tocar física ni grabaciones.
 El escenario predeterminado y los esquemas siguen siendo contratos headless;
 el prompt `headless-experiment` no es una secuencia ejecutable en live.
 Consulte `tools/list` para los límites y herramientas efectivos del proceso.
+
+### Mediciones live (AG-13)
+
+La aplicación y el proxy requieren `--agent-pipe NAME`. Solo live añade dos
+recursos `application/json` a `resources/list`; se leen con
+`{"uri":"measurements://live/pacing"}` o
+`{"uri":"measurements://live/memory"}`. El JSON está en
+`result.contents[0].text`, con `source: "live"`, `scope: "graphical_process"`
+y `process_id` de la aplicación, no del proxy.
+
+`pacing` reutiliza exclusivamente F2: `status` es `not_started`, `measuring`
+o `finished`. `active` contiene los contadores ya recogidos y duraciones
+proyectadas al instante de lectura, hasta el límite de 300 s; no vacía
+colas, calcula percentiles ni termina una medición vencida. `last_report`
+retiene el último informe F2 completado **o interrumpido**, incluso si ya se
+guardó en disco; incluye su propio `status` y percentiles. Al iniciar otra
+medición el informe anterior permanece hasta que termina la nueva. Sin F2,
+ambos campos son `null`, no mediciones ficticias. No hay historial ni
+persistencia tras cerrar el proceso. Los tiempos son CPU, no GPU/pantalla.
+
+`memory` llama a `K32GetProcessMemoryInfo` con
+`PROCESS_MEMORY_COUNTERS_EX` en el proceso gráfico Windows: `units: "bytes"`,
+`working_set_bytes` (memoria residente), `peak_working_set_bytes` (máximo
+desde el arranque) y `private_commit_bytes` (commit privado, no residente).
+Es un snapshot OS bajo demanda, no una estimación por número de cuerpos,
+serie temporal ni memoria GPU; incluye todo el proceso y las asignaciones
+del driver dentro de él.
+
+Las lecturas se resuelven en el límite EventLoop mediante un callback
+separado de las herramientas: no modifican física, clocks, contadores ni
+redraws, no inician F2 y no leen ficheros. El trabajo de IPC/serialización
+sí consume CPU; no se ha cuantificado su impacto sostenido.
+Cada texto de medición está limitado a 64 KiB (además del frame IPC de 1 MiB).
+Una aplicación no inicializada devuelve JSON-RPC -32003 con
+`live_unavailable`; fallo del contador OS: `memory_unavailable`; tamaño
+excesivo: `measurement_limit_exceeded`. Headless no anuncia las URI y una
+lectura explícita devuelve -32003 `live_required`, nunca un sustituto
+headless. Una pipe ausente sigue devolviendo -32001. URI desconocidas o
+rutas: -32002; parámetros inválidos: -32602. No hay suscripciones ni
+notificaciones.
 
 ## Límites
 

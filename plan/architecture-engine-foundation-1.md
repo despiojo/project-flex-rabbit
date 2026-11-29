@@ -195,7 +195,7 @@ shared dispatch without accessing live state or recordings.
 Agent tests (19), root tests (24), strict agent and root clippy, and a real
 Vulkan stdio-to-live run passed. Measured results, tested source revision and
 limits are recorded in docs\agentic.md. Long-duration IPC endurance, cross-user
-isolation remain unverified; AG-13 remains pending. AG-12 adds the live-only
+isolation remain unverified. AG-12 adds the live-only
 `frame_capture` tool: an on-demand offscreen render of the current scene,
 read back as an sRGB PNG (longest side ≤ 256 px) plus optional linear
 Depth32Float values, with a 2 s GPU wait and no physics stepping. It requires
@@ -205,6 +205,24 @@ through `content` for every negotiated MCP version. Headless calls return
 measurements are in docs\agentic.md; the ignored root test
 `tests\live_capture.rs` (`--test live_capture -- --ignored`) automates the
 paused color/depth capture against the real application.
+
+AG-13 is implemented: live-only `measurements://live/pacing` exposes immutable
+F2 counters and the latest finished/interrupted in-memory report;
+`measurements://live/memory` reads Windows current graphical-process working
+set, peak working set and private commit counters in bytes. Resource reads
+use a separate EventLoop callback, without stepping, resetting clocks,
+starting F2, flushing samples, requesting redraws or reading files. Headless
+does not advertise these resources and rejects explicit reads. Measurement
+text is capped at 64 KiB with explicit unavailable/size errors. ADR 0006 is
+also bundled in the closed catalog and review prompt.
+
+AG-13 validation: 30 agent and 32 root tests, strict clippy for both, plus
+the selective ignored Vulkan live measurement test passed. Three paused
+live reads left the complete physics state and unstarted F2 unchanged and
+returned actual Windows memory counters for the graphical PID. Commands,
+source baseline and measured values are in docs\agentic.md. Active probe
+read invariants are covered by deterministic unit tests, not a new 300 s
+live run; sustained IPC overhead and GPU memory remain unmeasured.
 
 ### Native plugin API (AG-30)
 

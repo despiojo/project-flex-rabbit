@@ -71,7 +71,13 @@ pasos; máximo 64 cajas). Las llamadas operan sobre el mundo de la ventana:
 una pipe ausente devuelve error, nunca éxito headless.
 
 Tras reset/create, vuelve a leer los índices de cajas. Record/replay y el
-prompt de experimento siguen siendo headless; recursos/prompts son estáticos.
+prompt de experimento siguen siendo headless; los recursos `flex://` y los prompts son estáticos. En live,
+`resources/read` de `measurements://live/pacing` lee contadores F2 y el
+último informe en memoria (no inicia F2); `measurements://live/memory` mide
+working set/peak/commit privado del proceso gráfico Windows, en bytes.
+Solo live los anuncia; headless devuelve `live_required`. No son ficheros
+ni memoria GPU; snapshots máximo 64 KiB. Las lecturas no avanzan física ni
+reinician clocks.
 Ante `invalid_state`, recupera con reset/create. Tras timeout, observa el
 estado antes de repetir una mutación: el resultado puede ser desconocido.
 Para validar visualmente usa `frame_capture` (solo live; `max_side` 16–256,

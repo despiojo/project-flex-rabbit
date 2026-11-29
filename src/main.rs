@@ -50,6 +50,8 @@ struct App {
     retry_at: Option<Instant>,
     error: Option<String>,
     pacing: Option<PacingProbe>,
+    #[cfg(windows)]
+    last_pacing_report: Option<serde_json::Value>,
     unsaved_reports: Vec<serde_json::Value>,
 }
 
@@ -119,7 +121,12 @@ impl App {
             } else {
                 reason
             };
-            self.unsaved_reports.push(probe.finish(now, reason));
+            let report = probe.finish(now, reason);
+            #[cfg(windows)]
+            if self.agent_pipe.is_some() {
+                self.last_pacing_report = Some(report.clone());
+            }
+            self.unsaved_reports.push(report);
             if let Some(scene) = &mut self.scene {
                 scene.set_measurement(false);
             }
@@ -163,6 +170,34 @@ impl App {
             renderer.set_pacing_measurement(true);
         }
         eprintln!("Medición de pacing iniciada durante 300 s; F2 cancela");
+    }
+
+    #[cfg(windows)]
+    fn read_measurement(&self, uri: &str) -> Result<serde_json::Value, flex_agent::ToolError> {
+        use flex_agent::{ToolError, measurements};
+        if self.scene.is_none() || self.renderer.is_none() || self.window.is_none() {
+            return Err(ToolError::new(
+                "live_unavailable",
+                "graphical application is not initialized",
+            ));
+        }
+        match uri {
+            measurements::PACING_URI => Ok(serde_json::json!({
+                "schema_version": 1,
+                "source": "live",
+                "scope": "graphical_process",
+                "process_id": std::process::id(),
+                "status": if self.pacing.is_some() { "measuring" } else if self.last_pacing_report.is_some() { "finished" } else { "not_started" },
+                "active": self.pacing.as_ref().map(|p| p.snapshot(Instant::now())),
+                "last_report": self.last_pacing_report,
+                "limitations": "F2 starts/cancels the 300 s probe; reading never starts it. Only the latest completed or interrupted report from this process is retained. No files are read. Active counters include already collected samples; reads do not flush queues or finish an overdue probe. No GPU/display timestamps.",
+            })),
+            measurements::MEMORY_URI => measurements::current_process_memory(),
+            _ => Err(ToolError::new(
+                "resource_not_found",
+                "unknown measurement URI",
+            )),
+        }
     }
 
     fn set_visible(&mut self, visible: bool, now: Instant) {
@@ -597,7 +632,19 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::RendererError(error) => self.fail(event_loop, error),
             #[cfg(windows)]
             AppEvent::Agent(request) => {
+                let resource_read = matches!(
+                    request.method(),
+                    Some("resources/read" | "resources/list" | "resources/templates/list")
+                );
                 request.respond(|message| {
+                    if resource_read {
+                        return flex_agent::handle_request_with_resources(
+                            message,
+                            true,
+                            |_, _| unreachable!("resource reads never execute tools"),
+                            |uri| self.read_measurement(uri),
+                        );
+                    }
                     flex_agent::handle_request(message, true, |name, arguments| {
                         if name == flex_agent::capture::CAPTURE_TOOL {
                             return self.capture_frame(arguments);
@@ -627,6 +674,9 @@ impl ApplicationHandler<AppEvent> for App {
                         result
                     })
                 });
+                if resource_read {
+                    return;
+                }
                 self.collect_physics_samples();
                 self.sync_pacing_state(Instant::now());
                 self.next_frame = None;
@@ -882,6 +932,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         retry_at: None,
         error: None,
         pacing: None,
+        #[cfg(windows)]
+        last_pacing_report: None,
         unsaved_reports: Vec::new(),
     };
     let result = event_loop.run_app(&mut app);
