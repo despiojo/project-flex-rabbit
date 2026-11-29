@@ -313,7 +313,8 @@ fn frame_capture_is_live_only_bounded_and_never_a_headless_success() {
         height,
         window_size: [4096, 4096],
         rgba: (0..pixels * 4).map(|i| (i * 7919 % 251) as u8).collect(),
-        depth: Some((0..pixels).map(|i| (i % 997) as f32 / 997.0).collect()),
+        // Every 997th value is the cleared background (exactly 1.0).
+        depth: Some((0..pixels).map(|i| (i % 997) as f32 / 996.0).collect()),
         camera: CameraInfo {
             eye: [0.0, 2.0, 8.0],
             target: [0.0, 2.0, 0.0],
@@ -354,7 +355,11 @@ fn frame_capture_is_live_only_bounded_and_never_a_headless_success() {
         depth["data"].as_str().unwrap().len(),
         pixels * 4 / 3 * 4 + 4
     );
-    assert_eq!(depth["covered_pixels"], pixels);
+    let background = (0..pixels).filter(|i| i % 997 == 996).count();
+    assert!(background > 0);
+    assert_eq!(depth["covered_pixels"], pixels - background);
+    assert_eq!(depth["min"], 0.0);
+    assert!(depth["max"].as_f64().unwrap() < 1.0);
     assert!(result["structuredContent"]["color"].get("data").is_none());
     assert_eq!(result["structuredContent"]["physics"]["steps"], 5);
 }
