@@ -96,6 +96,94 @@ impl Default for BoxSpec {
     }
 }
 
+/// Fixed (static) box collider, e.g. a level platform or wall. Platforms never
+/// move and are not `BoxId`s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlatformSpec {
+    pub center: [f32; 3],
+    pub half_extents: [f32; 3],
+    pub angle_z: f32,
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+impl Default for PlatformSpec {
+    fn default() -> Self {
+        Self {
+            center: [0.0, 1.0, 0.0],
+            half_extents: [1.0, 0.25, 0.5],
+            angle_z: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlatformState {
+    pub pose: Pose,
+    pub half_extents: [f32; 3],
+    pub collider_handle: (u32, u32),
+}
+
+/// Gameplay controller for one dynamic box (the player). It is applied at the
+/// start of every fixed step, so its behaviour does not depend on frame rate.
+///
+/// Horizontal velocity moves toward `move_x * max_speed` by at most
+/// `acceleration * dt` (grounded) or `air_acceleration * dt` (airborne) per
+/// step. Contacts and impulses still act on the body, so it can push and be
+/// pushed. Contact friction acts after the control update, so on ground the
+/// steady speed is about `mu * g * dt` below `max_speed` (measured 4.918 m/s
+/// for 5 m/s, mu 0.5, 60 Hz). A jump sets the vertical velocity to `jump_speed` on the step the
+/// jump input becomes pressed while grounded. The controlled box gets X/Y/Z
+/// rotation locked so it does not tumble.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControllerSpec {
+    pub body: BoxId,
+    pub max_speed: f32,
+    pub acceleration: f32,
+    pub air_acceleration: f32,
+    pub jump_speed: f32,
+    /// Minimum Y component of a support contact normal to count as ground.
+    pub ground_normal_min_y: f32,
+}
+
+impl Default for ControllerSpec {
+    fn default() -> Self {
+        Self {
+            body: BoxId(0),
+            max_speed: 5.0,
+            acceleration: 40.0,
+            air_acceleration: 15.0,
+            jump_speed: 6.0,
+            ground_normal_min_y: 0.7,
+        }
+    }
+}
+
+/// Runtime input for the controller; reset restores the neutral input.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ControlInput {
+    /// Clamped to [-1, 1]; non-finite values are rejected.
+    pub move_x: f32,
+    /// Held state; a jump fires on the press edge only.
+    pub jump: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControllerState {
+    pub spec: ControllerSpec,
+    pub input: ControlInput,
+    /// Ground support observed in the contacts of the last fixed step.
+    pub grounded: bool,
+    /// Jumps fired since construction or the last reset.
+    pub jumps: u64,
+}
+
+/// Maximum contact separation (m) still accepted as ground support; filters
+/// Rapier's predictive contacts.
+pub const GROUND_CONTACT_TOLERANCE: f32 = 0.02;
+
 /// Reset reconstructs exactly this scenario, in the supplied box order.
 /// `seed` is an opaque scenario identifier; no random generation is implicit.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +195,9 @@ pub struct Scenario {
     pub floor_restitution: f32,
     pub solver_iterations: usize,
     pub boxes: Vec<BoxSpec>,
+    pub platforms: Vec<PlatformSpec>,
+    /// Must reference a scenario box (not a runtime-added one).
+    pub controller: Option<ControllerSpec>,
 }
 
 impl Default for Scenario {
@@ -119,6 +210,8 @@ impl Default for Scenario {
             floor_restitution: 0.0,
             solver_iterations: 8,
             boxes: vec![BoxSpec::default()],
+            platforms: Vec::new(),
+            controller: None,
         }
     }
 }
@@ -328,6 +421,14 @@ struct BoxEntry {
     locks: AxisLocks,
 }
 
+struct ControllerRuntime {
+    spec: ControllerSpec,
+    input: ControlInput,
+    jump_was_held: bool,
+    grounded: bool,
+    jumps: u64,
+}
+
 pub struct Simulation {
     scenario: Scenario,
     articulation: Articulation,
@@ -342,6 +443,8 @@ pub struct Simulation {
     floor_body: RigidBodyHandle,
     floor_collider: ColliderHandle,
     floor_half_extents: [f32; 3],
+    platforms: Vec<(RigidBodyHandle, ColliderHandle, [f32; 3])>,
+    controller: Option<ControllerRuntime>,
     steps: u64,
     simulated_seconds: f64,
     timestep_seconds: f64,
@@ -385,6 +488,30 @@ fn valid_box(b: &BoxSpec) -> bool {
         && b.angular_damping >= 0.0
 }
 
+fn valid_platform(p: &PlatformSpec) -> bool {
+    p.center.iter().all(|x| x.is_finite())
+        && p.half_extents.iter().all(|x| x.is_finite() && *x > 0.0)
+        && p.angle_z.is_finite()
+        && p.friction.is_finite()
+        && p.friction >= 0.0
+        && p.restitution.is_finite()
+        && (0.0..=1.0).contains(&p.restitution)
+}
+
+fn valid_controller(c: &ControllerSpec, boxes: usize) -> bool {
+    c.body.0 < boxes
+        && [
+            c.max_speed,
+            c.acceleration,
+            c.air_acceleration,
+            c.jump_speed,
+        ]
+        .iter()
+        .all(|x| x.is_finite() && *x >= 0.0)
+        && c.ground_normal_min_y.is_finite()
+        && (0.0..=1.0).contains(&c.ground_normal_min_y)
+}
+
 impl Simulation {
     pub fn new(scenario: Scenario) -> Result<Self, PhysicsError> {
         if !scenario.gravity.iter().all(|x| x.is_finite())
@@ -398,6 +525,11 @@ impl Simulation {
             || !(0.0..=1.0).contains(&scenario.floor_restitution)
             || !(1..=MAX_SOLVER_ITERATIONS).contains(&scenario.solver_iterations)
             || !scenario.boxes.iter().all(valid_box)
+            || !scenario.platforms.iter().all(valid_platform)
+            || !scenario
+                .controller
+                .as_ref()
+                .is_none_or(|c| valid_controller(c, scenario.boxes.len()))
         {
             return Err(PhysicsError::InvalidConfiguration);
         }
@@ -412,7 +544,25 @@ impl Simulation {
                 .friction(scenario.floor_friction)
                 .restitution(scenario.floor_restitution),
         );
+        let platforms = scenario
+            .platforms
+            .iter()
+            .map(|p| {
+                let [x, y, z] = p.half_extents;
+                let (body, collider) = world.insert(
+                    RigidBodyBuilder::fixed()
+                        .translation(vector(p.center))
+                        .rotation(Vector::Z * p.angle_z),
+                    ColliderBuilder::cuboid(x, y, z)
+                        .friction(p.friction)
+                        .restitution(p.restitution),
+                );
+                (body, collider, p.half_extents)
+            })
+            .collect();
         let mut sim = Self {
+            platforms,
+            controller: None,
             floor_half_extents: scenario.floor_half_extents,
             scenario,
             articulation: Articulation::default(),
@@ -436,7 +586,110 @@ impl Simulation {
         for b in sim.scenario.boxes.clone() {
             sim.add_box(b)?;
         }
+        if let Some(spec) = sim.scenario.controller {
+            let locks = AxisLocks {
+                rotation: [true; 3],
+                ..AxisLocks::default()
+            };
+            sim.set_box_locks(spec.body, locks)?;
+            sim.controller = Some(ControllerRuntime {
+                spec,
+                input: ControlInput::default(),
+                jump_was_held: false,
+                grounded: false,
+                jumps: 0,
+            });
+        }
         Ok(sim)
+    }
+
+    /// Static platforms in scenario order.
+    pub fn platform_states(&self) -> Vec<PlatformState> {
+        self.platforms
+            .iter()
+            .map(|&(body, collider, half_extents)| PlatformState {
+                pose: pose(&self.world.bodies[body]),
+                half_extents,
+                collider_handle: collider.into_raw_parts(),
+            })
+            .collect()
+    }
+
+    pub fn controller_state(&self) -> Option<ControllerState> {
+        self.controller.as_ref().map(|c| ControllerState {
+            spec: c.spec,
+            input: c.input,
+            grounded: c.grounded,
+            jumps: c.jumps,
+        })
+    }
+
+    /// Stores the input applied at every subsequent fixed step. Without a
+    /// controller returns `InvalidConfiguration`.
+    pub fn set_control_input(&mut self, input: ControlInput) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !input.move_x.is_finite() {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        let c = self
+            .controller
+            .as_mut()
+            .ok_or(PhysicsError::InvalidConfiguration)?;
+        let move_x = input.move_x.clamp(-1.0, 1.0);
+        c.input = ControlInput { move_x, ..input };
+        Ok(())
+    }
+
+    fn is_grounded(&self, spec: &ControllerSpec) -> bool {
+        let collider = self.boxes[spec.body.0].collider;
+        self.world.contact_pairs_with(collider).any(|pair| {
+            let sign = if pair.collider1 == collider {
+                -1.0
+            } else {
+                1.0
+            };
+            pair.manifolds().iter().any(|m| {
+                sign * m.data.normal.y >= spec.ground_normal_min_y
+                    && m.contacts()
+                        .iter()
+                        .any(|c| c.dist <= GROUND_CONTACT_TOLERANCE)
+            })
+        })
+    }
+
+    fn apply_controller(&mut self) {
+        let Some(c) = self.controller.as_ref() else {
+            return;
+        };
+        let spec = c.spec;
+        let grounded = self.contacts_valid && self.is_grounded(&spec);
+        let c = self.controller.as_mut().expect("checked above");
+        c.grounded = grounded;
+        let jump = c.input.jump && !c.jump_was_held && grounded;
+        c.jump_was_held = c.input.jump;
+        if jump {
+            c.jumps += 1;
+        }
+        let input = c.input;
+        let dt = self.world.integration_parameters.dt;
+        let body = &mut self.world.bodies[self.boxes[spec.body.0].body];
+        let mut v = body.linvel();
+        let target = input.move_x * spec.max_speed;
+        let rate = if grounded {
+            spec.acceleration
+        } else {
+            spec.air_acceleration
+        };
+        let max_dv = rate * dt;
+        v.x += (target - v.x).clamp(-max_dv, max_dv);
+        if jump {
+            v.y = v.y.max(spec.jump_speed);
+        }
+        if v != body.linvel() {
+            body.set_linvel(v, true);
+        }
     }
 
     /// Builds the scenario, then applies the articulation; any invalid entry
@@ -448,6 +701,11 @@ impl Simulation {
         let mut sim = Self::new(scenario)?;
         for &(id, locks) in &articulation.box_locks {
             sim.set_box_locks(id, locks)?;
+        }
+        if let Some(controller) = sim.scenario.controller {
+            let mut locks = sim.box_locks(controller.body)?;
+            locks.rotation = [true; 3];
+            sim.set_box_locks(controller.body, locks)?;
         }
         for spec in &articulation.joints {
             sim.add_joint(*spec)?;
@@ -1002,6 +1260,7 @@ impl Simulation {
                 (pose(b), b.linvel(), b.angvel())
             })
             .collect();
+        self.apply_controller();
         self.world.step();
         self.steps += 1;
         self.simulated_seconds += self.timestep_seconds;

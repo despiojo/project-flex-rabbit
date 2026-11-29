@@ -69,12 +69,34 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\tools\
 
 La aplicación requiere Vulkan y muestra un error si no hay adaptador
 compatible; todavía no hay fallback DX12. F1 activa o desactiva el inspector;
-`--tools` lo activa al inicio. Espacio o P pausa/reanuda, S ejecuta un paso
+`--tools` lo activa al inicio. P pausa/reanuda (también Espacio en escenas sin
+jugador), S ejecuta un paso
 en pausa, R reinicia, N añade una caja y Escape cierra la ventana. F2 inicia
 una medición de 300 segundos de pacing y física; otra pulsación la interrumpe.
 Los informes JSON se guardan sin sobrescribir en `measurements` junto al
 ejecutable; `FLEX_MEASUREMENTS_DIR` permite elegir otro directorio. Los tiempos
 de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
+
+En escenas con jugador, A/D o flechas izquierda/derecha controlan el movimiento
+horizontal y Espacio salta al pulsarlo mientras está apoyado. Las teclas se
+mantienen hasta soltarlas; direcciones opuestas se cancelan y perder el foco
+borra la entrada. P, S, R y N conservan sus funciones de depuración. La entrada
+se aplica por paso físico, también en paso único; no por frame de render.
+El jugador se dibuja amarillo y las plataformas estáticas moradas.
+
+Para probar la porción jugable provisional:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\prototype-level.scene.json
+```
+
+La meta se marca con un contorno verde; el resultado aparece en el título de
+la ventana. R reinicia el nivel. La victoria o la caída quedan registradas
+hasta reiniciar, aunque la física sigue avanzando. La meta se comprueba al
+terminar cada lote de pasos de un frame; regiones muy estrechas podrían
+atravesarse entre comprobaciones. En control live, `sim_reset` conserva la
+escena declarativa; la última entrada del teclado o de `sim_control` queda
+activa hasta que otra la sustituya o se reinicie la simulación.
 
 Con `--agent-pipe NAME` en la aplicación y en `flex-mcp`, `resources/read`
 expone `measurements://live/pacing` (snapshot F2 y último informe terminado,
@@ -89,7 +111,7 @@ física ni reinicia clocks. Headless no anuncia estas URI y devuelve
 Ejecuta `cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --tools`
 (o pulsa F1). En **Declarative scenes**, elige un ejemplo y pulsa
 **Load example**: caja base, torre de ocho cajas, rebote, deslizamiento,
-cadena articulada o lluvia de 48 cajas. El selector no carga por sí solo.
+cadena articulada, lluvia de 48 cajas o nivel prototipo. El selector no carga por sí solo.
 La carga conserva la pausa; **Restart example** o R restaura el JSON
 original, con sus dimensiones, materiales, locks y uniones. F1 oculta el
 inspector para observar la escena; F2 permite comparar el coste CPU y pacing.

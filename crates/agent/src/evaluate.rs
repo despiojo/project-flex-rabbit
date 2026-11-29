@@ -7,8 +7,9 @@
 //! optimisation happens here, the agent proposes the candidates.
 
 use super::{
-    LoadSceneInput, MAX_STEPS_PER_CALL, ScenarioInput, SimulationTools, StepInput, ToolError,
-    diagnostics_json, norm, parse, physics_error, scene_errors,
+    ControlToolInput, LoadSceneInput, MAX_STEPS_PER_CALL, ScenarioInput, SimulationTools,
+    StepInput, ToolError, control_properties_schema, diagnostics_json, norm, parse, physics_error,
+    scene_errors,
 };
 use flex_physics::{Scenario, Simulation};
 use serde::Deserialize;
@@ -21,6 +22,7 @@ pub const MAX_EVAL_BODIES: usize = 256;
 /// Upper bound on the sum over candidates of `bodies * steps`.
 pub const MAX_EVAL_BODY_STEPS: u64 = 1_000_000;
 pub const MAX_LABEL_CHARS: usize = 64;
+pub const MAX_SCRIPT_INPUTS: usize = 3_600;
 const DEFAULT_STEPS: u32 = 600;
 
 const _: () = assert!(MAX_EVAL_STEPS <= MAX_STEPS_PER_CALL);
@@ -55,6 +57,41 @@ struct CandidateInput {
     scenario: Option<Value>,
     scene: Option<Value>,
     example: Option<String>,
+    #[serde(default)]
+    input_script: Vec<ScriptInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ScriptInput {
+    pub step: u32,
+    move_x: f32,
+    jump: bool,
+}
+
+impl ScriptInput {
+    pub(super) fn control(&self) -> ControlToolInput {
+        ControlToolInput {
+            move_x: self.move_x,
+            jump: self.jump,
+        }
+    }
+}
+
+fn script_schema() -> Value {
+    let mut properties = control_properties_schema();
+    properties["step"] = json!({
+        "type": "integer", "minimum": 0, "maximum": MAX_EVAL_STEPS - 1,
+        "description": "Zero-based step; applied before advancing. Strictly increasing and less than steps."
+    });
+    json!({
+        "type": "array", "maxItems": MAX_SCRIPT_INPUTS,
+        "description": "Held input changes; omitted means neutral. Requires a controller when nonempty.",
+        "items": {
+            "type": "object", "properties": properties,
+            "required": ["step", "move_x", "jump"], "additionalProperties": false
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -67,7 +104,7 @@ struct ObjectiveInput {
 pub fn tool_definition() -> Value {
     json!({
         "name": EVALUATE_TOOL,
-        "description": "Evaluate up to 16 candidate scenarios headlessly, each in its own isolated simulation (the server world and any recording are unchanged). Each candidate is exactly one of scenario (sim_create arguments), scene (flex-scene v1 document) or example (built-in id). All candidates run the same number of steps; score = the chosen metric; rank sorts by score (ascending for minimize, descending for maximize), ties by candidate index, faulted candidates last. Limits: steps <= 3600, bodies per candidate <= 256, sum of bodies*steps <= 1,000,000. Invalid input rejects the whole call before simulating. Headless only; no search is performed.",
+        "description": "Evaluate up to 16 candidate scenarios headlessly in isolated simulations; world and recording are unchanged. Each candidate is exactly one of scenario, scene or example, with optional input_script (up to 3600 held-input changes applied before zero-based steps, strictly increasing, requires controller). All run the same steps; score = chosen metric; ties by index, faults last. Limits: steps <= 3600, boxes plus platforms per candidate <= 256, sum of (boxes+platforms)*steps <= 1,000,000. All inputs validated before stepping. Headless only; no search.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -79,7 +116,8 @@ pub fn tool_definition() -> Value {
                             "label": { "type": "string", "maxLength": MAX_LABEL_CHARS, "description": "Optional caller label echoed in the result." },
                             "scenario": { "type": "object", "description": "sim_create arguments (schema in flex://schemas/tool-inputs)." },
                             "scene": { "type": "object", "description": "flex-scene v1 document (flex://schemas/scene)." },
-                            "example": { "type": "string", "enum": flex_scene::EXAMPLES.iter().map(|e| e.id).collect::<Vec<_>>() }
+                            "example": { "type": "string", "enum": flex_scene::EXAMPLES.iter().map(|e| e.id).collect::<Vec<_>>() },
+                            "input_script": script_schema()
                         },
                         "additionalProperties": false
                     }
@@ -114,7 +152,7 @@ fn build(candidate: CandidateInput) -> Result<Simulation, ToolError> {
     match (candidate.scenario, candidate.scene, candidate.example) {
         (Some(scenario), None, None) => {
             let input: ScenarioInput = parse(scenario)?;
-            if input.boxes.len() > MAX_EVAL_BODIES {
+            if input.boxes.len().saturating_add(input.platforms.len()) > MAX_EVAL_BODIES {
                 return Err(body_limit());
             }
             Simulation::new(Scenario::from(input)).map_err(|e| physics_error(&e))
@@ -136,7 +174,7 @@ fn build(candidate: CandidateInput) -> Result<Simulation, ToolError> {
 fn body_limit() -> ToolError {
     ToolError::new(
         "limit_exceeded",
-        format!("at most {MAX_EVAL_BODIES} bodies per candidate"),
+        format!("at most {MAX_EVAL_BODIES} boxes plus platforms per candidate"),
     )
 }
 
@@ -191,8 +229,43 @@ pub(crate) fn evaluate(input: EvaluateInput) -> Result<Value, ToolError> {
                 ),
             ));
         }
+        let script = std::mem::take(&mut candidate.input_script);
+        if script.len() > MAX_SCRIPT_INPUTS {
+            return Err(rejected(
+                index,
+                ToolError::new(
+                    "limit_exceeded",
+                    format!("at most {MAX_SCRIPT_INPUTS} input changes per candidate"),
+                ),
+            ));
+        }
+        for (i, change) in script.iter().enumerate() {
+            change
+                .control()
+                .validate()
+                .map_err(|e| rejected(index, e))?;
+            if change.step >= steps || (i > 0 && script[i - 1].step >= change.step) {
+                return Err(rejected(
+                    index,
+                    ToolError::new(
+                        "invalid_arguments",
+                        "input_script steps must be strictly increasing, zero-based and less than steps",
+                    ),
+                ));
+            }
+        }
         let sim = build(candidate).map_err(|e| rejected(index, e))?;
-        work = work.saturating_add(sim.box_ids().count() as u64 * u64::from(steps));
+        if !script.is_empty() && sim.controller_state().is_none() {
+            return Err(rejected(
+                index,
+                ToolError::new("no_controller", "input_script requires a controller"),
+            ));
+        }
+        let bodies = sim.box_ids().count() + sim.platform_states().len();
+        if bodies > MAX_EVAL_BODIES {
+            return Err(rejected(index, body_limit()));
+        }
+        work = work.saturating_add(bodies as u64 * u64::from(steps));
         if work > MAX_EVAL_BODY_STEPS {
             return Err(rejected(
                 index,
@@ -202,16 +275,17 @@ pub(crate) fn evaluate(input: EvaluateInput) -> Result<Value, ToolError> {
                 ),
             ));
         }
-        prepared.push((label, sim));
+        prepared.push((label, sim, script));
     }
 
     let mut results = Vec::with_capacity(prepared.len());
     let mut scores = Vec::with_capacity(prepared.len());
-    for (index, (label, mut sim)) in prepared.into_iter().enumerate() {
-        let (report, error) = match (SimulationTools { sim: &mut sim }).step(StepInput { steps }) {
-            Ok(report) => (report, None),
-            Err(mut error) => (error.data.take().unwrap_or_else(|| json!({})), Some(error)),
-        };
+    for (index, (label, mut sim, script)) in prepared.into_iter().enumerate() {
+        let (report, error) =
+            match (SimulationTools { sim: &mut sim }).step_script(StepInput { steps }, &script) {
+                Ok(report) => (report, None),
+                Err(mut error) => (error.data.take().unwrap_or_else(|| json!({})), Some(error)),
+            };
         let mut final_max_speed = 0.0f32;
         let mut final_max_center_y = f32::NEG_INFINITY;
         for id in sim.box_ids() {
@@ -234,11 +308,12 @@ pub(crate) fn evaluate(input: EvaluateInput) -> Result<Value, ToolError> {
         let mut result = json!({
             "index": index,
             "label": label,
-            "bodies": sim.box_ids().count(),
+            "bodies": sim.box_ids().count() + sim.platform_states().len(),
             "status": if error.is_some() { "fault" } else if score.is_some() { "ok" } else { "nonfinite_metric" },
             "score": score,
             "metrics": metrics,
             "diagnostics": diagnostics_json(&sim.diagnostics()),
+            "final_state": (SimulationTools { sim: &mut sim }).state(true),
         });
         if let Some(error) = error {
             result["error"] = json!({ "code": error.code, "message": error.message });
@@ -275,6 +350,7 @@ pub(crate) fn evaluate(input: EvaluateInput) -> Result<Value, ToolError> {
             "steps": MAX_EVAL_STEPS,
             "bodies_per_candidate": MAX_EVAL_BODIES,
             "body_steps": MAX_EVAL_BODY_STEPS,
+            "input_changes_per_candidate": MAX_SCRIPT_INPUTS,
         },
         "ranking": ranking,
         "best": best,

@@ -1,7 +1,7 @@
 # flex-scene
 
 Formato declarativo de escena (AG-20). Un archivo `*.scene.json` describe el
-mundo, el suelo, las cajas y las uniones, y se convierte de forma explícita
+mundo, el suelo, las cajas, las plataformas y las uniones, y se convierte de forma explícita
 en `flex_physics::Scenario` y `Articulation`. La física conserva la
 autoridad: el crate solo lee, valida y construye; no abre archivos por su
 cuenta, no recarga en caliente y no requiere GPU.
@@ -24,6 +24,7 @@ cuenta, no recarga en caliente y no requiere GPU.
 | `friction.scene.json` | Izquierda rugosa, derecha sin fricción, ambas a 2 m/s; overlay velocities. |
 | `two-link-chain.scene.json` | Dos bisagras con anclajes reales; overlay joints. |
 | `box-rain.scene.json` | 48 cajas, carga comparativa de contactos/solver, dentro del límite live de 64. |
+| `prototype-level.scene.json` | Jugador, caja empujable y cuatro plataformas; tres saltos hasta la meta, con foso. |
 
 Los ejemplos no cambian el arranque. La carga se valida y construye antes
 de sustituir el mundo, fuera del render y los pasos físicos; conserva pausa
@@ -138,7 +139,81 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   marco fijo en el origen; deben ser distintos. `id` es opcional y comparte
   espacio de nombres con los cuerpos. `contacts_enabled` vale `true` por
   defecto. Se insertan en el orden del archivo.
+- `platforms` es un array opcional de cajas estáticas: `center`,
+  `half_extents`, `angle_z`, `friction`, `restitution` e `id` opcional.
+  Los valores omitidos usan `PlatformSpec::default()`; los ids comparten
+  espacio de nombres con cuerpos y uniones, pero no son cuerpos dinámicos
+  ni extremos válidos de uniones.
+- `player` es opcional y exige `body`, el id de una caja en `bodies`.
+  Los parámetros opcionales usan `ControllerSpec::default()`: `max_speed`
+  5 m/s, `acceleration` 40 m/s², `air_acceleration` 15 m/s², `jump_speed`
+  6 m/s y `ground_normal_min_y` 0.7. Velocidades y aceleraciones deben ser
+  finitas y no negativas; el umbral de normal está en [0, 1]. La física
+  bloquea las rotaciones del jugador y aplica los controles por paso fijo;
+  el salto exige un flanco de pulsación estando apoyado.
+- `gameplay` es opcional, requiere un jugador válido y contiene `goal`
+  (`center`, `half_extents` positivos) y `kill_y` finito. Todos los vectores
+  tienen tres componentes y los números deben ser representables en f32.
 - No hay paso de tiempo, mallas, materiales ni extensiones en v1.
+
+### API de gameplay (TASK-028)
+
+`Scene::player() -> Option<BoxId>` resuelve el jugador;
+`Scene::gameplay() -> Option<&Gameplay>` devuelve las reglas opcionales.
+`Gameplay` expone `goal: Goal` (con `center` y `half_extents`) y `kill_y`.
+`Gameplay::evaluate(&Simulation) -> Outcome` solo lee el centro físico
+actual: devuelve `Lost` si Y < `kill_y`, `Won` si el centro está dentro
+del AABB de la meta (fronteras incluidas en X/Y/Z), o `Playing` en otro
+caso. La derrota tiene prioridad si ambas regiones se solapan.
+No se comprueba el volumen de la caja ni se conserva un estado terminal:
+el host decide cuándo detener el nivel o reiniciarlo. Debe usarse con una
+simulación que contenga el jugador de la escena, normalmente creada por
+`Scene::build`; una caja ausente produce un fallo explícito (`panic`).
+Las escenas anteriores siguen sin jugador, gameplay ni plataformas.
+
+### Nivel jugable: medidas headless — 2026-11-29
+
+Base `d3f78b3c3b0a23c8b703f746c6228219941ae625` más los cambios
+de escena de TASK-028 de esta revisión; perfil `test` (debug), sin features
+adicionales. Toolchain `+1.99.1-x86_64-pc-windows-msvc` (rustc
+`58cf8f9c3`), Windows 11 Pro `10.0.26300`, Ryzen 9 5950X.
+Rapier `3406750a38286a0d3c7d0f4be2f9d53153e81d90` con
+`friction-harness/solver-final.patch`; huella del diff local
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06` (`git diff --binary HEAD |
+git hash-object --stdin`). Sin GPU. Comandos:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml -- --nocapture
+cargo +1.99.1-x86_64-pc-windows-msvc check --locked --all-targets --manifest-path crates\agent\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc check --locked --all-targets
+```
+
+`prototype-level` usa semilla 0, gravedad -9.81 m/s², pasos de 1/60 s,
+dos cajas y cuatro plataformas, con superficies a Y=0, 1, 2 y 3 m.
+El suelo central solo cubre X=[-1, 1]; los huecos permiten caer bajo
+`kill_y=-3`. El inicio y la meta, incluidos los semiextensos del jugador,
+quedan dentro de la cámara fija de 1280×720: X≈[-7.11, 7.11], Y=[-2, 6].
+
+La secuencia usa índices de paso desde cero: `move_x=1` en [30, 78),
+[110, 155) y desde 180; cero en los demás. `jump=true` únicamente en
+48, 115 y 185. **Alcanza `Won` tras 230 pasos (3.8333 s), con tres
+saltos**, en el centro [5.6493297, 4.233248, 0] m. La meta se alcanza
+en el aire: es una región, no exige aterrizar. Se comprueba el encuadre
+de la caja del jugador tras cada paso hasta ganar. La velocidad lineal
+máxima muestreada de ambas cajas es 7.444939 m/s (límite ≤50);
+Z absoluto máximo 0 m (límite ≤1 mm), todos los estados finitos y sin
+fallos físicos. El control sigue interactuando con la caja empujable.
+
+En otro mundo recién construido, sin controles, permanece `Playing`
+en los 600 pasos (10 s). El ensayo de galería mide un solape AABB
+respecto a Y=0 de 0.042826 mm y velocidad máxima 0.000071 m/s en ese
+reposo; no son mediciones de contactos de las plataformas. Caminar a
+la izquierda sin saltar produce `Lost` tras 66 pasos (1.1 s).
+Las 13 pruebas del crate pasan, incluidos esquema, compatibilidad,
+referencias, límites y fronteras de gameplay. Una ejecución por ensayo;
+no se midieron precisión de contactos durante los saltos, coste CPU/GPU,
+facilidad de control humano, otras relaciones de aspecto ni estabilidad
+prolongada. Los tests de gameplay no sustituyen la validación visual del host.
 
 ### Limitación de bloqueos y uniones
 
@@ -163,7 +238,7 @@ pasos sin fallo en ese ejemplo; la estabilidad medida de la cadena está en
 | `invalid_value` | Valor fuera de rango, no finito o no representable en f32, o campo obligatorio ausente. |
 | `invalid_id`, `reserved_id`, `duplicate_id` | Identificador inválido, `world` o repetido. |
 | `unknown_body`, `self_joint` | Referencia a un cuerpo inexistente o unión de un cuerpo consigo mismo. |
-| `limit_exceeded` | Más de 1000 cuerpos o 1000 uniones; se informa solo. |
+| `limit_exceeded` | Más de 1000 cuerpos, 1000 uniones o 1000 plataformas. |
 | `physics_rejected` | `Scene::build` falló al crear la simulación. |
 
 Los errores semánticos se acumulan (hasta 100) en orden de documento. El

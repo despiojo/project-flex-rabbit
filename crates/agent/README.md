@@ -31,7 +31,8 @@ suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
 | `sim_load_scene` | Valida una escena `flex-scene` v1 (`scene`) o un ejemplo incorporado (`example`) y sustituye la simulación por su `Scenario` y sus uniones. |
 | `sim_reset` | Reconstruye el escenario (o la escena cargada, con sus uniones) y elimina cajas añadidas y fallos. |
 | `sim_step` | Avanza N pasos fijos (máx. 36.000) y devuelve penetración máxima, \|Z\| máximo, velocidad máxima y diagnósticos. |
-| `sim_state` | Diagnósticos, suelo y estado de cada caja. |
+| `sim_control` | Fija la entrada horizontal y salto del jugador, sin avanzar física (headless y live). |
+| `sim_state` | Diagnósticos, suelo, plataformas, controlador y estado de cada caja. |
 | `sim_add_box` | Añade una caja dinámica restringida al plano XY (máx. 1.000 cajas). |
 | `sim_configure` | Cambia gravedad, paso fijo o iteraciones; valida todo antes de aplicar. |
 | `sim_set_box_properties` | Cambia material, amortiguación o CCD de una caja. |
@@ -51,7 +52,8 @@ Los fallos de herramienta devuelven `isError: true` y
 `structuredContent.error.code`: `invalid_arguments`, `invalid_configuration`,
 `unknown_box`, `limit_exceeded`, `recording_invalidated`, `invalid_state`,
 `invalid_scene` o `unknown_example` (`sim_evaluate` añade
-`unsupported_objective`).
+`unsupported_objective`). `sim_control` y los scripts de evaluación sin
+controlador devuelven `no_controller`.
 Si `sim_step` falla, el error incluye en `data` las métricas hasta el paso
 fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
 -32601, -32602).
@@ -59,6 +61,61 @@ fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
 Unidades: metros, segundos y radianes; cuaterniones `[x, y, z, w]`; la cara
 superior del suelo está en Y=0. Los ids de caja son índices en orden de
 creación. Las herramientas no hacen E/S de ficheros ni red.
+
+## Plataformas y control del jugador (TASK-031)
+
+`sim_create` admite `platforms` (predeterminado `[]`) y `controller`
+(predeterminado `null`, opt-in). Ejemplo:
+
+```json
+{
+  "boxes": [{ "center": [0, 0.5, 0], "friction": 0 }],
+  "floor_friction": 0,
+  "platforms": [{ "center": [8, 1, 0] }],
+  "controller": { "body": 0 }
+}
+```
+
+Cada plataforma es una caja estática: `center` (predeterminado `[0,1,0]`),
+`half_extents` (`[1,0.25,0.5]`, componentes > 0), `angle_z` (0 rad),
+`friction` (0.5, ≥ 0) y `restitution` (0, entre 0 y 1). Máximo 1.000
+plataformas headless, 64 live; el límite de cajas dinámicas sigue siendo
+1.000/64 respectivamente.
+
+El controlador referencia `body`, índice de una caja del escenario
+(predeterminado 0, no una plataforma). Parámetros predeterminados:
+`max_speed: 5` m/s, `acceleration: 40` y `air_acceleration: 15` m/s²,
+`jump_speed: 6` m/s, `ground_normal_min_y: 0.7`. Velocidades y aceleraciones
+deben ser finitas y ≥ 0; el umbral de normal debe estar entre 0 y 1.
+La física bloquea la rotación de esa caja. Valores inválidos devuelven
+`invalid_configuration` sin sustituir el mundo; campos desconocidos/tipos
+incorrectos, `invalid_arguments`.
+
+`sim_control` exige ambos campos: `{"move_x": 1, "jump": false}`.
+`move_x` debe ser finito y estar entre -1 y 1: MCP rechaza valores fuera
+de rango (`invalid_arguments`), no los recorta ni los neutraliza. Sin
+controlador devuelve `no_controller`; los errores de la física se propagan.
+La entrada permanece hasta el siguiente comando y se aplica en cada paso
+fijo. `jump` es estado mantenido: solo salta en el flanco de pulsación
+estando apoyado; mantenerlo no repite el salto ni lo encola al aterrizar.
+Para repetir, libera, avanza al menos un paso y vuelve a pulsar.
+
+`sim_state`, los comandos que devuelven estado y el informe de `sim_step`
+incluyen `platforms: [{id, pose, half_extents, collider}]` y
+`controller: {spec, input: {move_x, jump}, grounded, jumps}` (o `null`).
+`include_boxes: false` solo omite las cajas, no estas dos propiedades.
+`grounded` describe los contactos del último paso, no una predicción.
+Los índices de plataformas son independientes de los de cajas; ambos
+siguen el orden del escenario. `sim_reset` restaura plataformas, entrada
+neutral, cero saltos y `grounded: false` hasta avanzar física.
+
+Live usa el mismo comando a través de la pipe existente y lo aplica en el
+límite seguro del host; no requiere pausa para fijar entrada. Para ensayos
+reproducibles, pausa y avanza con `sim_step`. Record/replay siguen siendo
+solo headless: `sim_control` se registra en orden con los pasos, y la base
+`initial_scenario` conserva plataformas y controlador. El esquema sigue
+siendo 1; grabaciones antiguas sin estos campos usan los valores neutros.
+El estado/hash final ahora incluye plataformas y controlador.
 
 ## Escenas declarativas (`sim_load_scene`, AG-24)
 
@@ -108,6 +165,12 @@ mismo. Entrada:
 - Cada candidato tiene exactamente uno de `scenario` (argumentos de
   `sim_create`), `scene` (documento flex-scene v1) o `example`, y un `label`
   opcional (≤ 64 caracteres). `steps` (predeterminado 600) es común.
+- `input_script` opcional contiene cambios completos
+  `{step, move_x, jump}`: hasta 3.600 entradas, pasos base cero estrictamente
+  crecientes y menores que `steps`, aplicados antes de avanzar ese paso.
+  Los valores siguen el contrato de `sim_control` y permanecen hasta el
+  siguiente cambio; sin script la entrada es neutral. Un script no vacío
+  requiere controlador (`no_controller`, con `data.candidate_index`).
 - Métricas: `max_penetration_m`, `max_abs_z_m` y `max_speed_mps` (las de
   `sim_step` sobre toda la ejecución), `final_max_speed_mps` (velocidad
   lineal máxima tras el último paso) y `final_max_center_y_m` (Y máxima de
@@ -120,10 +183,13 @@ mismo. Entrada:
   candidato incluye `rank`; `best` es el primero puntuado o `null`.
 - La respuesta repite el objetivo y su regla, `steps`, `body_steps`
   (Σ cuerpos×pasos), los límites y, por candidato (en el orden de entrada),
-  `index`, `label`, `bodies`, `metrics` y `diagnostics`.
+  `index`, `label`, `bodies`, `metrics`, `diagnostics` y `final_state`
+  (cajas, plataformas y controlador). El estado final permite inspeccionar
+  la posición del jugador y sus saltos; no añade objetivos de victoria.
 
-Límites: 1–16 candidatos, 1–3.600 pasos, 256 cuerpos por candidato y
-Σ cuerpos×pasos ≤ 1.000.000. Antes de simular se validan y construyen todos
+Límites: 1–16 candidatos, 1–3.600 pasos, 256 cajas más plataformas por
+candidato y Σ (cajas+plataformas)×pasos ≤ 1.000.000 (el suelo no cuenta).
+Antes de simular se validan los scripts y se construyen todos
 los candidatos; cualquier rechazo cancela la llamada entera sin trabajo:
 `limit_exceeded`, `invalid_arguments` (campos desconocidos, tipos, uno y solo
 uno de los orígenes), `unsupported_objective`, `invalid_configuration`
@@ -131,10 +197,61 @@ uno de los orígenes), `unsupported_objective`, `invalid_configuration`
 `invalid_scene` (errores en `data.details.errors`). Los errores de un
 candidato llevan `data.candidate_index`.
 
+Ejemplo de playtest: después de crear un candidato con controlador,
+`"input_script": [{"step":0,"move_x":0,"jump":false},
+{"step":60,"move_x":1,"jump":true},
+{"step":61,"move_x":1,"jump":false}]`, con `steps: 120`, deja reposar un
+segundo, salta mientras avanza y libera salto en el siguiente paso.
+No se registra este script en la grabación activa: la evaluación es
+aislada; para grabar el ensayo usa `sim_control`/`sim_step`.
+
 Aislamiento: cada candidato usa una `Simulation` nueva; el mundo del
 servidor, su escena base y la grabación activa no cambian, y la llamada no se
 graba ni la invalida. Live responde `unsupported_live_tool` y no la anuncia,
 porque bloquearía el bucle de frames.
+
+### Evidencia del control y replay — 2026-11-29
+
+Revisión base `d3f78b3c3b0a23c8b703f746c6228219941ae625` más los cambios MCP
+TASK-031 de este commit. Perfil debug, sin features adicionales,
+Rust `1.99.1` (`58cf8f9c3`), host `x86_64-pc-windows-msvc`, Windows 11 Pro
+10.0.26300 (build 26300), AMD Ryzen 9 5950X. Rapier base
+`3406750a38286a0d3c7d0f4be2f9d53153e81d90` con
+`friction-harness\solver-final.patch`; huella Git del diff binario
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06`. Ensayos headless sin GPU;
+no se midieron tiempos ni rendimiento.
+
+Comandos reproducibles:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml --test protocol player_control_moves_jumps_on_edges_and_replays_exactly -- --nocapture
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml --test protocol evaluate_player_script_matches_commands_without_touching_world_or_recording -- --nocapture
+```
+
+Ambos usan el escenario del ejemplo anterior, semilla 0, gravedad
+`[0,-9.81,0]`, 8 iteraciones, paso 1/60 s y controlador predeterminado.
+El primer ensayo deja reposar 60 pasos y mantiene avance+salto otros 120:
+X tras 180 pasos (3 s) = 6.500006 m, apoyado y detenido contra el lateral
+de la plataforma (umbral del test: X entre 6.49 y 6.51 m,
+|velocidad X| < 0.001 m/s), un solo salto mientras se mantiene pulsado.
+Tras liberar/avanzar/pulsar/avanzar suma dos saltos. Dos replays de la
+grabación igualan exactamente el estado y el hash `6726676f39e5d615`.
+
+El segundo ensayo usa el script de 120 pasos descrito arriba (2 s):
+penetración máxima del suelo 0.0000168681 m, deriva Z máxima 0 m,
+velocidad máxima 6.2861924 m/s y un salto. Dos evaluaciones coinciden;
+el estado final coincide con ejecutar los mismos comandos manualmente,
+sin alterar mundo ni grabación del servidor.
+
+Límites: la penetración informada mide únicamente el suelo, no las
+plataformas ni pares caja-caja; no certifica la geometría de un nivel.
+No se validaron victoria/derrota, cámara, teclado, render ni determinismo
+entre máquinas/versiones. El test live valida el ejecutor autoritativo
+sin ventana; no constituye un playtest gráfico. La conversión de
+plataformas/jugador de escenas corresponde a `flex-scene`; esta evidencia
+usa `sim_create`, no certifica la integración paralela de ese formato.
+
+### Mediciones anteriores
 
 Medición (base `daed9c4` más este cambio, toolchain
 `1.99.1-x86_64-pc-windows-msvc`, `flex-mcp` release por stdio, tiempo total

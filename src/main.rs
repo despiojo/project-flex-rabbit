@@ -1,3 +1,4 @@
+mod input;
 mod pacing;
 mod render;
 mod scene;
@@ -24,6 +25,18 @@ use winit::{
 
 const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const RETRY_INTERVAL: Duration = Duration::from_millis(250);
+const DEFAULT_TITLE: &str = "Project Flex Rabbit — Vulkan baseline";
+
+fn gameplay_title(outcome: Option<flex_scene::Outcome>) -> &'static str {
+    match outcome {
+        None => DEFAULT_TITLE,
+        Some(flex_scene::Outcome::Playing) => {
+            "Project Flex Rabbit — Alcanza la meta verde | R: reiniciar"
+        }
+        Some(flex_scene::Outcome::Won) => "Project Flex Rabbit — ¡Meta alcanzada! | R: reiniciar",
+        Some(flex_scene::Outcome::Lost) => "Project Flex Rabbit — Caíste | R: reiniciar",
+    }
+}
 
 pub enum AppEvent {
     RendererError(String),
@@ -32,10 +45,12 @@ pub enum AppEvent {
 }
 
 struct App {
+    held_keys: input::HeldKeys,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(windows)]
     agent_pipe: Option<flex_agent::pipe::Listener>,
     window: Option<Arc<Window>>,
+    window_title: &'static str,
     renderer: Option<Renderer>,
     scene: Option<PhysicalScene>,
     scene_file: Option<scene_file::SceneFile>,
@@ -341,6 +356,17 @@ impl App {
                 }],
             )
         };
+        let title = gameplay_title(
+            self.scene
+                .as_ref()
+                .and_then(PhysicalScene::gameplay_outcome),
+        );
+        if title != self.window_title
+            && let Some(window) = &self.window
+        {
+            window.set_title(title);
+            self.window_title = title;
+        }
         self.collect_physics_samples();
         let profiling = self.tools.as_ref().is_some_and(ToolsOverlay::is_enabled);
         let frame_seconds = profiling
@@ -496,7 +522,7 @@ impl App {
             return;
         };
         let command = match key {
-            Key::Named(NamedKey::Space) => Some('p'),
+            Key::Named(NamedKey::Space) if !scene.has_controller() => Some('p'),
             Key::Character(c) if c.eq_ignore_ascii_case("p") => Some('p'),
             Key::Character(c) if c.eq_ignore_ascii_case("r") => Some('r'),
             Key::Character(c) if c.eq_ignore_ascii_case("s") => Some('s'),
@@ -586,7 +612,7 @@ impl ApplicationHandler<AppEvent> for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("Project Flex Rabbit — Vulkan baseline")
+            .with_title(DEFAULT_TITLE)
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let window = match event_loop.create_window(attrs) {
             Ok(window) => Arc::new(window),
@@ -614,7 +640,7 @@ impl ApplicationHandler<AppEvent> for App {
                     scene.set_profiling(self.start_tools);
                     scene.resume_clock(Instant::now());
                     eprintln!(
-                        "Controles: F1 herramientas, F2 medición 300 s, Espacio/P pausa, S paso en pausa, R reset, N añadir caja, Escape salir"
+                        "Controles: A/D o flechas mover jugador, Espacio saltar (sin jugador: pausa), P pausa, F1 herramientas, F2 medición 300 s, S paso en pausa, R reset, N añadir caja, Escape salir"
                     );
                 }
                 window.request_redraw();
@@ -717,9 +743,23 @@ impl ApplicationHandler<AppEvent> for App {
                 self.finish_pacing(Instant::now(), "window_closed");
                 event_loop.exit();
             }
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state.is_pressed() && !event.repeat =>
-            {
+            WindowEvent::Focused(false) => {
+                self.held_keys.clear();
+                if let Some(scene) = &mut self.scene {
+                    scene.set_player_input(self.held_keys.control_input());
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if self
+                    .held_keys
+                    .update(event.physical_key, event.state.is_pressed(), consumed)
+                    && let Some(scene) = &mut self.scene
+                {
+                    scene.set_player_input(self.held_keys.control_input());
+                }
+                if !event.state.is_pressed() || event.repeat {
+                    return;
+                }
                 if event.logical_key == Key::Named(NamedKey::F2) {
                     self.toggle_pacing(Instant::now());
                     window.request_redraw();
@@ -914,10 +954,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let mut app = App {
+        held_keys: input::HeldKeys::default(),
         proxy: event_loop.create_proxy(),
         #[cfg(windows)]
         agent_pipe,
         window: None,
+        window_title: DEFAULT_TITLE,
         renderer: None,
         scene,
         scene_file,

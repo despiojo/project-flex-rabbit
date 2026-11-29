@@ -6,6 +6,8 @@ use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, event_loop::EventLoopProxy, window::Window};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const PLAYER_COLOR: [f32; 4] = [1.0, 0.8, 0.12, 1.0];
+pub const PLATFORM_COLOR: [f32; 4] = [0.4, 0.25, 0.65, 1.0];
 
 /// World-space box pose in metres; rotation is a unit quaternion in x/y/z/w order.
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +15,7 @@ pub struct BoxPose {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
     pub half_extents: [f32; 3],
+    pub color: Option<[f32; 4]>,
 }
 
 /// A world-space debug segment with a linear RGBA color.
@@ -29,6 +32,7 @@ impl Default for BoxPose {
             position: [0.0, 2.0, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             half_extents: [0.5; 3],
+            color: None,
         }
     }
 }
@@ -591,6 +595,7 @@ impl Renderer {
             position: [0.0, -0.15, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             half_extents: [6.0, 0.15, 2.0],
+            color: None,
         });
         objects.push(Instance::new(
             Mat4::from_scale_rotation_translation(
@@ -617,11 +622,11 @@ impl Renderer {
                     orientation,
                     Vec3::from_array(pose.position),
                 ),
-                if index % 2 == 0 {
+                pose.color.unwrap_or(if index % 2 == 0 {
                     [0.95, 0.31, 0.08, 1.0]
                 } else {
                     [0.08, 0.42, 0.95, 1.0]
-                },
+                }),
             ));
         }
         let mut line_vertices = Vec::with_capacity(debug_lines.len() * 2);
