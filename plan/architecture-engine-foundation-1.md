@@ -147,9 +147,26 @@ measurements are in `crates\scene\README.md`. Bounce transient floor overlap
 is 52.56 mm even with CCD: a visual demo, not TEST-004 acceptance evidence.
 No GPU performance or long-run stability claim is made.
 Joints on boxes with the default Z translation lock
-are documented as divergent, not rejected. Later dependent steps: an MCP
-resource or tool in `crates\agent`, a `--scene` application option, and
-AG-21 hot reload.
+are documented as divergent, not rejected. Later dependent step: an MCP
+resource or tool in `crates\agent`.
+
+### Scene file loading and hot reload (AG-21)
+
+AG-21 is implemented (2026-11-29): opt-in `--scene PATH` startup loading
+and `--watch-scene` content polling (250 ms) with 250 ms debounce, without
+new dependencies. Both use the gallery's explicit transactional replacement
+at the EventLoop command boundary, preserving pause, renewing inspector IDs,
+and rebuilding geometry, materials, locks and joints. R restarts the last
+valid in-memory document. Invalid input leaves the world unchanged and emits
+JSON errors with stable codes and JSON Pointer paths to stderr and inspector
+warnings. The host retains its 64-box cap. Polling continues while paused or
+hidden, but bounded synchronous reads can delay the event loop on slow files.
+Root tests pass (31 unit tests), and all-target clippy passes with warnings
+denied. A Vulkan integration regression verifies startup loading, paused
+reload, unchanged state after rejection, recovery, and no reload without
+the watcher; both application processes are closed. Commands and measured
+limits are recorded in `crates\scene\README.md`. No maximum reload latency
+or GPU performance claim is made.
 
 ### Live engine control (AG-10/11)
 

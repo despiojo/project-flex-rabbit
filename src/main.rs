@@ -1,6 +1,7 @@
 mod pacing;
 mod render;
 mod scene;
+mod scene_file;
 
 use std::{
     sync::Arc,
@@ -37,6 +38,7 @@ struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     scene: Option<PhysicalScene>,
+    scene_file: Option<scene_file::SceneFile>,
     tools: Option<ToolsOverlay>,
     start_tools: bool,
     ui_deadline: Option<Instant>,
@@ -732,7 +734,32 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.complete_pacing_if_due(Instant::now());
+        let now = Instant::now();
+        self.complete_pacing_if_due(now);
+        // This is the same event-loop command boundary used by inspector/IPC
+        // commands, never inside physics advancement or painting.
+        if let Some(source) = &mut self.scene_file
+            && let Some(parsed) = source.poll(now)
+            && let Some(scene) = &mut self.scene
+        {
+            let loaded = scene.load_file_result(source.path(), parsed, now);
+            if !self.visible || self.surface_occluded {
+                scene.suspend_clock();
+            }
+            if loaded && let Some(probe) = &mut self.pacing {
+                probe.scenario_changed(now);
+            }
+            self.next_frame = None;
+            if self.visible
+                && let Some(window) = &self.window
+            {
+                window.request_redraw();
+            }
+        }
+        let watch_deadline = self
+            .scene_file
+            .as_ref()
+            .map(scene_file::SceneFile::deadline);
         if self
             .window
             .as_ref()
@@ -741,11 +768,11 @@ impl ApplicationHandler<AppEvent> for App {
             self.set_visible(false, Instant::now());
         }
         if !self.visible {
-            event_loop.set_control_flow(
-                self.pacing
-                    .as_ref()
-                    .map_or(ControlFlow::Wait, |p| ControlFlow::WaitUntil(p.deadline())),
+            let deadline = earliest(
+                self.pacing.as_ref().map(PacingProbe::deadline),
+                watch_deadline,
             );
+            event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
             return;
         }
         if self.retry_at.is_none()
@@ -763,17 +790,18 @@ impl ApplicationHandler<AppEvent> for App {
         if self.pacing.as_ref().is_some_and(|p| now >= p.deadline()) {
             self.complete_pacing_if_due(now);
             event_loop.set_control_flow(
-                redraw_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+                earliest(redraw_deadline, watch_deadline)
+                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
             );
             return;
         }
-        let deadline = match (
-            redraw_deadline,
-            self.pacing.as_ref().map(PacingProbe::deadline),
-        ) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let deadline = earliest(
+            earliest(
+                redraw_deadline,
+                self.pacing.as_ref().map(PacingProbe::deadline),
+            ),
+            watch_deadline,
+        );
         if let Some(deadline) = deadline {
             if now >= deadline {
                 self.retry_at = None;
@@ -788,7 +816,9 @@ impl ApplicationHandler<AppEvent> for App {
                 {
                     window.request_redraw();
                 }
-                event_loop.set_control_flow(ControlFlow::Wait);
+                event_loop.set_control_flow(
+                    watch_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+                );
             } else {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
             }
@@ -799,35 +829,26 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    let mut agent_pipe_name = None;
-    let mut renderer_probe = false;
-    let mut start_tools = false;
-    while let Some(arg) = args.next() {
-        if arg == "--agent-pipe" {
-            if agent_pipe_name.is_some() {
-                return Err("--agent-pipe duplicado".into());
-            }
-            agent_pipe_name = Some(args.next().ok_or("--agent-pipe requiere un nombre")?);
-        } else if arg == "--renderer-probe" {
-            renderer_probe = true;
-        } else if arg == "--tools" {
-            start_tools = true;
-        }
-    }
-    if renderer_probe && agent_pipe_name.is_some() {
-        return Err(
-            "--agent-pipe requiere la escena física; incompatible con --renderer-probe".into(),
-        );
-    }
+    let options = scene_file::Options::parse(std::env::args_os().skip(1))?;
+    let agent_pipe_name = options.agent_pipe;
+    let start_tools = options.tools;
     #[cfg(not(windows))]
     if agent_pipe_name.is_some() {
         return Err("--agent-pipe requiere Windows".into());
     }
-    let scene = if renderer_probe {
+    let mut scene = if options.renderer_probe {
         None
     } else {
         Some(PhysicalScene::new()?)
+    };
+    let scene_file = if let Some(path) = options.scene {
+        let (source, parsed) = scene_file::SceneFile::open(path, Instant::now());
+        if let Some(scene) = &mut scene {
+            scene.load_file_result(source.path(), parsed, Instant::now());
+        }
+        options.watch_scene.then_some(source)
+    } else {
+        None
     };
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
@@ -849,6 +870,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window: None,
         renderer: None,
         scene,
+        scene_file,
         tools: None,
         start_tools,
         ui_deadline: None,
@@ -872,6 +894,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(error.into());
     }
     Ok(())
+}
+
+fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// AG-12 precondition, checked before any window, GPU or clock access.

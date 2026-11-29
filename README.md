@@ -84,13 +84,43 @@ La carga conserva la pausa; **Restart example** o R restaura el JSON
 original, con sus dimensiones, materiales, locks y uniones. F1 oculta el
 inspector para observar la escena; F2 permite comparar el coste CPU y pacing.
 
-Los JSON editables están en `schemas\examples` y se incorporan al compilar:
-tras modificarlos hay que recompilar, no hay recarga en caliente.
+Los JSON de la galería están en `schemas\examples` y se incorporan al compilar:
+tras modificarlos hay que recompilar la galería. Para cargar un archivo externo
+y recargarlo sin recompilar, usa las opciones siguientes.
 Las descripciones indican qué observar y qué overlays activar. Las medidas
 y límites (incluido el solape transitorio del ejemplo de rebote) están en
 [`crates/scene/README.md`](crates/scene/README.md). No son un benchmark GPU.
 Record/Save y Reset to draft siguen guardando solo una configuración de caja,
 no el mundo declarativo; esas acciones abandonan la base de reinicio del ejemplo.
+
+### Archivo de escena y recarga opcional
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\stack.scene.json
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\stack.scene.json --watch-scene --tools
+```
+
+`--scene PATH` carga un documento `flex-scene` v1 al arrancar, mediante la
+misma sustitución explícita que la galería. `--watch-scene` requiere esa ruta
+y activa sondeo de contenido cada 250 ms, con debounce de 250 ms sin nuevos
+cambios observados. No se abre ningún watcher por defecto; sin esa opción
+solo se lee al arrancar. No se añade ninguna dependencia.
+
+La recarga se aplica en el límite de comandos del EventLoop, fuera del render
+y del avance físico, incluso en pausa o con la ventana oculta. Conserva la
+pausa, renueva los IDs del inspector y reconstruye geometría, materiales,
+locks y uniones. R reinicia la última escena válida cargada, sin releer el
+archivo. El watcher sigue asociado a la ruta original aunque se cargue un
+ejemplo de la galería; su próximo cambio válido sustituye ese ejemplo.
+
+Un archivo ausente, inválido o con más de 64 cajas no sustituye el mundo
+actual (al arrancar se conserva la escena base). Se emite una línea JSON en
+stderr con `file` y `errors`, cada error con `code`, `path` (JSON Pointer) y
+`message`; F1 muestra el mismo informe en los avisos del inspector. El mismo
+contenido rechazado no repite el error hasta otro cambio. Una carga válida
+borra el informe. Límite de lectura: 1 MiB más un byte para detectar exceso;
+las lecturas son síncronas, por lo que un archivo lento puede retrasar el
+EventLoop. `--scene` es incompatible con `--renderer-probe`.
 
 El escenario inicial usa física 3D con movimiento restringido a XY. El
 inspector modifica parámetros mediante comandos explícitos y permite dibujar

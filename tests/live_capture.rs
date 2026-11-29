@@ -110,6 +110,86 @@ fn decode_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
 
 #[test]
 #[ignore = "necesita Vulkan y un escritorio interactivo: cargo test --test live_capture -- --ignored"]
+fn scene_file_startup_and_paused_hot_reload_are_transactional() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("editable.scene.json");
+    let stderr = dir.path().join("stderr.jsonl");
+    let document = |count: usize| {
+        serde_json::to_vec(&json!({
+            "format": "flex-scene", "version": 1,
+            "bodies": (0..count).map(|i| json!({
+                "id": format!("box{i}"), "center": [i as f32 * 2.0, 3.0, 0.0]
+            })).collect::<Vec<_>>()
+        }))
+        .unwrap()
+    };
+    std::fs::write(&path, document(2)).unwrap();
+    let pipe = format!("flex-scene-test-{}", std::process::id());
+    let spawn = |watch: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"));
+        command.args(["--agent-pipe", &pipe, "--scene"]);
+        command.arg(&path);
+        if watch {
+            command.args(["--watch-scene", "--tools"]);
+        }
+        App(command
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap())
+    };
+    let state = || text(&request(&pipe, "sim_state", json!({})).unwrap(), 0);
+    let wait_for = |predicate: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !predicate() {
+            assert!(Instant::now() < deadline, "el estado live no llegó");
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let app = spawn(true);
+    wait_for(&|| request(&pipe, "sim_state", json!({})).is_ok());
+    request(&pipe, "sim_pause", json!({"paused": true})).unwrap();
+    assert_eq!(state()["box_count"], 2, "--scene carga al arrancar");
+    std::fs::write(&path, document(3)).unwrap();
+    wait_for(&|| state()["box_count"] == 3);
+    thread::sleep(Duration::from_millis(800));
+    let valid = state();
+    assert_eq!(valid["diagnostics"]["steps"], 0, "conserva la pausa");
+    std::fs::write(&path, br#"{"format":"flex-scene","version":2}"#).unwrap();
+    wait_for(&|| {
+        std::fs::read_to_string(&stderr)
+            .unwrap()
+            .contains("unsupported_version")
+    });
+    thread::sleep(Duration::from_millis(800));
+    assert_eq!(state(), valid, "el archivo inválido no cambia el mundo");
+    let reports = std::fs::read_to_string(&stderr).unwrap();
+    let errors: Vec<Value> = reports
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    assert_eq!(errors.len(), 1, "el mismo error no se repite");
+    assert_eq!(errors[0]["errors"][0]["code"], "unsupported_version");
+    assert_eq!(errors[0]["errors"][0]["path"], "/version");
+    std::fs::write(&path, document(4)).unwrap();
+    wait_for(&|| state()["box_count"] == 4);
+    thread::sleep(Duration::from_millis(800));
+    assert_eq!(state()["diagnostics"]["steps"], 0);
+    drop(app);
+
+    let app = spawn(false);
+    wait_for(&|| request(&pipe, "sim_state", json!({})).is_ok());
+    request(&pipe, "sim_pause", json!({"paused": true})).unwrap();
+    assert_eq!(state()["box_count"], 4);
+    std::fs::write(&path, document(5)).unwrap();
+    thread::sleep(Duration::from_millis(1000));
+    assert_eq!(state()["box_count"], 4, "sin watcher no hay recarga");
+    drop(app);
+}
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo: cargo test --test live_capture -- --ignored"]
 fn paused_live_capture_reads_back_rendered_color_and_depth() {
     let pipe = format!("flex-capture-test-{}", std::process::id());
     let _app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))

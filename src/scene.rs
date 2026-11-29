@@ -37,6 +37,8 @@ pub struct PhysicalScene {
     frame_seconds: Option<f64>,
     rendering_seconds: Option<f64>,
     active_scene_example: Option<String>,
+    active_scene_document: Option<flex_scene::Scene>,
+    scene_error_report: Option<String>,
     declarative_floor: bool,
 }
 
@@ -77,6 +79,8 @@ impl PhysicalScene {
             frame_seconds: None,
             rendering_seconds: None,
             active_scene_example: None,
+            active_scene_document: None,
+            scene_error_report: None,
             declarative_floor: false,
         })
     }
@@ -137,8 +141,14 @@ impl PhysicalScene {
     }
 
     pub fn reset(&mut self, now: Instant) -> Result<(), String> {
-        if let Some(id) = self.active_scene_example.clone() {
-            self.load_example(&id, now)
+        if let Some(document) = self.active_scene_document.clone() {
+            self.load_document(
+                document,
+                self.recorded.name.clone(),
+                self.active_scene_example.clone(),
+                now,
+            )
+            .map_err(|error| error.to_string())
         } else {
             self.reset_to(self.recorded.clone(), now)
         }
@@ -156,10 +166,27 @@ impl PhysicalScene {
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
+        self.load_document(scene, example.label.into(), Some(id.into()), now)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Explicit replacement shared by the gallery and the file command boundary.
+    /// All fallible work completes before the authoritative world is replaced.
+    pub fn load_document(
+        &mut self,
+        scene: flex_scene::Scene,
+        label: String,
+        example: Option<String>,
+        now: Instant,
+    ) -> Result<(), flex_scene::SceneError> {
         if scene.scenario().boxes.len() > MAX_BOXES {
-            return Err("El ejemplo supera el límite de 64 cajas".into());
+            return Err(flex_scene::SceneError {
+                code: flex_scene::ErrorCode::LimitExceeded,
+                path: "/bodies".into(),
+                message: "La aplicación admite como máximo 64 cajas".into(),
+            });
         }
-        let mut simulation = scene.build().map_err(|error| error.to_string())?;
+        let mut simulation = scene.build()?;
         let parameters = Parameters {
             gravity: simulation.gravity(),
             timestep_seconds: simulation.timestep_seconds() as f32,
@@ -173,7 +200,11 @@ impl PhysicalScene {
         let next_id = self
             .next_id
             .checked_add(count)
-            .ok_or("Se agotaron los IDs de cajas")?;
+            .ok_or_else(|| flex_scene::SceneError {
+                code: flex_scene::ErrorCode::LimitExceeded,
+                path: "/bodies".into(),
+                message: "Se agotaron los IDs de cajas".into(),
+            })?;
         let ids = simulation
             .box_ids()
             .enumerate()
@@ -184,18 +215,49 @@ impl PhysicalScene {
         self.ids = ids;
         self.next_id = next_id;
         self.recorded = flex_tools::Scenario {
-            name: example.label.into(),
+            name: label.clone(),
             seed: scene.scenario().seed,
             parameters: parameters.clone(),
         };
         self.parameters = parameters;
-        self.active_scene_example = Some(id.to_owned());
+        self.active_scene_example = example;
+        self.active_scene_document = Some(scene);
+        self.scene_error_report = None;
         self.declarative_floor = true;
         self.alpha = 1.0;
         self.physics_step_seconds = None;
         self.resume_clock(now);
-        self.set_notice(format!("Ejemplo cargado: {}", example.label));
+        self.set_notice(format!("Escena cargada: {label}"));
         Ok(())
+    }
+
+    pub fn report_scene_error(&mut self, report: String) {
+        self.scene_error_report = Some(report);
+    }
+
+    pub fn load_file_result(
+        &mut self,
+        path: &Path,
+        parsed: Result<flex_scene::Scene, crate::scene_file::ErrorReport>,
+        now: Instant,
+    ) -> bool {
+        let result = parsed.and_then(|document| {
+            let label = document
+                .name()
+                .map(str::to_owned)
+                .unwrap_or_else(|| path.display().to_string());
+            self.load_document(document, label, None, now)
+                .map_err(|error| crate::scene_file::ErrorReport::scene(path, vec![error]))
+        });
+        match result {
+            Ok(()) => true,
+            Err(report) => {
+                let report = report.json();
+                eprintln!("{report}");
+                self.report_scene_error(report);
+                false
+            }
+        }
     }
 
     pub fn single_step(&mut self) -> Result<(), String> {
@@ -333,6 +395,9 @@ impl PhysicalScene {
         if let Some(message) = &self.notice {
             warnings.push(message.clone());
         }
+        if let Some(report) = &self.scene_error_report {
+            warnings.push(report.clone());
+        }
         Ok(EngineSnapshot {
             paused: self.is_paused(),
             parameters: self.parameters.clone(),
@@ -411,6 +476,7 @@ impl PhysicalScene {
             }
             if replacing {
                 self.active_scene_example = None;
+                self.active_scene_document = None;
                 self.declarative_floor = false;
                 let scenario = self.simulation.scenario();
                 self.parameters.friction = scenario.floor_friction;
@@ -474,12 +540,14 @@ impl PhysicalScene {
                 validate_scenario(&scenario)?;
                 self.recorded = scenario;
                 self.active_scene_example = None;
+                self.active_scene_document = None;
             }
             Command::SaveScenario(scenario) => {
                 save_scenario(&self.recordings_dir, &scenario)?;
                 self.set_notice(format!("Escenario guardado: {}", scenario.name));
                 self.recorded = scenario;
                 self.active_scene_example = None;
+                self.active_scene_document = None;
             }
             Command::LoadScenario(name) => {
                 let scenario = load_scenario(&self.recordings_dir, &name)?;
@@ -532,6 +600,7 @@ impl PhysicalScene {
         self.parameters = scenario.parameters.clone();
         self.recorded = scenario;
         self.active_scene_example = None;
+        self.active_scene_document = None;
         self.declarative_floor = false;
         self.alpha = 0.0;
         self.resume_clock(now);
@@ -884,6 +953,64 @@ mod tests {
     use super::*;
     use flex_physics::STEP_SECONDS;
     use std::time::Duration;
+
+    #[test]
+    fn file_load_is_transactional_preserves_pause_and_restarts_last_valid_document() {
+        let now = Instant::now();
+        let path = Path::new("scene.json");
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.set_paused(true, now);
+        let document = flex_scene::parse(flex_scene::EXAMPLES[4].source.as_bytes()).unwrap();
+        assert!(scene.load_file_result(path, Ok(document.clone()), now));
+        assert!(scene.is_paused());
+        assert!(scene.active_scene_example.is_none());
+        assert_eq!(scene.simulation.joint_ids().count(), 2);
+        let ids = scene.ids.clone();
+        let initial = scene.simulation.scenario().clone();
+        let errors = flex_scene::parse(br#"{"format":"flex-scene","version":2}"#).unwrap_err();
+        assert!(!scene.load_file_result(
+            path,
+            Err(crate::scene_file::ErrorReport::scene(path, errors)),
+            now,
+        ));
+        let oversized = flex_scene::parse(
+            &serde_json::to_vec(&serde_json::json!({
+                "format": "flex-scene", "version": 1,
+                "bodies": (0..65).map(|i| serde_json::json!({"id": format!("box{i}")})).collect::<Vec<_>>()
+            })).unwrap(),
+        ).unwrap();
+        assert!(!scene.load_file_result(path, Ok(oversized), now));
+        assert_eq!(scene.ids, ids);
+        assert_eq!(scene.simulation.scenario(), &initial);
+        assert_eq!(scene.active_scene_document.as_ref(), Some(&document));
+        let report: serde_json::Value =
+            serde_json::from_str(scene.scene_error_report.as_ref().unwrap()).unwrap();
+        assert_eq!(report["errors"][0]["code"], "limit_exceeded");
+        assert_eq!(report["errors"][0]["path"], "/bodies");
+        assert!(
+            scene
+                .snapshot()
+                .unwrap()
+                .metrics
+                .warnings
+                .iter()
+                .any(|w| w.contains("limit_exceeded"))
+        );
+        scene.single_step().unwrap();
+        scene.add_box().unwrap();
+        scene.reset(now).unwrap();
+        assert!(scene.is_paused());
+        assert_eq!(scene.simulation.scenario(), &initial);
+        assert_eq!(scene.simulation.joint_ids().count(), 2);
+        assert!(scene.scene_error_report.is_none());
+        scene.set_paused(false, now);
+        assert!(scene.load_file_result(path, Ok(document), now));
+        assert!(!scene.is_paused());
+        scene
+            .apply(Command::Reset(scene.recorded.clone()), now)
+            .unwrap();
+        assert!(scene.active_scene_document.is_none());
+    }
 
     #[test]
     fn example_switch_and_restart_preserve_pause_geometry_joints_and_reject_stale_ids() {

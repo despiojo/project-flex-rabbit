@@ -56,8 +56,8 @@ Requiere un formato de escena más allá de cajas (DEP-008 del plan).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); aún no publicado en MCP ni cargable desde la aplicación | ✅ |
-| AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | watcher opcional | ⏳ |
+| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); galería y `--scene` en la aplicación; aún no publicado en MCP | ✅ |
+| AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | `--scene PATH`, `--watch-scene` opcional, debounce y sustitución transaccional en EventLoop; JSON en stderr/inspector | ✅ |
 | AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`; faltan escenarios guardados y esquema de escena | 🚧 |
 | AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
 | AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | herramientas por subsistema | ⏳ |
@@ -126,8 +126,8 @@ validan con el esquema y se simulan 600 pasos headless; medidas y límites
 en `crates/scene/README.md` (el rebote supera 5 mm de solape transitorio;
 no es evidencia de TEST-004 ni de rendimiento GPU).
 Las uniones sobre cajas con el bloqueo Z por
-defecto divergen (documentado, no rechazado). Pasos posteriores: recurso o
-herramienta MCP en `crates/agent`, `--scene` en la aplicación y AG-21.
+defecto divergen (documentado, no rechazado). Paso posterior: recurso o
+herramienta MCP en `crates/agent`.
 Detalles en [`crates/scene/README.md`](../crates/scene/README.md).
 
 ### Plugins nativos (AG-30)
@@ -145,6 +145,27 @@ sandbox (AG-31), no hay carga dinámica ni herramientas MCP de plugins
 (AG-34), y falta integrarlo en la aplicación y en `flex-mcp`, por lo que
 sigue 🚧. Tests, ejemplo `box_rain` y medidas en
 [`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
+
+### Recarga de archivos de escena (AG-21)
+
+La aplicación admite `--scene PATH` al inicio y `--watch-scene` opt-in,
+sin dependencias nuevas. Sondeo de contenido cada 250 ms y debounce de
+250 ms; también funciona en pausa y con la ventana oculta. La misma ruta
+explícita de sustitución que usa la galería construye/valida antes de cambiar
+el mundo en el límite de comandos del EventLoop, conservando pausa y renovando
+IDs. R reconstruye el último documento válido en memoria.
+Errores de lectura, validación, construcción o límite live de 64 cajas
+conservan el mundo actual; informe JSON `file`/`errors` con códigos estables,
+JSON Pointer y mensaje en stderr y los avisos del inspector. El mismo contenido
+no repite el rechazo y la siguiente carga válida limpia el informe.
+La lectura está acotada a 1 MiB más un byte, pero es síncrona: no se garantiza
+latencia máxima de recarga en disco lento.
+
+Validado el 2026-11-29: 31 pruebas unitarias raíz pasan y clippy
+`--all-targets -- -D warnings` sin warnings. La prueba live Vulkan comprueba
+arranque, recarga pausada, rechazo sin mutación, recuperación y ausencia de
+recarga sin watcher; cierra ambos procesos. Comandos y límites medidos en
+`crates/scene/README.md`. No se afirma rendimiento GPU ni estabilidad prolongada.
 
 ### Control live disponible (AG-10/11)
 
