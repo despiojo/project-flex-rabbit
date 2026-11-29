@@ -1,5 +1,6 @@
 //! `flex-scene validate <file>`: validates one scene file without a GPU or
-//! physics world. Prints a JSON report; exit 0 valid, 1 invalid, 2 usage/IO.
+//! physics world. Model references resolve relative to the scene file.
+//! Prints a JSON report; exit 0 valid, 1 invalid, 2 usage/IO.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -25,13 +26,19 @@ fn validate(path: &str) -> ExitCode {
         eprintln!("cannot read {path}: {e}");
         return ExitCode::from(2);
     }
-    let (report, code) = match flex_scene::parse(&data) {
+    let dir = std::path::Path::new(path)
+        .parent()
+        .unwrap_or(std::path::Path::new(""))
+        .to_path_buf();
+    let mut loader = |model: &str| flex_model::load_file(&dir.join(model));
+    let (report, code) = match flex_scene::parse_with_models(&data, &mut loader) {
         Ok(scene) => (
             serde_json::json!({
                 "valid": true,
                 "name": scene.name(),
                 "bodies": scene.body_ids().len(),
                 "joints": scene.joint_ids().len(),
+                "meshes": scene.scenario().static_meshes.len(),
             }),
             ExitCode::SUCCESS,
         ),

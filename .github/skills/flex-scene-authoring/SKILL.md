@@ -96,3 +96,19 @@ equivalente; `sim_reset` reconstruye las uniones de la escena cargada.
 La aplicación acepta `--scene PATH` y, opcionalmente, `--watch-scene` para
 recarga transaccional. La galería solo incluye ejemplos registrados
 explícitamente: añadir un JSON no lo incorpora automáticamente.
+
+## Modelos de Blender
+
+- Exporta glTF 2.0 `.glb` (+Y Up, *Apply Modifiers*, sin Draco) en un
+  subdirectorio del archivo de escena; referencia con `"model":
+  "models/x.glb"` y `"object": "NombreEnBlender"`.
+- Cuerpos `"shape": {"type": "mesh", ...}`: origen del objeto en su centro;
+  colisionan con la envolvente convexa. Geometría cóncava en `meshes`.
+- Usa sólidos cerrados: la cámara lateral no ve caras abiertas extruidas en Z.
+- Genera el recurso sin interfaz (el CLI MCP de Blender puede agotar el
+  tiempo):
+  `& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" --background --factory-startup --python script.py -- <dir>`.
+  Ejemplo: `schemas\examples\models\blender-demo.py`.
+- Valida con `flex-scene validate` (resuelve modelos) o `--scene`;
+  `sim_load_scene`, MCP y galería rechazan modelos (`model_unavailable`),
+  así que para headless usa `positions`/`triangles` en línea.

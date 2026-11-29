@@ -116,7 +116,12 @@ impl Observation {
     fn parse(&self, path: &Path) -> Result<flex_scene::Scene, ErrorReport> {
         match self {
             Self::Bytes(bytes) => {
-                flex_scene::parse(bytes).map_err(|errors| ErrorReport::scene(path, errors))
+                // Model references resolve relative to the scene file; the scene crate
+                // rejects absolute paths and `..` before calling the loader.
+                let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+                let mut loader = |model: &str| flex_model::load_file(&dir.join(model));
+                flex_scene::parse_with_models(bytes, &mut loader)
+                    .map_err(|errors| ErrorReport::scene(path, errors))
             }
             Self::IoError(message) => Err(ErrorReport {
                 file: path.into(),
@@ -255,5 +260,22 @@ mod tests {
         let (_, result) = SceneFile::open(path, Instant::now());
         let report = serde_json::to_value(result.unwrap_err()).unwrap();
         assert_eq!(report["errors"][0]["code"], "too_large");
+    }
+
+    #[test]
+    fn blender_models_resolve_next_to_the_scene_file() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/examples");
+        let (_, result) =
+            SceneFile::open(examples.join("blender-model.scene.json"), Instant::now());
+        let scene = result.unwrap();
+        assert_eq!(scene.scenario().static_meshes.len(), 1);
+        assert!(scene.scenario().boxes.iter().any(|b| b.mesh.is_some()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scene.json");
+        std::fs::copy(examples.join("blender-model.scene.json"), &path).unwrap();
+        let (_, result) = SceneFile::open(path, Instant::now());
+        let report = serde_json::to_value(result.unwrap_err()).unwrap();
+        assert_eq!(report["errors"][0]["code"], "model_unavailable");
     }
 }

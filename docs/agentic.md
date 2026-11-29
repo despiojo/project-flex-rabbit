@@ -65,8 +65,9 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 
 ### Etapa 2 — Escena y contenido editables por agentes
 
-El formato actual amplía los escenarios de una caja con ids y articulaciones
-revolute/spherical; todavía no admite mallas ni otros tipos de cuerpo.
+El formato actual amplía los escenarios de una caja con ids, articulaciones
+revolute/spherical, plataformas y mallas (en línea o importadas de Blender
+como glTF 2.0 mediante `crates/model`); no admite otros tipos de cuerpo.
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
@@ -131,8 +132,12 @@ y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
 suelo, cajas con id estable y uniones `revolute`/`spherical` entre cajas o
 `world`. `crates/scene` lo valida sin GPU, acumula errores con JSON Pointer y
 convierte explícitamente la escena en `Scenario` y `Articulation`; el CLI
-`flex-scene validate` imprime un informe JSON. Solo hay cajas; no hay paso de
-tiempo, mallas ni extensiones. No cambia `sim_create`, las grabaciones ni el
+`flex-scene validate` imprime un informe JSON. Los cuerpos son cajas o mallas
+(envolvente convexa) y `meshes` añade geometría estática cóncava; ambas
+pueden venir de un `.glb` de Blender, que solo resuelven `--scene` y
+`flex-scene validate` (MCP, `sim_load_scene` y galería aceptan solo mallas en
+línea; `sim_state` no informa de las mallas estáticas). No hay paso de
+tiempo ni extensiones. No cambia `sim_create`, las grabaciones ni el
 arranque. El inspector F1 ofrece seis ejemplos declarativos incorporados,
 con selector y carga explícita: caída base, torre, rebote, fricción, cadena y
 48 cajas. Cargar/reiniciar conserva pausa y reconstruye geometría y uniones

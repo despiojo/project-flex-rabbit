@@ -1,6 +1,11 @@
-use std::{sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+    time::Instant,
+};
 
 use bytemuck::{Pod, Zeroable};
+use flex_physics::MeshShape;
 use glam::{Mat4, Quat, Vec3};
 use wgpu::util::DeviceExt;
 use winit::{dpi::PhysicalSize, event_loop::EventLoopProxy, window::Window};
@@ -11,12 +16,15 @@ pub const PLATFORM_COLOR: [f32; 4] = [0.4, 0.25, 0.65, 1.0];
 pub const BOUNCE_PAD_COLOR: [f32; 4] = [1.0, 0.3, 0.08, 1.0];
 
 /// World-space box pose in metres; rotation is a unit quaternion in x/y/z/w order.
-#[derive(Clone, Copy, Debug)]
+/// With `mesh`, the triangles are drawn in body space at scale 1 and `half_extents`
+/// is informational only.
+#[derive(Clone, Debug)]
 pub struct BoxPose {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
     pub half_extents: [f32; 3],
     pub color: Option<[f32; 4]>,
+    pub mesh: Option<Arc<MeshShape>>,
 }
 
 /// A world-space debug segment with a linear RGBA color.
@@ -34,8 +42,44 @@ impl Default for BoxPose {
             rotation: [0.0, 0.0, 0.0, 1.0],
             half_extents: [0.5; 3],
             color: None,
+            mesh: None,
         }
     }
+}
+
+/// GPU copy of one physics mesh, flat-shaded as a non-indexed triangle list.
+struct MeshBuffer {
+    source: Weak<MeshShape>,
+    vertices: wgpu::Buffer,
+    vertex_count: u32,
+}
+
+/// Counts produced by `prepare_scene`; mesh draws reference instances after the boxes.
+struct SceneCounts {
+    boxes: u32,
+    lines: u32,
+    meshes: Vec<(usize, u32)>,
+}
+
+fn mesh_key(mesh: &Arc<MeshShape>) -> usize {
+    Arc::as_ptr(mesh) as usize
+}
+
+/// Duplicates vertices per triangle so each face gets one shade from its normal;
+/// both sides are lit because the pipeline does not cull.
+fn mesh_vertices(mesh: &MeshShape) -> Vec<Vertex> {
+    let light = Vec3::new(0.3, 0.8, 0.5).normalize();
+    let mut vertices = Vec::with_capacity(mesh.triangles.len() * 3);
+    for triangle in &mesh.triangles {
+        let [a, b, c] = triangle.map(|i| Vec3::from_array(mesh.positions[i as usize]));
+        let normal = (b - a).cross(c - a).normalize_or_zero();
+        let shade = 0.45 + 0.55 * normal.dot(light).abs();
+        vertices.extend([a, b, c].map(|p| Vertex {
+            position: p.to_array(),
+            shade,
+        }));
+    }
+    vertices
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,6 +268,7 @@ pub struct Renderer {
     indices: wgpu::Buffer,
     instances: wgpu::Buffer,
     instance_capacity: usize,
+    meshes: HashMap<usize, MeshBuffer>,
     lines: wgpu::Buffer,
     line_capacity: usize,
     camera: wgpu::Buffer,
@@ -455,6 +500,7 @@ impl Renderer {
             indices,
             instances,
             instance_capacity: 2,
+            meshes: HashMap::new(),
             lines,
             line_capacity: 2,
             camera,
@@ -591,13 +637,18 @@ impl Renderer {
         poses: &[BoxPose],
         floor: Option<BoxPose>,
         debug_lines: &[DebugLine],
-    ) -> Result<(u32, u32), String> {
+    ) -> Result<SceneCounts, String> {
         let mut objects = Vec::with_capacity(poses.len() + 1);
+        let mut mesh_objects = Vec::new();
+        let mut mesh_draws = Vec::new();
+        self.meshes
+            .retain(|_, buffer| buffer.source.strong_count() != 0);
         let floor = floor.unwrap_or(BoxPose {
             position: [0.0, -0.15, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             half_extents: [6.0, 0.15, 2.0],
             color: None,
+            mesh: None,
         });
         objects.push(Instance::new(
             Mat4::from_scale_rotation_translation(
@@ -609,7 +660,10 @@ impl Renderer {
         ));
         for (index, pose) in poses.iter().enumerate() {
             let orientation = Quat::from_array(pose.rotation);
-            let scale = Vec3::from_array(pose.half_extents) * 2.0;
+            let scale = match pose.mesh {
+                Some(_) => Vec3::ONE,
+                None => Vec3::from_array(pose.half_extents) * 2.0,
+            };
             if !orientation.is_finite()
                 || (orientation.length_squared() - 1.0).abs() > 0.001
                 || !Vec3::from_array(pose.position).is_finite()
@@ -618,7 +672,7 @@ impl Renderer {
             {
                 return Err("Pose de caja no finita o cuaternión no unitario".into());
             }
-            objects.push(Instance::new(
+            let instance = Instance::new(
                 Mat4::from_scale_rotation_translation(
                     scale,
                     orientation,
@@ -629,8 +683,51 @@ impl Renderer {
                 } else {
                     [0.08, 0.42, 0.95, 1.0]
                 }),
-            ));
+            );
+            match &pose.mesh {
+                Some(mesh) => {
+                    let key = mesh_key(mesh);
+                    if !self.meshes.contains_key(&key) {
+                        mesh.check(false)
+                            .map_err(|error| format!("Malla no dibujable: {error}"))?;
+                        let vertices = mesh_vertices(mesh);
+                        let vertex_count = u32::try_from(vertices.len())
+                            .map_err(|_| "Malla con demasiados vértices")?;
+                        let buffer =
+                            self.device
+                                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some("mesh vertices"),
+                                    contents: bytemuck::cast_slice(&vertices),
+                                    usage: wgpu::BufferUsages::VERTEX,
+                                });
+                        self.meshes.insert(
+                            key,
+                            MeshBuffer {
+                                source: Arc::downgrade(mesh),
+                                vertices: buffer,
+                                vertex_count,
+                            },
+                        );
+                    }
+                    mesh_objects.push(instance);
+                    mesh_draws.push(key);
+                }
+                None => objects.push(instance),
+            }
         }
+        let box_count = u32::try_from(objects.len()).map_err(|_| "Demasiadas cajas")?;
+        let meshes = mesh_draws
+            .into_iter()
+            .enumerate()
+            .map(|(offset, key)| {
+                u32::try_from(offset)
+                    .ok()
+                    .and_then(|offset| offset.checked_add(box_count))
+                    .map(|instance| (key, instance))
+                    .ok_or("Demasiadas mallas")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        objects.extend(mesh_objects);
         let mut line_vertices = Vec::with_capacity(debug_lines.len() * 2);
         for line in debug_lines {
             if !line
@@ -653,7 +750,6 @@ impl Renderer {
                 },
             ]);
         }
-        let instance_count = u32::try_from(objects.len()).map_err(|_| "Demasiadas cajas")?;
         let line_count = u32::try_from(line_vertices.len()).map_err(|_| "Demasiadas líneas")?;
         if objects.len() > self.instance_capacity {
             self.instance_capacity = objects.len().next_power_of_two();
@@ -671,7 +767,11 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.lines, 0, bytemuck::cast_slice(&line_vertices));
         }
-        Ok((instance_count, line_count))
+        Ok(SceneCounts {
+            boxes: box_count,
+            lines: line_count,
+            meshes,
+        })
     }
 
     fn encode_scene(
@@ -680,7 +780,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         camera: &wgpu::BindGroup,
-        (instance_count, line_count): (u32, u32),
+        counts: SceneCounts,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene pass"),
@@ -715,11 +815,16 @@ impl Renderer {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..INDICES.len() as u32, 0, 0..instance_count);
-        if line_count != 0 {
+        pass.draw_indexed(0..INDICES.len() as u32, 0, 0..counts.boxes);
+        for (key, instance) in counts.meshes {
+            let mesh = &self.meshes[&key];
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.draw(0..mesh.vertex_count, instance..instance + 1);
+        }
+        if counts.lines != 0 {
             pass.set_pipeline(&self.line_pipeline);
             pass.set_vertex_buffer(0, self.lines.slice(..));
-            pass.draw(0..line_count, 0..1);
+            pass.draw(0..counts.lines, 0..1);
         }
     }
 

@@ -159,6 +159,25 @@ borra el informe. Límite de lectura: 1 MiB más un byte para detectar exceso;
 las lecturas son síncronas, por lo que un archivo lento puede retrasar el
 EventLoop. `--scene` es incompatible con `--renderer-probe`.
 
+### Modelos de Blender
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\blender-model.scene.json
+```
+
+Las escenas cargadas con `--scene` pueden referenciar modelos glTF 2.0
+exportados desde Blender (*File > Export > glTF 2.0*, formato `.glb`, +Y Up,
+*Apply Modifiers*, sin Draco). Un cuerpo `"shape": {"type": "mesh", "model":
+"models/x.glb", "object": "Rock"}` colisiona con la envolvente convexa del
+objeto; una entrada de `meshes` es geometría estática y admite formas
+cóncavas (trimesh). Las rutas son relativas al archivo de escena y no pueden
+salir de su directorio. Los cuerpos dinámicos deben tener su origen en el
+centro del objeto. Usa sólidos cerrados: la cámara lateral no ve las
+superficies abiertas extruidas en Z. Se ignoran materiales, UV, texturas y
+animaciones; `--watch-scene` no detecta cambios en el `.glb`. Formato y
+medidas en [`crates/scene/README.md`](crates/scene/README.md), importador en
+[`crates/model/README.md`](crates/model/README.md).
+
 El escenario inicial usa física 3D con movimiento restringido a XY. El
 inspector modifica parámetros mediante comandos explícitos y permite dibujar
 colliders, contactos, velocidades, sueño y ejes de centros de masa. No hay joints en

@@ -26,6 +26,9 @@ cuenta, no recarga en caliente y no requiere GPU.
 | `box-rain.scene.json` | 48 cajas, carga comparativa de contactos/solver, dentro del límite live de 64. |
 | `prototype-level.scene.json` | Jugador, caja empujable y cuatro plataformas; `step_two` tiene restitución 0.7 y sirve de plataforma rebotadora. |
 
+`blender-model.scene.json` no forma parte de la galería porque referencia un
+modelo externo; se carga con `--scene` o `flex-scene validate`.
+
 Los ejemplos no cambian el arranque. La carga se valida y construye antes
 de sustituir el mundo, fuera del render y los pasos físicos; conserva pausa
 y renueva los IDs del inspector. R/**Restart example** reconstruye el JSON
@@ -154,7 +157,22 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
 - `gameplay` es opcional, requiere un jugador válido y contiene `goal`
   (`center`, `half_extents` positivos) y `kill_y` finito. Todos los vectores
   tienen tres componentes y los números deben ser representables en f32.
-- No hay paso de tiempo, mallas, materiales ni extensiones en v1.
+- Mallas (compatible hacia atrás): una caja puede usar `"shape": {"type":
+  "mesh", ...}` y colisiona con la envolvente convexa de sus triángulos
+  (no hay descomposición convexa); `meshes` es un array opcional de mallas
+  estáticas (trimesh, cóncavas permitidas) con `id`, `center`, `angle_z`,
+  `friction` y `restitution`. Ambas aceptan datos en línea (`positions`,
+  `triangles`) o un modelo glTF de Blender (`model`, ruta relativa `.glb` o
+  `.gltf` sin `..` ni rutas absolutas; `object` opcional, nombre del objeto
+  de Blender; sin él se fusionan todas las mallas). Solo
+  `parse_with_models(bytes, loader)` resuelve modelos, cada ruta una vez y
+  como máximo 16; `parse`, el MCP, `sim_load_scene` y la galería rechazan
+  referencias con `model_unavailable`. Errores de importación o de malla
+  (índices fuera de rango, degenerada, sin volumen para un cuerpo) producen
+  `invalid_model`. La aplicación resuelve rutas respecto al archivo de
+  `--scene` con `crates/model`; `sim_state` no informa de las mallas
+  estáticas y `--watch-scene` solo observa el JSON.
+- No hay paso de tiempo, materiales visuales ni extensiones en v1.
 
 ### API de gameplay (TASK-028)
 
@@ -269,7 +287,9 @@ pasos sin fallo en ese ejemplo; la estabilidad medida de la cadena está en
 | `invalid_value` | Valor fuera de rango, no finito o no representable en f32, o campo obligatorio ausente. |
 | `invalid_id`, `reserved_id`, `duplicate_id` | Identificador inválido, `world` o repetido. |
 | `unknown_body`, `self_joint` | Referencia a un cuerpo inexistente o unión de un cuerpo consigo mismo. |
-| `limit_exceeded` | Más de 1000 cuerpos, 1000 uniones o 1000 plataformas. |
+| `limit_exceeded` | Más de 1000 cuerpos, 1000 uniones, 1000 plataformas, 1000 mallas o 16 modelos distintos. |
+| `model_unavailable` | Ruta de modelo no válida, o host sin cargador de modelos (`parse`, MCP, galería). |
+| `invalid_model` | El modelo no se puede importar, no tiene el objeto pedido o la malla no es válida. |
 | `physics_rejected` | `Scene::build` falló al crear la simulación. |
 
 Los errores semánticos se acumulan (hasta 100) en orden de documento. El
@@ -284,8 +304,9 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml
 ```
 
-`validate` imprime `{"valid":true,"name":...,"bodies":n,"joints":m}` (salida
-0) o `{"valid":false,"errors":[...]}` (salida 1); un error de uso o de
+`validate` resuelve los modelos respecto al directorio del archivo e imprime
+`{"valid":true,"name":...,"bodies":n,"joints":m,...}` con el número de
+`meshes` estáticas (salida 0) o `{"valid":false,"errors":[...]}` (salida 1); un error de uso o de
 lectura sale con 2. Las pruebas validan los ejemplos con el esquema
 (`jsonschema` fijado como dependencia de desarrollo) y el parser.
 
@@ -294,3 +315,34 @@ El esquema y los ejemplos se publican como recursos MCP
 carga escenas headless en `crates/agent`. La aplicación admite `--scene PATH`
 y `--watch-scene` opt-in, con sustitución transaccional documentada arriba.
 Pendiente: carga live por MCP; la galería del inspector es finita y explícita.
+
+### Modelos de Blender: medidas — 2026-11-29
+
+Base `ae904ab81236e2b6b60f95e1db63d2f819feba7b` más los cambios de mallas de
+esta revisión; perfil `test` (debug), Windows 11 Pro, Ryzen 9 5950X, Rapier
+`3406750a…` con `friction-harness/solver-final.patch`. Sin GPU salvo la
+captura live.
+
+El recurso `schemas/examples/models/blender-demo.glb` (4568 bytes) lo genera
+Blender 5.3.0 con
+`blender --background --factory-startup --python schemas\examples\models\blender-demo.py -- schemas\examples\models`:
+`Rock` (icosfera de radio 0.4, origen en el centro) y `Valley` (prisma
+cerrado de 8 × 2 m, fondo a 0.25 m entre x = ±1.2 y bordes a 1.45 m).
+
+- `crates\physics\tests\mesh.rs`: una pirámide convexa reposa con
+  `bottom_y = -0.000066`; una caja en un valle trimesh cóncavo queda en
+  x = 0.000000, `bottom_y = 1.197154` (no atraviesa ni se convierte en
+  envolvente convexa).
+- `blender_example_loads_each_model_once_and_settles_in_the_valley` (600
+  pasos): la roca queda en x = -2.9973, `bottom_y = 0.994795` sobre la
+  ladera izquierda, `min_bottom_y = 0.994795`, |x| máx. 3.0014, velocidad
+  0.0000. Con la versión anterior del valle (tres caras abiertas) rodaba
+  hasta x = -0.8436, `bottom_y = 0.009933`; ambas medidas se conservan.
+- Captura live (`--scene` + `--agent-pipe`, `frame_capture` 256 px, Vulkan):
+  valle, roca y caja visibles y en reposo sobre las laderas. Con el valle
+  abierto la malla no se veía, porque la cámara lateral ortográfica ve sus
+  caras de canto.
+
+Límites: solo envolvente convexa para cuerpos; normales planas por triángulo
+en el render; sin materiales, UV, texturas ni animación; no se mide
+rendimiento con mallas grandes.

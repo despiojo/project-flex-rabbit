@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/despiojo/project-flex-rabbit/schemas/scene.schema.json",
   "title": "flex-scene v1",
-  "description": "Declarative initial scene for flex-physics: world parameters, static floor and platforms, dynamic boxes, impulse joints and optional player/gameplay rules. Units are metres, kilograms, seconds and radians. The flex-scene parser additionally rejects duplicate ids, unknown player or joint bodies, self-referencing joints, revolute axes shorter than 1e-6, numbers that overflow f32 and files over 1 MiB.",
+  "description": "Declarative initial scene for flex-physics: world parameters, static floor, platforms and triangle meshes, dynamic boxes or convex meshes, impulse joints and optional player/gameplay rules. Units are metres, kilograms, seconds and radians. The flex-scene parser additionally rejects duplicate ids, unknown player or joint bodies, self-referencing joints, revolute axes shorter than 1e-6, numbers that overflow f32, out-of-range triangle indices, flat dynamic meshes, unsafe model paths and files over 1 MiB.",
   "type": "object",
   "required": ["format", "version"],
   "additionalProperties": false,
@@ -41,6 +41,13 @@
       "maxItems": 1000,
       "default": [],
       "items": { "$ref": "#/$defs/platform" }
+    },
+    "meshes": {
+      "type": "array",
+      "description": "Static triangle meshes (concave allowed), e.g. level geometry exported from Blender.",
+      "maxItems": 1000,
+      "default": [],
+      "items": { "$ref": "#/$defs/staticMesh" }
     },
     "player": {
       "type": "object",
@@ -82,6 +89,60 @@
   },
   "dependentRequired": { "gameplay": ["player"] },
   "$defs": {
+    "meshSource": {
+      "description": "Inline positions and triangles, or a glTF 2.0 model (.glb/.gltf, e.g. a Blender export) relative to the scene file. glTF is Y-up in metres; no axis conversion is applied. Without object, every mesh of the default scene is merged.",
+      "oneOf": [
+        { "required": ["positions", "triangles"], "not": { "anyOf": [{ "required": ["model"] }, { "required": ["object"] }] } },
+        { "required": ["model"], "not": { "anyOf": [{ "required": ["positions"] }, { "required": ["triangles"] }] } }
+      ]
+    },
+    "meshProperties": {
+      "positions": {
+        "type": "array",
+        "description": "Vertices in local metres.",
+        "minItems": 3,
+        "maxItems": 65536,
+        "items": { "$ref": "#/$defs/vec3" }
+      },
+      "triangles": {
+        "type": "array",
+        "description": "Counter-clockwise vertex index triples.",
+        "minItems": 1,
+        "maxItems": 131072,
+        "items": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0, "maximum": 65535 },
+          "minItems": 3,
+          "maxItems": 3
+        }
+      },
+      "model": {
+        "type": "string",
+        "maxLength": 256,
+        "description": "Relative path with / or \\ separators; no drive, leading separator, empty, . or .. segment.",
+        "pattern": "\\.(glb|gltf|GLB|GLTF)$"
+      },
+      "object": { "type": "string", "minLength": 1, "description": "Blender object (glTF node) name." }
+    },
+    "staticMesh": {
+      "type": "object",
+      "additionalProperties": false,
+      "allOf": [{ "$ref": "#/$defs/meshSource" }],
+      "properties": {
+        "id": {
+          "allOf": [{ "$ref": "#/$defs/id" }, { "not": { "const": "world" } }],
+          "description": "Unique among bodies, joints, platforms and meshes."
+        },
+        "center": { "$ref": "#/$defs/vec3", "default": [0, 0, 0] },
+        "angle_z": { "type": "number", "default": 0 },
+        "friction": { "type": "number", "minimum": 0, "default": 0.5 },
+        "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "positions": { "$ref": "#/$defs/meshProperties/positions" },
+        "triangles": { "$ref": "#/$defs/meshProperties/triangles" },
+        "model": { "$ref": "#/$defs/meshProperties/model" },
+        "object": { "$ref": "#/$defs/meshProperties/object" }
+      }
+    },
     "platform": {
       "type": "object",
       "additionalProperties": false,
@@ -131,12 +192,28 @@
         "shape": {
           "type": "object",
           "required": ["type"],
-          "additionalProperties": false,
           "default": { "type": "box", "half_extents": [0.5, 0.5, 0.5] },
-          "properties": {
-            "type": { "const": "box" },
-            "half_extents": { "$ref": "#/$defs/positiveVec3", "default": [0.5, 0.5, 0.5] }
-          }
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "type": { "const": "box" },
+                "half_extents": { "$ref": "#/$defs/positiveVec3", "default": [0.5, 0.5, 0.5] }
+              }
+            },
+            {
+              "description": "Dynamic mesh: collides as the convex hull of the mesh and needs volume on every axis.",
+              "additionalProperties": false,
+              "allOf": [{ "$ref": "#/$defs/meshSource" }],
+              "properties": {
+                "type": { "const": "mesh" },
+                "positions": { "$ref": "#/$defs/meshProperties/positions" },
+                "triangles": { "$ref": "#/$defs/meshProperties/triangles" },
+                "model": { "$ref": "#/$defs/meshProperties/model" },
+                "object": { "$ref": "#/$defs/meshProperties/object" }
+              }
+            }
+          ]
         },
         "center": { "$ref": "#/$defs/vec3", "default": [0, 2, 0] },
         "angle_z": { "type": "number", "default": 0 },

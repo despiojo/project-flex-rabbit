@@ -574,6 +574,154 @@ fn prototype_level_script_wins_idle_plays_and_walking_falls() {
     panic!("script did not reach the goal");
 }
 
+const BLENDER: &str = include_str!("../../../schemas/examples/blender-model.scene.json");
+
+fn examples_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/examples")
+}
+
+#[test]
+fn inline_meshes_build_convex_bodies_and_static_trimeshes() {
+    let pyramid = json!({
+        "positions": [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5], [0, 0.5, 0]],
+        "triangles": [[0, 1, 2], [0, 2, 3], [3, 2, 4], [2, 1, 4], [1, 0, 4], [0, 3, 4]]
+    });
+    let mut shape = pyramid.clone();
+    shape["type"] = json!("mesh");
+    let mut ground = pyramid.clone();
+    ground["id"] = json!("ground");
+    ground["center"] = json!([4, 0.5, 0]);
+    let doc = scene(json!({
+        "bodies": [{ "id": "pyramid", "center": [0, 1.5, 0], "shape": shape }],
+        "meshes": [ground]
+    }));
+    assert!(schema_accepts(&doc));
+    let scene = parse(doc.to_string().as_bytes()).unwrap();
+    let (scenario, _) = scene.to_physics();
+    assert_eq!(scenario.boxes[0].mesh.as_ref().unwrap().triangles.len(), 6);
+    assert_eq!(scenario.static_meshes[0].center, [4.0, 0.5, 0.0]);
+    let mut sim = scene.build().unwrap();
+    sim.advance_steps(240).unwrap();
+    let state = sim.box_state(BoxId::from_index(0)).unwrap();
+    assert!(state.bottom_y.abs() <= 0.01, "{}", state.bottom_y);
+    assert_eq!(sim.static_mesh_states().len(), 1);
+}
+
+#[test]
+fn invalid_meshes_report_precise_paths() {
+    let flat = json!({
+        "type": "mesh",
+        "positions": [[0, 0, 0], [1, 0, 0], [0, 0, 1]],
+        "triangles": [[0, 1, 2]]
+    });
+    let bad_index =
+        json!({ "positions": [[0, 0, 0], [1, 0, 0], [0, 0, 1]], "triangles": [[0, 1, 3]] });
+    let doc = scene(json!({
+        "bodies": [
+            { "id": "flat", "shape": flat },
+            { "id": "both", "shape": { "type": "mesh", "model": "a.glb", "positions": [[0, 0, 0]] } }
+        ],
+        "meshes": [bad_index, { "triangles": [[0, 1, 2]] }]
+    }));
+    assert!(!schema_accepts(&doc));
+    let got = errors(&doc);
+    for path in [
+        "/bodies/0/shape",
+        "/bodies/1/shape",
+        "/meshes/0",
+        "/meshes/1",
+    ] {
+        assert!(
+            got.contains(&(ErrorCode::InvalidValue, path.into())),
+            "{path}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn model_references_need_a_loader_and_a_safe_path() {
+    let doc = scene(json!({ "meshes": [{ "model": "level.glb" }] }));
+    assert!(schema_accepts(&doc));
+    assert_eq!(
+        errors(&doc),
+        vec![(ErrorCode::ModelUnavailable, "/meshes/0/model".into())]
+    );
+    let unsafe_paths = [
+        "../level.glb",
+        "C:/level.glb",
+        "/level.glb",
+        "a//b.glb",
+        "level.obj",
+    ];
+    let doc = scene(json!({
+        "meshes": unsafe_paths.iter().map(|m| json!({ "model": m })).collect::<Vec<_>>()
+    }));
+    let mut calls = 0;
+    let result = flex_scene::parse_with_models(doc.to_string().as_bytes(), &mut |_| {
+        calls += 1;
+        Err(flex_model::ModelError::NoMeshes)
+    });
+    let got: Vec<_> = result
+        .unwrap_err()
+        .into_iter()
+        .map(|e| (e.code, e.path))
+        .collect();
+    assert_eq!(calls, 0);
+    for i in 0..unsafe_paths.len() {
+        assert!(got.contains(&(ErrorCode::InvalidValue, format!("/meshes/{i}/model"))));
+    }
+}
+
+#[test]
+fn blender_example_loads_each_model_once_and_settles_in_the_valley() {
+    let doc: Value = serde_json::from_str(BLENDER).unwrap();
+    assert!(schema_accepts(&doc));
+    let dir = examples_dir();
+    let mut loads = Vec::new();
+    let scene = flex_scene::parse_with_models(BLENDER.as_bytes(), &mut |model| {
+        loads.push(model.to_owned());
+        flex_model::load_file(&dir.join(model))
+    })
+    .unwrap();
+    assert_eq!(loads, ["models/blender-demo.glb"]);
+    let rock = scene.box_id("rock").unwrap();
+    let mut sim = scene.build().unwrap();
+    let (mut min_bottom, mut max_x) = (f32::MAX, 0.0_f32);
+    for _ in 0..600 {
+        sim.advance_steps(1).unwrap();
+        let state = sim.box_state(rock).unwrap();
+        min_bottom = min_bottom.min(state.bottom_y);
+        max_x = max_x.max(state.pose.translation[0].abs());
+    }
+    let state = sim.box_state(rock).unwrap();
+    println!(
+        "blender-model: rock x={:.4} bottom_y={:.6} min_bottom_y={min_bottom:.6} max_abs_x={max_x:.4} speed={:.4}",
+        state.pose.translation[0],
+        state.bottom_y,
+        state
+            .linear_velocity
+            .iter()
+            .map(|v| v * v)
+            .sum::<f32>()
+            .sqrt()
+    );
+    assert!(sim.diagnostics().fault.is_none());
+    assert!(max_x < 4.0, "rock left the valley: {max_x}");
+    // The trench floor of the Blender valley is 0.25 m above the ground.
+    assert!(
+        min_bottom > 0.245,
+        "rock went through the valley: {min_bottom}"
+    );
+
+    let missing = BLENDER.replace("\"Valley\"", "\"Missing\"");
+    let errors = flex_scene::parse_with_models(missing.as_bytes(), &mut |model| {
+        flex_model::load_file(&dir.join(model))
+    })
+    .unwrap_err();
+    assert_eq!(errors[0].code, ErrorCode::InvalidModel);
+    assert_eq!(errors[0].path, "/meshes/0/object");
+}
+
 #[test]
 fn prototype_bounce_pad_rebounds_the_player() {
     let source = flex_scene::EXAMPLES

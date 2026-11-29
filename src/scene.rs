@@ -806,29 +806,33 @@ impl PhysicalScene {
             .simulation
             .controller_state()
             .map(|state| state.spec.body);
-        let mut poses = self
-            .simulation
-            .box_ids()
-            .map(|id| {
-                let state = self
-                    .simulation
-                    .box_state(id)
-                    .map_err(|error| format!("No se pudo leer una caja física: {error:?}"))?;
-                if !state.enabled {
-                    return Err("La física devolvió una caja deshabilitada".into());
-                }
-                let pose = state
-                    .previous_pose
-                    .interpolate(state.pose, self.alpha)
-                    .ok_or("Pose física o interpolación inválida")?;
-                Ok(BoxPose {
-                    position: pose.translation,
-                    rotation: pose.rotation,
-                    half_extents: state.half_extents,
-                    color: (player == Some(id)).then_some(crate::render::PLAYER_COLOR),
+        let mut poses =
+            self.simulation
+                .box_ids()
+                .map(|id| {
+                    let state = self
+                        .simulation
+                        .box_state(id)
+                        .map_err(|error| format!("No se pudo leer una caja física: {error:?}"))?;
+                    if !state.enabled {
+                        return Err("La física devolvió una caja deshabilitada".into());
+                    }
+                    let pose = state
+                        .previous_pose
+                        .interpolate(state.pose, self.alpha)
+                        .ok_or("Pose física o interpolación inválida")?;
+                    let mesh = self.simulation.box_mesh(id).map_err(|error| {
+                        format!("No se pudo leer la malla de una caja: {error:?}")
+                    })?;
+                    Ok(BoxPose {
+                        position: pose.translation,
+                        rotation: pose.rotation,
+                        half_extents: state.half_extents,
+                        color: (player == Some(id)).then_some(crate::render::PLAYER_COLOR),
+                        mesh,
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+                .collect::<Result<Vec<_>, String>>()?;
         poses.extend(
             self.simulation
                 .platform_states()
@@ -843,6 +847,19 @@ impl PhysicalScene {
                     } else {
                         crate::render::PLATFORM_COLOR
                     }),
+                    mesh: None,
+                }),
+        );
+        poses.extend(
+            self.simulation
+                .static_mesh_states()
+                .into_iter()
+                .map(|state| BoxPose {
+                    position: state.pose.translation,
+                    rotation: state.pose.rotation,
+                    half_extents: state.mesh.half_extents().unwrap_or([0.0; 3]),
+                    color: Some(crate::render::PLATFORM_COLOR),
+                    mesh: Some(state.mesh),
                 }),
         );
         Ok(poses)
@@ -855,6 +872,7 @@ impl PhysicalScene {
             rotation: floor.pose.rotation,
             half_extents: floor.properties.half_extents,
             color: None,
+            mesh: None,
         }
     }
 }
