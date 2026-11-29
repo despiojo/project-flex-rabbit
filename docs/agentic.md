@@ -233,6 +233,15 @@ Revisión del contrato (misma GPU y escenario, 1280×720):
 - Ritmo en marcha durante ~5 s: 60,3 y 59,9 Hz sin capturas; 60,0 y 60,1 Hz
   con cinco capturas rechazadas en cada intervalo.
 
+Test automático en Vulkan (`tests\live_capture.rs`, ignorado por defecto porque
+abre una ventana):
+`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture -- --ignored`.
+Arranca la aplicación con `--agent-pipe`, comprueba `simulation_running` en
+marcha y, tras `sim_pause(true)`, hace una captura real: decodifica el PNG y la
+profundidad de `content`, exige pasos sin cambio, fondo (profundidad 1) con el
+color de limpieza y toda la geometría cubierta con color distinto. Pasó en la
+misma RTX 4090 (0,9–2,0 s); con un color de limpieza erróneo falla.
+
 Límites: solo Windows/Vulkan y superficies `Bgra8UnormSrgb`/`Rgba8UnormSrgb`;
 lado máximo 256 px; PNG sin compresión (bloques *stored*); la captura excluye
 el overlay egui y reproduce la escena, no el contenido presentado por el

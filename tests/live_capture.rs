@@ -1,0 +1,186 @@
+//! AG-12 en Vulkan: la aplicación real rechaza capturar en marcha y, pausada,
+//! renderiza y lee color y profundidad sin avanzar la física.
+#![cfg(windows)]
+
+use serde_json::{Value, json};
+use std::{
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Color de limpieza del renderer (0.035, 0.055, 0.09) codificado en sRGB.
+const CLEAR_SRGB: [u8; 3] = [53, 66, 85];
+
+struct App(Child);
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn request(pipe: &str, tool: &str, arguments: Value) -> std::io::Result<Value> {
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}});
+    let reply = flex_agent::pipe::exchange(pipe, message)?
+        .ok_or_else(|| std::io::Error::other("sin respuesta"))?;
+    Ok(reply["result"].clone())
+}
+
+fn text(result: &Value, index: usize) -> Value {
+    serde_json::from_str(result["content"][index]["text"].as_str().unwrap()).unwrap()
+}
+
+fn error_code(result: &Value) -> Option<String> {
+    (result["isError"] == true).then(|| text(result, 0)["error"]["code"].as_str().unwrap().into())
+}
+
+fn steps(pipe: &str) -> u64 {
+    text(&request(pipe, "sim_state", json!({})).unwrap(), 0)["diagnostics"]["steps"]
+        .as_u64()
+        .unwrap()
+}
+
+fn base64_decode(text: &str) -> Vec<u8> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => panic!("base64 inválido: {c}"),
+    };
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    for quad in text.as_bytes().chunks(4) {
+        let data: Vec<u8> = quad.iter().copied().filter(|&c| c != b'=').collect();
+        let n = data
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &c)| n | u32::from(value(c)) << (18 - 6 * i));
+        out.extend((0..data.len() - 1).map(|i| (n >> (16 - 8 * i)) as u8));
+    }
+    out
+}
+
+/// Decodifica el PNG que emite `encode_png_rgba`: IDAT con bloques deflate
+/// almacenados y filtro 0 en cada fila.
+fn decode_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    let (mut at, mut size, mut zlib) = (8, (0, 0), Vec::new());
+    while at < png.len() {
+        let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        let data = &png[at + 8..at + 8 + len];
+        match &png[at + 4..at + 8] {
+            b"IHDR" => {
+                assert_eq!(&data[8..], [8, 6, 0, 0, 0], "RGBA8 sin entrelazado");
+                size = (
+                    u32::from_be_bytes(data[..4].try_into().unwrap()),
+                    u32::from_be_bytes(data[4..8].try_into().unwrap()),
+                );
+            }
+            b"IDAT" => zlib.extend_from_slice(data),
+            _ => {}
+        }
+        at += 12 + len;
+    }
+    let (mut at, mut raw) = (2, Vec::new());
+    loop {
+        let last = zlib[at] & 1 == 1;
+        assert_eq!(zlib[at] & 6, 0, "bloque deflate almacenado");
+        let len = u16::from_le_bytes([zlib[at + 1], zlib[at + 2]]) as usize;
+        raw.extend_from_slice(&zlib[at + 5..at + 5 + len]);
+        at += 5 + len;
+        if last {
+            break;
+        }
+    }
+    let row = size.0 as usize * 4;
+    assert_eq!(raw.len(), (row + 1) * size.1 as usize);
+    let rgba = raw
+        .chunks_exact(row + 1)
+        .flat_map(|line| {
+            assert_eq!(line[0], 0, "filtro PNG");
+            line[1..].to_vec()
+        })
+        .collect();
+    (size.0, size.1, rgba)
+}
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo: cargo test --test live_capture -- --ignored"]
+fn paused_live_capture_reads_back_rendered_color_and_depth() {
+    let pipe = format!("flex-capture-test-{}", std::process::id());
+    let _app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))
+        .args(["--agent-pipe", &pipe])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "la tubería live no apareció");
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    request(&pipe, "sim_pause", json!({"paused": false})).unwrap();
+    let running = request(&pipe, "frame_capture", json!({})).unwrap();
+    assert_eq!(error_code(&running).as_deref(), Some("simulation_running"));
+
+    request(&pipe, "sim_pause", json!({"paused": true})).unwrap();
+    let before = steps(&pipe);
+    let result = loop {
+        let result = request(&pipe, "frame_capture", json!({})).unwrap();
+        match error_code(&result).as_deref() {
+            None => break result,
+            Some("window_not_visible") if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Some(code) => panic!("la captura pausada falló con {code}: {result}"),
+        }
+    };
+    assert_eq!(steps(&pipe), before, "la captura no debe avanzar la física");
+
+    let summary = text(&result, 1);
+    assert_eq!(summary["source"], "live");
+    assert_eq!(summary["physics"]["paused"], true);
+    assert_eq!(summary["physics"]["steps"], before);
+    assert_eq!(result["content"][0]["mimeType"], "image/png");
+    let (width, height, rgba) = decode_png(&base64_decode(
+        result["content"][0]["data"].as_str().unwrap(),
+    ));
+    assert_eq!(summary["width"], width);
+    assert_eq!(summary["height"], height);
+    assert!(width.max(height) <= 256 && width.min(height) > 0);
+
+    let depth_bytes = base64_decode(summary["depth"]["data"].as_str().unwrap());
+    let (depth_words, rest) = depth_bytes.as_chunks::<4>();
+    assert!(rest.is_empty());
+    let depth: Vec<f32> = depth_words.iter().map(|b| f32::from_le_bytes(*b)).collect();
+    let pixels = (width * height) as usize;
+    assert_eq!(depth.len(), pixels);
+    assert!(depth.iter().all(|d| (0.0..=1.0).contains(d)));
+    let covered: Vec<usize> = (0..pixels).filter(|&i| depth[i] < 1.0).collect();
+    assert_eq!(summary["depth"]["covered_pixels"], covered.len());
+    assert!(
+        !covered.is_empty() && covered.len() < pixels,
+        "deben verse geometría y fondo"
+    );
+
+    let is_clear = |i: usize| {
+        rgba[i * 4..i * 4 + 3]
+            .iter()
+            .zip(CLEAR_SRGB)
+            .all(|(&c, e)| c.abs_diff(e) <= 1)
+    };
+    assert!(
+        (0..pixels).any(|i| depth[i] == 1.0 && is_clear(i)),
+        "el fondo sin profundidad tiene el color de limpieza"
+    );
+    assert!(
+        covered.iter().all(|&i| !is_clear(i)),
+        "toda la geometría con profundidad se dibuja con color propio"
+    );
+}

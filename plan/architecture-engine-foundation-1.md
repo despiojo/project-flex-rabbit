@@ -140,7 +140,9 @@ Depth32Float values, with a 2 s GPU wait and no physics stepping. It requires
 a paused simulation (`simulation_running` otherwise) and returns both payloads
 through `content` for every negotiated MCP version. Headless calls return
 `live_required`; covered windows are not detected on Windows. Vulkan
-measurements are in docs\agentic.md.
+measurements are in docs\agentic.md; the ignored root test
+`tests\live_capture.rs` (`--test live_capture -- --ignored`) automates the
+paused color/depth capture against the real application.
 
 ## 3. Alternatives
 

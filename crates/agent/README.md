@@ -143,6 +143,10 @@ mientras espera a la GPU.
 Windows no notifica cuándo otra ventana tapa la del motor, así que una ventana
 cubierta no se rechaza. La captura es offscreen y sigue mostrando la escena.
 
+Prueba real en Vulkan (abre una ventana; ignorada en `cargo test` normal):
+`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture -- --ignored`
+desde la raíz del repositorio.
+
 ## Recursos y prompts (AG-22)
 
 El catálogo se incorpora al compilar mediante una lista cerrada; no lee el
