@@ -10,7 +10,7 @@
   "platforms": [
     { "id": "start", "center": [-5.8, -0.25, 0], "half_extents": [1.3, 0.25, 1] },
     { "id": "step_one", "center": [-2.8, 0.75, 0], "half_extents": [1, 0.25, 1] },
-    { "id": "step_two", "center": [1, 1.75, 0], "half_extents": [1.2, 0.25, 1] },
+    { "id": "step_two", "center": [1, 1.75, 0], "half_extents": [1.2, 0.25, 1], "restitution": 0.7 },
     { "id": "finish", "center": [5.2, 2.75, 0], "half_extents": [1.9, 0.25, 1] }
   ],
   "player": { "body": "player" },

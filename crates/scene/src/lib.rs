@@ -70,7 +70,7 @@ pub const EXAMPLES: &[Example] = &[
     Example {
         id: "prototype-level",
         label: "Primer nivel jugable",
-        description: "Jugador, caja empujable y cuatro plataformas sobre un foso. Saltos hasta la meta.",
+        description: "Jugador, caja empujable, cuatro plataformas y una plataforma rebotadora sobre un foso.",
         source: include_str!("../../../schemas/examples/prototype-level.scene.json"),
     },
 ];

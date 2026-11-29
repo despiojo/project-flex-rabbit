@@ -8,16 +8,15 @@ de arquitectura está en [`adr/0005-interfaz-agentic.md`](adr/0005-interfaz-agen
 
 ## Prioridad: primer prototipo
 
-La siguiente prioridad es una porción jugable pequeña, no ampliar la interfaz
-agentic por sí misma. La física dispone de plataformas fijas y un controlador
-dinámico aplicado en cada paso; la aplicación admite movimiento y salto con
-teclas mantenidas. `sim_control` aplica entradas mantenidas y `sim_evaluate`
-admite secuencias de entrada para ensayos headless. `prototype-level` incluye
-plataformas, jugador y meta. Una secuencia de 230 pasos alcanza la meta y se
-reproduce de forma idéntica en headless; la misma secuencia también alcanza la
-meta en la aplicación Vulkan live. El resultado se muestra en el título y R
-reinicia. La física sigue siendo la autoridad y el diseño de juego aún no está
-decidido.
+La porción jugable pequeña está implementada, incluida una interacción
+rebotadora: `step_two` aplica restitución 0.7 y se muestra naranja. La física
+dispone de plataformas fijas y un controlador dinámico aplicado en cada paso;
+la aplicación admite movimiento y salto con teclas mantenidas. `sim_control`
+aplica entradas mantenidas y `sim_evaluate` admite secuencias de entrada para
+ensayos headless. `prototype-level` incluye plataformas, jugador y meta. La
+secuencia validada alcanza la meta en 233 pasos y se reproduce de forma
+idéntica mediante MCP. El resultado se muestra en el título y R reinicia. La
+física sigue siendo la autoridad y el diseño de juego aún no está decidido.
 
 ## Principios
 
@@ -62,6 +61,7 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 | AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ✅ |
 | AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ✅ |
 | AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` en `flex-mcp`; mismo toolchain/plataforma/engine version | ✅ |
+| AG-15 | Documentar hitos visualmente: capturas e imágenes animadas a fichero para el álbum de evolución. | herramientas live `frame_screenshot` y `frame_record`; `docs/album/` | ✅ |
 
 ### Etapa 2 — Escena y contenido editables por agentes
 
@@ -458,3 +458,31 @@ argumentos normalizados `{"scene": documento}`. Live lo rechaza con
 inspector para escenas recibidas por MCP. Faltan la carga live, ragdoll y
 deformables en la escena. Contrato y medición de los seis ejemplos (600 pasos,
 sin fallo) en [`crates/agent/README.md`](../crates/agent/README.md).
+
+### Capturas de hitos (AG-15) — 2026-11-29
+
+`frame_screenshot` y `frame_record` (solo live) escriben PNG y APNG nuevos
+desde el proceso gráfico, para el álbum de evolución visual
+([`docs/album/`](album/README.md)); contrato en
+[`crates/agent/README.md`](../crates/agent/README.md). Medición sobre
+`ae904ab` con el árbol de TASK-032 y AG-15 sin confirmar, perfil debug,
+`rustc 1.99.1`, Vulkan en NVIDIA GeForce RTX 4090 (driver 32.0.16.2140),
+ventana 1280×720, `prototype-level` pausado y reiniciado, una invocación de
+`flex-mcp` por llamada (incluye su arranque):
+
+- `frame_screenshot` a tamaño de ventana: 1280×720, 28.291 bytes, 407 ms.
+- `frame_record` con `max_side` 640 y `every_steps` 2: 640×360, 121 fotogramas
+  (pasos 0–240), retardo exacto 2/60 s, 1.011.300 bytes; `ffprobe` lo
+  identifica como `apng` con 121 fotogramas. `start` y `stop`: ≤ 329 ms.
+- `sim_step` grabado: máximo 1.539 ms con 60 pasos y 30 fotogramas, por debajo
+  del límite de 5 s de la pipe; las llamadas sin captura (`sim_control`,
+  `sim_pause`, `sim_reset`, `sim_state`) tardaron ≤ 34 ms.
+- Ruta de TASK-032 (saltos en los pasos 48, 115 y 180) mediante
+  `sim_control` por segmentos; el último fotograma muestra al jugador dentro
+  de la meta. El resultado ganado no se leyó en live: `sim_state` no lo
+  expone; la prueba headless de la escena lo fija en el paso 233.
+
+Límites: no se graba el juego en tiempo real sin pausa, la grabación se pierde
+si la aplicación termina antes de `stop`, y la cámara usa la proporción de la
+ventana (redimensionarla durante una grabación deforma los fotogramas). No se
+midió en release ni a 1920 px.

@@ -9,8 +9,10 @@ documentación se escribe en español; el plan en `plan\` está en inglés.
 - Toolchain obligatoria: `+1.99.1-x86_64-pc-windows-msvc`. Usa siempre
   `--locked`.
 - El fork de Rapier no está versionado. Si falta `third_party\rapier`,
-  prepáralo con los comandos de la sección *Física* de `README.md` (tag
-  `v0.36.1`, commit `3406750a…`, parche `friction-harness\solver-final.patch`).
+  usa `.github\skills\motor-flex\scripts\prepare-rapier.ps1` desde la raíz
+  para reutilizar la caché entre worktrees, o sigue la sección *Física* de
+  `README.md` (tag `v0.36.1`, commit `3406750a…`,
+  parche `friction-harness\solver-final.patch`).
 - Cada crate en `crates\` es su propio workspace con su `Cargo.lock`; pasa
   `--manifest-path`.
 

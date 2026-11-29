@@ -36,6 +36,11 @@ registrado aquí.
 
 Desde PowerShell, con Git y la toolchain de Rust MSVC disponibles:
 
+Para reutilizar la descarga de Rapier entre worktrees, ejecuta desde la raíz
+`& .\.github\skills\motor-flex\scripts\prepare-rapier.ps1`. La skill
+`motor-flex` explica la caché, la verificación y sus límites. Como alternativa,
+puedes preparar el checkout directamente:
+
 ```powershell
 git clone --branch v0.36.1 --depth 1 https://github.com/dimforge/rapier.git third_party\rapier
 $base = git -C third_party\rapier rev-parse HEAD

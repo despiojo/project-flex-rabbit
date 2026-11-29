@@ -1101,10 +1101,9 @@ fn prototype_level_can_be_played_and_replayed_through_mcp() {
         (115, 1, true),
         (116, 1, false),
         (155, 0, false),
-        (180, 1, false),
-        (185, 1, true),
-        (186, 1, false),
-        (230, 1, false),
+        (180, 1, true),
+        (181, 1, false),
+        (233, 1, false),
     ];
     for pair in script.windows(2) {
         let (step, move_x, jump) = pair[0];

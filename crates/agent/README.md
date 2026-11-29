@@ -375,6 +375,42 @@ Prueba real en Vulkan (abre una ventana; ignorada en `cargo test` normal):
 `cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture -- --ignored`
 desde la raíz del repositorio.
 
+## Capturas de hitos (`frame_screenshot`, `frame_record`, AG-15)
+
+Ambas herramientas solo se anuncian en live; en headless devuelven `isError`
+con `live_required` y `call_live_tool` las rechaza con `capture_unavailable`.
+Escriben un **fichero nuevo** desde el proceso gráfico, así que no pasan por el
+límite de 1 MiB de la pipe. `path` es relativo al directorio de trabajo de la
+aplicación, termina en `.png` y no admite raíz, unidad, `..`, `.` ni `:`
+(`invalid_arguments`); si existe, `file_exists`: nunca se sobrescribe. Las
+carpetas intermedias se crean. Exigen la simulación pausada y la ventana
+visible, igual que `frame_capture`.
+
+- `frame_screenshot({"path", "max_side"?})`: PNG RGBA8 sRGB comprimido
+  (LZ77 + Huffman fijo, sin dependencias). `max_side` 16–4096, por defecto
+  4096: el tamaño de la ventana, sin ampliar. Devuelve `path`, `width`,
+  `height`, `bytes`, `window_size` y `physics`. No avanza la física.
+- `frame_record({"action": "start", "path", "max_side"?, "every_steps"?})`:
+  captura el fotograma inicial y, mientras dure, cada `sim_step` del agente
+  avanza por tramos y añade un fotograma cada `every_steps` pasos (1–60, por
+  defecto 2). `max_side` 16–1920, por defecto 640. Límites: 1800 fotogramas
+  o 256 MiB comprimidos; al llegar, `sim_step` responde `limit_exceeded` sin
+  avanzar. `sim_step` añade `recording` con el estado.
+- `{"action": "status"}` informa sin cambiar nada; `{"action": "cancel"}`
+  descarta; `{"action": "stop"}` escribe un APNG en bucle (fotograma 0 como
+  `IDAT`, visible en visores PNG sin animación) con retardo exacto
+  `every_steps/60` s si el paso es de 1/60 s. `start` repetido:
+  `already_recording`; `stop`, `status` o `cancel` con argumentos de `start`:
+  `invalid_arguments`; sin grabación: `not_recording`.
+
+Solo se graban los pasos pedidos por el agente, no el juego en tiempo real.
+Si un tramo falla, los pasos anteriores de esa llamada ya se aplicaron. La
+grabación vive en memoria y se pierde si la aplicación termina antes de
+`stop`. Un vídeo MP4 se obtiene fuera del motor, p. ej.
+`ffmpeg -i ruta.png -pix_fmt yuv420p ruta.mp4`. Medición en
+[`docs/agentic.md`](../../docs/agentic.md); álbum en
+[`docs/album/`](../../docs/album/README.md).
+
 ## Recursos y prompts (AG-22)
 
 El catálogo se incorpora al compilar mediante una lista cerrada; no lee el

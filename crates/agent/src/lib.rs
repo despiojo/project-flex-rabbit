@@ -19,6 +19,7 @@ pub mod capture;
 mod catalog;
 pub mod evaluate;
 pub mod measurements;
+pub mod media;
 #[cfg(windows)]
 pub mod pipe;
 
@@ -1367,6 +1368,12 @@ pub fn call_live_tool(
                 "frame_capture is served by the graphical host's renderer, not the simulation",
             ));
         }
+        media::SCREENSHOT_TOOL | media::RECORD_TOOL => {
+            return Err(ToolError::new(
+                "capture_unavailable",
+                format!("{name} is served by the graphical host's renderer, not the simulation"),
+            ));
+        }
         "sim_pause" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1464,7 +1471,7 @@ pub fn handle_request_with_resources(
             let mut result = initialize_result(&params);
             if live {
                 result["instructions"] = json!(
-                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes and 64 platforms. sim_control sets held player input without stepping. Box indices become obsolete after reset/create. Record/replay, sim_evaluate and sim_load_scene are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics."
+                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes and 64 platforms. sim_control sets held player input without stepping. Box indices become obsolete after reset/create. Record/replay, sim_evaluate and sim_load_scene are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics. frame_screenshot writes a new PNG file and frame_record films agent sim_step calls into a new APNG file (milestone evidence; never overwrites)."
                 );
             }
             Ok(result)
@@ -1516,6 +1523,8 @@ pub fn handle_request_with_resources(
                     "inputSchema": { "type": "object", "properties": { "paused": { "type": "boolean" } }, "required": ["paused"], "additionalProperties": false }
                 }));
                 definitions.push(capture::tool_definition());
+                definitions.push(media::screenshot_definition());
+                definitions.push(media::record_definition());
             }
             Ok(json!({ "tools": tools }))
         }
@@ -1535,8 +1544,15 @@ pub fn handle_request_with_resources(
                     }),
                 })
             }
+            Some(name) if !live && media::is_media_tool(name) => {
+                let error = media::live_required(name).to_json();
+                Ok(json!({
+                    "content": [{ "type": "text", "text": error.to_string() }],
+                    "structuredContent": error, "isError": true
+                }))
+            }
             Some(name)
-                if name == "sim_pause" && live
+                if live && (name == "sim_pause" || media::is_media_tool(name))
                     || tool_definitions()
                         .as_array()
                         .expect("tool array")
