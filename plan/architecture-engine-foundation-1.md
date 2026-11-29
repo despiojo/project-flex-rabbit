@@ -110,10 +110,11 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 - GOAL-007: Ship a first playable single-screen prototype: a player box that runs and jumps across static platforms, pushes physics boxes, and reaches a goal, with fall/restart. Agentic tooling is extended only where it helps playtest this slice.
 - The player is a dynamic Rapier body driven by a velocity controller applied at every fixed step, not a kinematic character controller, so contacts and impulses still act on it. Active ragdoll and deformables stay out of this phase.
+- This is a provisional vertical slice for testing engine capabilities, not a settled game genre or core mechanic. The springy interaction is deferred until the basic loop is playable.
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-027 | Add static platforms and a per-fixed-step player controller (move, jump on press edge from ground, rotation locked) to `flex-physics`; reset restores neutral input. | Yes: `PlatformSpec`, `ControllerSpec`, `ControlInput`, `controller_state`; six tests in `crates\physics\tests\controller.rs`. Ground steady speed is 4.918 m/s for 5 m/s target (friction μ 0.5). | 2026-11-29 |
+| TASK-027 | Add static platforms and a per-fixed-step player controller (move, jump on press edge from ground, rotation locked) to `flex-physics`; reset restores neutral input. | Yes: `PlatformSpec`, `ControllerSpec`, `ControlInput`, `controller_state`; nine controller tests. Ground steady speed is 4.918 m/s for 5 m/s target (friction μ 0.5). | 2026-11-29 |
 | TASK-028 | Extend flex-scene v1 (backward compatible) with `platforms`, `player` and gameplay `goal`/`kill_y`; add a gameplay outcome evaluation and a prototype level example. | No | |
 | TASK-029 | In the application, track held keys (A/D, arrows, Space), feed the controller every frame so it applies per fixed step, and render platforms and the player distinctly. Debug keys keep working. | No | |
 | TASK-030 | Close the loop: detect win (player in goal) and loss (below `kill_y`), show it on screen, and restart the level. | No | |

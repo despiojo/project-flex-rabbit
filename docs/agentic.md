@@ -6,6 +6,15 @@ validados y aplicados en una frontera segura de simulación. Este documento
 enumera las necesidades y la etapa en la que se aborda cada una. La decisión
 de arquitectura está en [`adr/0005-interfaz-agentic.md`](adr/0005-interfaz-agentic.md).
 
+## Prioridad: primer prototipo
+
+La siguiente prioridad es una porción jugable pequeña, no ampliar la interfaz
+agentic por sí misma. La física ya dispone de plataformas fijas y un
+controlador dinámico aplicado en cada paso; la escena, los controles de la
+aplicación y el ciclo de meta y reinicio están en desarrollo. Las herramientas
+de agentes deben servir para ensayar ese ciclo sin GPU, manteniendo la física
+como autoridad. El diseño de juego aún no está decidido.
+
 ## Principios
 
 - **Mismo contrato para personas y agentes.** Un agente no tiene acceso

@@ -702,6 +702,11 @@ impl Simulation {
         for &(id, locks) in &articulation.box_locks {
             sim.set_box_locks(id, locks)?;
         }
+        if let Some(controller) = sim.scenario.controller {
+            let mut locks = sim.box_locks(controller.body)?;
+            locks.rotation = [true; 3];
+            sim.set_box_locks(controller.body, locks)?;
+        }
         for spec in &articulation.joints {
             sim.add_joint(*spec)?;
         }

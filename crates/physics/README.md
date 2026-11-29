@@ -70,7 +70,9 @@ Rapier. El coste del solver aún requiere perfilado integrado.
 
 `Scenario::platforms` crea cajas fijas (no son `BoxId`; se leen con
 `platform_states`). `Scenario::controller` convierte una caja del escenario en
-jugador: bloquea sus rotaciones y, al inicio de **cada paso fijo**, acerca su
+jugador: bloquea sus rotaciones al construir o reiniciar, incluso si la
+articulación especifica otros bloqueos; los cambios explícitos de bloqueos
+en tiempo de ejecución siguen permitidos. Al inicio de **cada paso fijo**, acerca su
 velocidad X a `move_x * max_speed` como máximo `acceleration * dt` (en suelo)
 o `air_acceleration * dt` (en el aire). El salto fija la velocidad Y a
 `jump_speed` solo en el flanco de pulsación y si hay apoyo: un contacto del

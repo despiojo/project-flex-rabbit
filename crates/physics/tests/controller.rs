@@ -154,6 +154,28 @@ fn platforms_support_the_player_and_reset_restores_neutral_input() {
 }
 
 #[test]
+fn articulation_preserves_player_rotation_lock_on_construction_and_reset() {
+    let scenario = player_scenario(vec![BoxSpec::default()], Vec::new());
+    let player_id = BoxId::from_index(0);
+    let other_id = BoxId::from_index(1);
+    let locks = AxisLocks::default();
+    let articulation = Articulation {
+        box_locks: vec![(player_id, locks), (other_id, locks)],
+        joints: Vec::new(),
+    };
+    let mut sim = Simulation::with_articulation(scenario, articulation).unwrap();
+    for _ in 0..2 {
+        assert_eq!(sim.box_locks(player_id).unwrap().rotation, [true; 3]);
+        assert_eq!(
+            sim.box_locks(player_id).unwrap().translation,
+            locks.translation
+        );
+        assert_eq!(sim.box_locks(other_id).unwrap(), locks);
+        sim.reset();
+    }
+}
+
+#[test]
 fn player_pushes_dynamic_boxes() {
     let crate_box = BoxSpec {
         center: [1.5, 0.5, 0.0],
