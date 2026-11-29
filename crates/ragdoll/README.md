@@ -1,8 +1,9 @@
 # Experimento aislado: ragdoll 3D
 
 Es una evaluación opcional y sin renderizado, independiente del motor y de la
-aceptación de la base rígida. No implica que se haya superado el gate de la
-fundación: las pruebas de estabilidad del motor siguen pendientes.
+aceptación de la base rígida. La base rígida ya supera TEST-003 y TEST-004 en
+los escenarios y umbrales documentados en el plan. Este experimento no amplía
+esa evidencia: no demuestra estabilidad general ni aceptación visual completa.
 
 ## Reproducción
 

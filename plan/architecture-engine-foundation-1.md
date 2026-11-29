@@ -153,8 +153,11 @@ measurements are in `crates\scene\README.md`. Bounce transient floor overlap
 is 52.56 mm even with CCD: a visual demo, not TEST-004 acceptance evidence.
 No GPU performance or long-run stability claim is made.
 Joints on boxes with the default Z translation lock
-are documented as divergent, not rejected. Later dependent step: an MCP
-resource or tool in `crates\agent`.
+are documented as divergent, not rejected. The previously planned MCP
+publication is implemented: AG-22 publishes the schema and six built-in
+examples, and AG-24 provides headless
+`sim_load_scene` for documents and examples. Live MCP scene loading, ragdoll,
+and deformable exposure remain outside the completed scope.
 
 ### Scene file loading and hot reload (AG-21)
 

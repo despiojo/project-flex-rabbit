@@ -107,8 +107,10 @@ los joints son inestables. La misma cadena con bloqueos por defecto alcanzó
 40,7 mm en 1.200 pasos. Para movimiento plano articulado se recomienda liberar
 la traslación y confiar en el eje de la bisagra y los bloqueos de rotación X/Y.
 Estas cifras solo cubren estas configuraciones, no garantizan estabilidad
-general, y la exposición por MCP/escena (AG-24) sigue pendiente. Un reset
-reproduce la traza de la cadena (pose y velocidades en 300 pasos) bit a bit.
+general. La escena declarativa y `sim_load_scene` ya exponen articulaciones
+revolute/spherical en modo headless; AG-24 sigue en curso porque faltan carga
+live por MCP, ragdoll y deformables. Un reset reproduce la traza de la cadena
+(pose y velocidades en 300 pasos) bit a bit.
 
 Validación MSVC 1.99.1: TEST-003, 10.000 pasos, penetración máxima
 0,042886 mm (límite 1 mm), deriva Z 0 mm (límite 1 mm); TEST-004, 20 cajas

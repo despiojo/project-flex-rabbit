@@ -1,6 +1,6 @@
 # ADR 0004: Renderizado con wgpu sobre Vulkan
 
-- **Estado:** Propuesta
+- **Estado:** Implementación inicial con wgpu/Vulkan; fallback DX12 y aceptación visual completa pendientes.
 - **Fecha:** 2026-11-28
 
 ## Contexto
@@ -9,22 +9,30 @@ El primer objetivo necesita una ventana, modelos 3D simples, una vista lateral, 
 
 ## Estado
 
-**Acordado:** Windows como plataforma inicial.
+**Implementado:** aplicación Windows con `winit` y `wgpu`, backend Vulkan,
+shader WGSL, escena 3D con profundidad, captura de color/profundidad y
+herramientas optativas. La aplicación no habilita DX12.
 
-**Pendiente:** decidir que Vulkan sea el backend obligatorio o preferido después de un probe en el equipo objetivo; validar el renderer mínimo, color, profundidad, resize y rendimiento antes de añadir backend DX12.
+**Pendiente:** decidir si Vulkan será un requisito permanente o si se añadirá
+un fallback DX12. La validación existente cubre escenarios concretos, pero no
+completa toda la aceptación visual: faltan capturas conservadas a 1280×720 y
+1920×1080, la verificación integral de resize/minimizar/restaurar y evidencia
+de presentación real prolongada. Procedimiento y límites medidos:
+`docs\validacion-visual.md`.
 
 ## Decisión o propuesta
 
-La propuesta inicial es:
+La implementación inicial es:
 
 - `winit` para creación de ventana y eventos;
 - `wgpu` para device, surface, pipeline y swapchain;
 - `WGSL` como lenguaje de shaders inicial;
-- Vulkan como backend preferido mediante selección de backend en wgpu;
+- Vulkan como único backend habilitado mediante selección en wgpu;
 - egui sobre wgpu/winit solo para herramientas;
 - renderer forward simple al principio.
 
-wgpu también soporta DX12 en Windows. El backend propuesto no debe eliminar DX12: debe comprobarlo como opción de fallback o portabilidad una vez que el Vulkan baseline sea estable.
+wgpu también soporta DX12 en Windows, pero no está habilitado ni evaluado como
+fallback en esta implementación.
 
 ## Flujo inicial
 

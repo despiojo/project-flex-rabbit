@@ -1,6 +1,6 @@
 # ADR 0003: Física con fork de Rapier
 
-- **Estado:** Acordado para la base rígida y la corrección del solver; capacidades avanzadas pendientes de evaluación.
+- **Estado:** Base rígida y corrección del solver integradas; capacidades avanzadas evaluadas parcialmente en experimentos aislados.
 - **Fecha:** 2026-11-28
 
 ## Contexto
@@ -84,7 +84,10 @@ Simplified y Coulomb: suelo, rampa de 15°, masa 0.01 kg, normales oblicuas con
 componentes Z y XYZ, y referencias sin bloqueos. La regresión adicional de
 Coulomb XYZ detectada en el primer parche también está corregida.
 TASK-026 está completada y TASK-009 ya no está bloqueada por fricción; la
-integración en el motor y sus criterios de estabilidad siguen pendientes.
+integración de la base rígida en el motor está completada. TEST-003 y
+TEST-004 pasan para los escenarios y umbrales registrados en el plan. Esto no
+demuestra estabilidad general, aceptación visual completa ni comportamiento
+fuera de los casos medidos.
 
 El solver usa una pseudoinversa escalada con umbral relativo para matrices
 singulares y conserva solo el rango alcanzable del impulso con bloqueos.
