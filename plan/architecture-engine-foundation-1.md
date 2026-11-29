@@ -108,19 +108,25 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 ### Agentic catalog (AG-22)
 
-AG-22 is partially implemented for currently available assets: read-only MCP resource
+AG-22 is implemented: read-only MCP resource
 list/read and prompt list/get, bundled ADRs and experiment READMEs, published
-tool input schemas, and the built-in headless scenario. Prompts supply bounded
-experiment instructions and ADR review, not executable scene formats.
-The catalog performs no runtime filesystem access or simulation mutation.
-No versioned saved scenarios are available, and the AG-20 scene schema is not
-yet published in the catalog; inspector
-ScenarioFile configurations are not implicitly imported or converted.
+tool input schemas, the built-in headless scenario, the AG-20 scene schema
+(`flex://schemas/scene`) and the six built-in declarative scene examples
+(`flex://scenes/examples/{id}`) as the versioned saved scenes. Prompts supply
+bounded experiment instructions and ADR review.
+The catalog performs no runtime filesystem access or simulation mutation;
+inspector ScenarioFile configurations are not implicitly imported or converted.
 URI templates, subscriptions and change notifications are not supported.
-AG-22 remains in progress until saved scenes and the AG-20 scene schema are
-published through it.
 Headless protocol tests cover discovery, error contracts, stdio and
 state/recording preservation.
+
+AG-24 is in progress: the headless `sim_load_scene` tool validates a
+flex-scene v1 document (or built-in example id) with `crates\scene`, reports
+accumulated JSON-Pointer errors as `invalid_scene`, and replaces the
+simulation with the scene's `Scenario` and revolute/spherical `Articulation`.
+Recordings store an `initial_scene` baseline and normalized scene documents;
+live mode rejects the tool with `unsupported_live_tool`. Live loading, ragdoll
+and deformables remain pending.
 
 ### Declarative scene format (AG-20)
 
@@ -256,7 +262,7 @@ loading, and is not yet integrated into the application or flex-mcp.
 - **TEST-009**: Verify soft-body tearing/cutting isolates pieces, updates deformable meshes, and does not corrupt fixed-step state.
 - **TEST-010**: Document why fluid and general destruction remain external or future experiments if Rapier core APIs do not provide the required behavior.
 - **TEST-005/008/009/010 evidence**: Isolated experiment results and their limitations are documented in `crates\ragdoll\README.md` and `crates\deformables\README.md`. The deformable floor-contact experiment measures contact skin separately from geometric clearance. These do not establish renderer or integrated-engine acceptance.
-- **Core joint API evidence (REQ-006)**: `flex-physics` now creates and removes validated revolute (explicit per-body axes) and spherical impulse joints between boxes or a fixed world frame, with atomic rejection, stale-id errors, and reset reconstruction of a construction-time `Articulation`. Headless tests in `crates\physics\tests\joints.rs` measured maximum anchor separation of 0.0416 mm (revolute, 600 steps), 0.0435 mm (spherical, 600 steps, 0.4387 m out-of-plane swing), and 0.2786 mm (two-link revolute chain, 1,200 steps), plus bit-identical traces after reset. Exposed declaratively through the AG-20 scene format (`crates\scene`), not through MCP; this does not complete AG-24 or any ragdoll task.
+- **Core joint API evidence (REQ-006)**: `flex-physics` now creates and removes validated revolute (explicit per-body axes) and spherical impulse joints between boxes or a fixed world frame, with atomic rejection, stale-id errors, and reset reconstruction of a construction-time `Articulation`. Headless tests in `crates\physics\tests\joints.rs` measured maximum anchor separation of 0.0416 mm (revolute, 600 steps), 0.0435 mm (spherical, 600 steps, 0.4387 m out-of-plane swing), and 0.2786 mm (two-link revolute chain, 1,200 steps), plus bit-identical traces after reset. Exposed declaratively through the AG-20 scene format (`crates\scene`) and loadable headless over MCP with `sim_load_scene`; this advances AG-24 but does not complete it or any ragdoll task.
 
 ## 7. Risks & Assumptions
 

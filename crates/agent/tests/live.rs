@@ -88,11 +88,18 @@ fn live_discovery_does_not_advertise_headless_recording() {
     .unwrap();
     let tools = result["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "sim_pause"));
-    assert!(
-        !tools
-            .iter()
-            .any(|t| t["name"] == "sim_record" || t["name"] == "sim_replay")
+    assert!(!tools.iter().any(|t| t["name"] == "sim_record"
+        || t["name"] == "sim_replay"
+        || t["name"] == "sim_load_scene"));
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    let before = sim.diagnostics();
+    assert_eq!(
+        call_live_tool(&mut sim, "sim_load_scene", json!({"example": "default"}))
+            .unwrap_err()
+            .code,
+        "unsupported_live_tool"
     );
+    assert_eq!(sim.diagnostics(), before);
     assert_eq!(
         tools.iter().find(|t| t["name"] == "sim_step").unwrap()["inputSchema"]["properties"]["steps"]
             ["maximum"],

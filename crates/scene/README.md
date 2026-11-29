@@ -183,6 +183,8 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\
 lectura sale con 2. Las pruebas validan los ejemplos con el esquema
 (`jsonschema` fijado como dependencia de desarrollo) y el parser.
 
-Pendiente: publicar el esquema en el catálogo MCP o añadir una herramienta de
-carga en `crates/agent`, una opción `--scene` para archivos arbitrarios en la
-aplicación y la recarga de AG-21. La galería del inspector es finita y explícita.
+El esquema y los ejemplos se publican como recursos MCP
+(`flex://schemas/scene`, `flex://scenes/examples/{id}`) y `sim_load_scene`
+carga escenas headless en `crates/agent`. Pendiente: una opción `--scene`
+para archivos arbitrarios en la aplicación, la carga live por MCP y la
+recarga de AG-21. La galería del inspector es finita y explícita.

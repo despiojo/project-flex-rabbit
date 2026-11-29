@@ -88,6 +88,8 @@ fn every_listed_tool_accepts_its_defaults() {
         }
         let arguments = if name == "sim_set_box_properties" {
             json!({ "id": 0 })
+        } else if name == "sim_load_scene" {
+            json!({ "example": "default" })
         } else if name == "sim_replay" {
             json!({
                 "recording": {
@@ -287,7 +289,7 @@ fn resource_catalog_is_closed_bounded_and_uses_published_contracts() {
     let listed = request(&mut server, 1, "resources/list", json!({ "_meta": {} }));
     assert!(listed["result"].get("nextCursor").is_none());
     let resources = listed["result"]["resources"].as_array().unwrap();
-    assert_eq!(resources.len(), 10);
+    assert_eq!(resources.len(), 17);
     let mut uris = std::collections::BTreeSet::new();
     for resource in resources {
         let uri = resource["uri"].as_str().unwrap();
@@ -546,7 +548,7 @@ fn stdio_binary_speaks_newline_delimited_json_rpc() {
     );
     assert_eq!(
         lines[2]["result"]["resources"].as_array().unwrap().len(),
-        10
+        17
     );
     assert_eq!(
         lines[3]["result"]["contents"][0]["mimeType"],
@@ -555,4 +557,247 @@ fn stdio_binary_speaks_newline_delimited_json_rpc() {
     assert_eq!(lines[4]["result"]["prompts"].as_array().unwrap().len(), 2);
     assert_eq!(lines[5]["result"]["messages"][0]["role"], "user");
     assert_eq!(lines[6]["result"]["resourceTemplates"], json!([]));
+}
+
+fn load(server: &mut Server, arguments: Value) -> Value {
+    call(server, "sim_load_scene", arguments)
+}
+
+#[test]
+fn scene_resources_publish_the_schema_and_every_gallery_example() {
+    let mut server = Server::new();
+    let read = |server: &mut Server, uri: &str| {
+        request(server, 1, "resources/read", json!({ "uri": uri }))["result"]["contents"][0].clone()
+    };
+    let schema = read(&mut server, "flex://schemas/scene");
+    assert_eq!(schema["mimeType"], "application/schema+json");
+    assert_eq!(schema["text"], flex_scene::SCHEMA);
+    assert_eq!(flex_scene::EXAMPLES.len(), 6);
+    let before = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    for example in flex_scene::EXAMPLES {
+        let content = read(
+            &mut server,
+            &format!("flex://scenes/examples/{}", example.id),
+        );
+        assert_eq!(content["mimeType"], "application/json");
+        assert_eq!(content["text"], example.source, "{}", example.id);
+    }
+    assert_eq!(
+        call(&mut server, "sim_state", json!({}))["structuredContent"],
+        before
+    );
+    for uri in [
+        "flex://scenes/examples/",
+        "flex://scenes/examples/../default",
+        "flex://scenes/examples/DEFAULT",
+        "flex://schemas/scene.schema.json",
+    ] {
+        let r = request(&mut server, 2, "resources/read", json!({ "uri": uri }));
+        assert_eq!(r["error"]["code"], -32002, "{uri}");
+    }
+    for example in flex_scene::EXAMPLES {
+        let document: Value = serde_json::from_str(example.source).unwrap();
+        let by_document = load(&mut server, json!({ "scene": document }));
+        assert_eq!(
+            by_document["isError"], false,
+            "{}: {by_document}",
+            example.id
+        );
+        let by_id = load(&mut server, json!({ "example": example.id }));
+        assert_eq!(by_id["structuredContent"], by_document["structuredContent"]);
+    }
+}
+
+#[test]
+fn load_scene_builds_joints_resets_to_the_scene_and_create_discards_it() {
+    let mut server = Server::new();
+    let loaded = load(&mut server, json!({ "example": "two-link-chain" }));
+    assert_eq!(loaded["isError"], false, "{loaded}");
+    let scene = &loaded["structuredContent"]["scene"];
+    assert_eq!(scene["name"], "two-link-chain");
+    assert_eq!(scene["body_ids"], json!(["link_a", "link_b"]));
+    assert_eq!(scene["joint_ids"], json!(["shoulder", "elbow"]));
+    assert_eq!(scene["joint_count"], 2);
+    assert_eq!(loaded["structuredContent"]["box_count"], 2);
+    let initial = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+
+    let stepped = call(&mut server, "sim_step", json!({ "steps": 120 }));
+    assert_eq!(stepped["isError"], false, "{stepped}");
+    let report = &stepped["structuredContent"];
+    assert_eq!(report["diagnostics"]["fault"], Value::Null);
+    // The shoulder pins link_a's left end at (0, 4): it swings, never falls freely.
+    let state = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    let link_a = state["boxes"][0]["pose"]["translation"][1]
+        .as_f64()
+        .unwrap();
+    assert!(link_a > 2.9, "link_a fell to y={link_a}");
+
+    call(&mut server, "sim_reset", json!({}));
+    assert_eq!(
+        call(&mut server, "sim_state", json!({}))["structuredContent"],
+        initial
+    );
+
+    call(&mut server, "sim_create", json!({ "boxes": [] }));
+    call(&mut server, "sim_reset", json!({}));
+    assert_eq!(
+        call(&mut server, "sim_state", json!({}))["structuredContent"]["box_count"],
+        0
+    );
+}
+
+#[test]
+fn invalid_scenes_report_accumulated_pointer_errors_and_keep_the_simulation() {
+    let mut server = Server::new();
+    load(&mut server, json!({ "example": "stack" }));
+    let before = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    let rejected = load(
+        &mut server,
+        json!({ "scene": {
+            "format": "flex-scene", "version": 1,
+            "bodies": [{ "id": "a", "mass": -1 }, { "id": "a" }, { "id": "world" }],
+            "joints": [{ "kind": "spherical", "body1": "a", "body2": "ghost" }]
+        } }),
+    );
+    assert_eq!(rejected["isError"], true);
+    let error = &rejected["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_scene");
+    let errors: Vec<(String, String)> = error["data"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            assert!(!e["message"].as_str().unwrap().is_empty());
+            (
+                e["code"].as_str().unwrap().to_owned(),
+                e["path"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("invalid_value", "/bodies/0/mass"),
+        ("duplicate_id", "/bodies/1/id"),
+        ("reserved_id", "/bodies/2/id"),
+        ("unknown_body", "/joints/0/body2"),
+    ];
+    for (code, path) in expected {
+        assert!(
+            errors.iter().any(|(c, p)| c == code && p == path),
+            "missing {code} at {path}: {errors:?}"
+        );
+    }
+
+    for (arguments, code) in [
+        (
+            json!({ "scene": { "format": "flex-scene", "version": 2 } }),
+            "invalid_scene",
+        ),
+        (json!({ "scene": [] }), "invalid_scene"),
+        (json!({ "example": "missing" }), "unknown_example"),
+        (json!({}), "invalid_arguments"),
+        (
+            json!({ "example": "default", "scene": {} }),
+            "invalid_arguments",
+        ),
+        (json!({ "path": "scene.json" }), "invalid_arguments"),
+    ] {
+        let r = load(&mut server, arguments.clone());
+        assert_eq!(
+            r["structuredContent"]["error"]["code"], code,
+            "{arguments}: {r}"
+        );
+    }
+    let version = load(
+        &mut server,
+        json!({ "scene": { "format": "flex-scene", "version": 2 } }),
+    );
+    assert_eq!(
+        version["structuredContent"]["error"]["data"]["errors"][0]["code"],
+        "unsupported_version"
+    );
+    let too_large = load(
+        &mut server,
+        json!({ "scene": {
+            "format": "flex-scene", "version": 1, "name": "x".repeat(flex_scene::MAX_SCENE_BYTES)
+        } }),
+    );
+    assert_eq!(
+        too_large["structuredContent"]["error"]["data"]["errors"][0]["code"],
+        "too_large"
+    );
+    let too_many: Vec<Value> = (0..=flex_scene::MAX_BODIES)
+        .map(|i| json!({ "id": format!("b{i}") }))
+        .collect();
+    let limit = load(
+        &mut server,
+        json!({ "scene": { "format": "flex-scene", "version": 1, "bodies": too_many } }),
+    );
+    assert_eq!(
+        limit["structuredContent"]["error"]["data"]["errors"][0]["code"],
+        "limit_exceeded"
+    );
+    assert_eq!(
+        call(&mut server, "sim_state", json!({}))["structuredContent"],
+        before
+    );
+}
+
+#[test]
+fn recordings_keep_scene_baselines_and_resolved_documents() {
+    let mut server = Server::new();
+    load(&mut server, json!({ "example": "two-link-chain" }));
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    call(&mut server, "sim_step", json!({ "steps": 30 }));
+    call(&mut server, "sim_load_scene", json!({ "example": "stack" }));
+    call(&mut server, "sim_step", json!({ "steps": 30 }));
+    let expected = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    let recording =
+        call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
+    let chain: Value = serde_json::from_str(flex_scene::EXAMPLES[4].source).unwrap();
+    let stack: Value = serde_json::from_str(flex_scene::EXAMPLES[1].source).unwrap();
+    assert!(recording.get("initial_scenario").is_none());
+    assert_eq!(recording["initial_scene"], chain);
+    assert_eq!(
+        recording["commands"][1],
+        json!({ "name": "sim_load_scene", "arguments": { "scene": stack } })
+    );
+
+    let mut other = Server::new();
+    let replayed = call(&mut other, "sim_replay", json!({ "recording": recording }));
+    assert_eq!(replayed["isError"], false, "{replayed}");
+    assert_eq!(replayed["structuredContent"]["final_state"], expected);
+    // The replayed baseline is the loaded scene, so reset rebuilds the stack.
+    call(&mut other, "sim_reset", json!({}));
+    assert_eq!(
+        call(&mut other, "sim_state", json!({}))["structuredContent"]["box_count"],
+        8
+    );
+
+    for initial in [
+        json!({}),
+        json!({ "initial_scenario": {}, "initial_scene": chain }),
+    ] {
+        let mut recording = json!({
+            "schema_version": 1,
+            "engine_version": flex_physics::ENGINE_VERSION,
+            "commands": []
+        });
+        recording
+            .as_object_mut()
+            .unwrap()
+            .extend(initial.as_object().unwrap().clone());
+        let r = call(&mut other, "sim_replay", json!({ "recording": recording }));
+        assert_eq!(
+            r["structuredContent"]["error"]["code"], "invalid_recording",
+            "{r}"
+        );
+    }
+
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    load(&mut server, json!({ "example": "missing" }));
+    let invalidated = call(&mut server, "sim_record", json!({ "action": "stop" }));
+    assert_eq!(
+        invalidated["structuredContent"]["error"]["code"],
+        "recording_invalidated"
+    );
 }

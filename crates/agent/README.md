@@ -28,7 +28,8 @@ suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
 | Herramienta | Efecto |
 |-------------|--------|
 | `sim_create` | Sustituye la simulación por un escenario nuevo. |
-| `sim_reset` | Reconstruye el escenario y elimina cajas añadidas y fallos. |
+| `sim_load_scene` | Valida una escena `flex-scene` v1 (`scene`) o un ejemplo incorporado (`example`) y sustituye la simulación por su `Scenario` y sus uniones. |
+| `sim_reset` | Reconstruye el escenario (o la escena cargada, con sus uniones) y elimina cajas añadidas y fallos. |
 | `sim_step` | Avanza N pasos fijos (máx. 36.000) y devuelve penetración máxima, \|Z\| máximo, velocidad máxima y diagnósticos. |
 | `sim_state` | Diagnósticos, suelo y estado de cada caja. |
 | `sim_add_box` | Añade una caja dinámica restringida al plano XY (máx. 1.000 cajas). |
@@ -47,7 +48,8 @@ determinismo entre plataformas o versiones.
 
 Los fallos de herramienta devuelven `isError: true` y
 `structuredContent.error.code`: `invalid_arguments`, `invalid_configuration`,
-`unknown_box`, `limit_exceeded`, `recording_invalidated` o `invalid_state`.
+`unknown_box`, `limit_exceeded`, `recording_invalidated`, `invalid_state`,
+`invalid_scene` o `unknown_example`.
 Si `sim_step` falla, el error incluye en `data` las métricas hasta el paso
 fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
 -32601, -32602).
@@ -55,6 +57,52 @@ fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
 Unidades: metros, segundos y radianes; cuaterniones `[x, y, z, w]`; la cara
 superior del suelo está en Y=0. Los ids de caja son índices en orden de
 creación. Las herramientas no hacen E/S de ficheros ni red.
+
+## Escenas declarativas (`sim_load_scene`, AG-24)
+
+`sim_load_scene` recibe exactamente uno de `{"scene": <documento flex-scene v1>}`
+o `{"example": "<id>"}` y lo valida con `crates/scene`: máximo 1 MiB
+(serialización compacta del objeto recibido), 1.000 cuerpos y 1.000 uniones.
+Un documento inválido devuelve `invalid_scene` con
+`data.errors: [{code, path, message}]` acumulados (puntero JSON y códigos
+estables de `flex-scene`, p. ej. `invalid_value`, `duplicate_id`,
+`reserved_id`, `unknown_body`, `unsupported_version`, `too_large`,
+`limit_exceeded`; un rechazo de la física es `physics_rejected`). Las
+posiciones de `invalid_json` se refieren a esa serialización compacta. Un id
+desconocido es `unknown_example`, y combinar o faltar ambos campos es
+`invalid_arguments`. Si falla, la simulación anterior no cambia.
+
+Al aceptar, construye `Scenario` y `Articulation` (uniones revolute/spherical)
+y responde el estado más `scene: {name, body_ids, joint_ids, joint_count}`;
+los índices de caja siguen el orden de `body_ids`. `sim_reset` reconstruye la
+escena con sus uniones; `sim_create` la descarta. Las cajas añadidas después
+con `sim_add_box` no tienen id de escena.
+
+Grabación: si la base vigente es una escena, `sim_record` guarda
+`initial_scene` (documento) en lugar de `initial_scenario`; el esquema sigue
+siendo 1 y las grabaciones previas siguen siendo válidas. Un
+`sim_load_scene` dentro de la grabación se registra como
+`{"scene": <documento>}`, nunca por id de ejemplo, y su error la invalida.
+`sim_replay` exige exactamente una de las dos bases (`invalid_recording` si no).
+Live no lo admite (`unsupported_live_tool`): la aplicación todavía no renueva
+los IDs del inspector ni la galería para escenas recibidas por MCP.
+
+Medición (commit base `51584ef` más este cambio, toolchain
+`1.99.1-x86_64-pc-windows-msvc`, binario `flex-mcp` por stdio,
+`sim_load_scene {"example": id}` y `sim_step {"steps": 600}`; valores de
+`sim_step`, sin fallo en ningún caso):
+
+| Ejemplo | Cajas | Uniones | Penetración máx. (m) | \|Z\| máx. (m) | Velocidad máx. (m/s) |
+|---------|-------|---------|----------------------|----------------|----------------------|
+| `default` | 1 | 0 | 4,29e-5 | 0 | 5,40 |
+| `stack` | 8 | 0 | 3,42e-4 | 0 | 1,14 |
+| `bounce` | 3 | 0 | 5,26e-2 | 0 | 8,34 |
+| `friction` | 2 | 0 | 1,69e-5 | 0 | 2,00 |
+| `two-link-chain` | 2 | 2 | 0 | 1,15e-16 | 5,73 |
+| `box-rain` | 48 | 0 | 7,18e-4 | 0 | 6,70 |
+
+El rebote supera 5 mm de solape transitorio, como ya documenta
+`crates/scene/README.md`; no es evidencia de TEST-004.
 
 ## Conexión live (AG-10/11)
 
@@ -74,8 +122,9 @@ tiempo de reloj pendiente.
 `sim_create` y `sim_reset` preservan la pausa. Los índices MCP se revalidan
 contra las cajas existentes al ejecutar, pero se reutilizan tras reset/create:
 consulte de nuevo `sim_state` antes de editar. Los IDs estables del inspector
-se renuevan para rechazar selecciones obsoletas. `sim_record` y `sim_replay`
-no se anuncian en live y devuelven `unsupported_live_tool` si se invocan.
+se renuevan para rechazar selecciones obsoletas. `sim_record`, `sim_replay` y
+`sim_load_scene` no se anuncian en live y devuelven `unsupported_live_tool` si
+se invocan, sin tocar el mundo de la ventana.
 Un fallo físico se informa como `invalid_state`, pausa el mundo y permite
 recuperarlo con reset/create sin sustituir el proceso.
 
@@ -159,6 +208,8 @@ checkout de compilación, no necesariamente al árbol de trabajo actual.
 |-----|-----------|
 | `flex://schemas/tool-inputs` | Objeto JSON indexado por nombre de herramienta con los `inputSchema` de `tools/list` headless. No es un esquema general de escena ni los límites reducidos de live. |
 | `flex://scenarios/default` | Argumentos JSON completos del escenario predeterminado de `flex-physics` para `sim_create`, independientes del estado vivo. No es un escenario guardado. |
+| `flex://schemas/scene` | `schemas/scene.schema.json` (AG-20, `application/schema+json`), idéntico a `flex_scene::SCHEMA`. |
+| `flex://scenes/examples/{id}` | Los seis ejemplos declarativos de la galería del inspector (`default`, `stack`, `bounce`, `friction`, `two-link-chain`, `box-rain`), como `application/json`; se cargan con `sim_load_scene`. |
 | `flex://adr/0001` a `flex://adr/0005` | Los cinco ADR del repositorio, como `text/markdown`. |
 | `flex://experiments/ragdoll`, `flex://experiments/deformables` | README de los experimentos Rust aislados, no escenas ejecutables por MCP. |
 | `flex://catalog/availability` | Disponibilidad y límites explícitos de los formatos y activos. |
@@ -184,8 +235,9 @@ accionable. Las listas completas caben en una respuesta, sin `nextCursor`;
 un cursor suministrado se rechaza con -32602. `resources/templates/list`
 devuelve una lista vacía: no se anuncian plantillas de URI.
 
-No hay escenarios guardados versionados disponibles ni
-`schemas/scene.schema.json` (AG-20). El inspector guarda configuraciones locales
+Los escenarios guardados versionados son los seis ejemplos `flex-scene`
+incorporados; `{id}` se compara literalmente con esa lista cerrada (sin
+rutas). El inspector guarda configuraciones locales
 `ScenarioFile` versión 1 (`name`, `seed`, `parameters`); no son argumentos de
 `sim_create` ni grabaciones de comandos `sim_record`. No se descubren ni
 convierten implícitamente. Tampoco existe un formato declarativo de experimento

@@ -11,6 +11,8 @@ use super::{JSONRPC_INVALID_PARAMS, MAX_STEPS_PER_CALL, scenario_json, tool_defi
 type RpcResult = Result<Value, (i64, String)>;
 const RESOURCE_NOT_FOUND: i64 = -32002;
 const MAX_PROMPT_ARGUMENT_BYTES: usize = 128;
+const SCENE_SCHEMA_URI: &str = "flex://schemas/scene";
+const SCENE_EXAMPLE_PREFIX: &str = "flex://scenes/examples/";
 
 struct Document {
     uri: &'static str,
@@ -58,14 +60,18 @@ const DOCUMENTS: &[Document] = &[
         uri: "flex://catalog/availability",
         name: "Disponibilidad y limites del catalogo",
         text: "Catalogo cerrado incorporado al compilar, sin E/S de ficheros ni red. \
-Los esquemas publicados son los inputSchema de tools/list; no existe \
-schemas/scene.schema.json (AG-20). flex://scenarios/default es el escenario \
-predeterminado de flex-physics, no un fichero guardado ni el estado vivo. \
-No hay escenarios guardados versionados disponibles. Las grabaciones locales \
-del inspector (ScenarioFile version 1: name, seed, parameters) no son argumentos \
-de sim_create ni grabaciones sim_record; este servidor no las descubre ni convierte. \
-Las guias ragdoll y deformables describen experimentos Rust aislados, no formatos \
-de escena MCP. El prompt headless-experiment es una plantilla de instrucciones, \
+flex://schemas/tool-inputs contiene los inputSchema de tools/list. \
+flex://schemas/scene es el JSON Schema 2020-12 del formato flex-scene v1 (AG-20) y \
+flex://scenes/examples/<id> son los seis ejemplos declarativos incorporados (default, \
+stack, bounce, friction, two-link-chain, box-rain), los mismos de la galeria F1. Leerlos \
+no modifica la simulacion; sim_load_scene los carga en headless (scene o example). \
+flex://scenarios/default es el escenario predeterminado de flex-physics en formato \
+sim_create, no un fichero guardado ni el estado vivo. \
+No hay escenas de usuario ni rutas arbitrarias: el servidor no descubre ficheros. \
+Las grabaciones locales del inspector (ScenarioFile version 1: name, seed, parameters) \
+no son argumentos de sim_create ni grabaciones sim_record; este servidor no las descubre \
+ni convierte. Las guias ragdoll y deformables describen experimentos Rust aislados, no \
+formatos de escena MCP. El prompt headless-experiment es una plantilla de instrucciones, \
 no ejecuta comandos ni aporta un formato nuevo de experimento. \
 No hay suscripciones, notificaciones de cambios, cursores ni plantillas de URI. \
 Para incorporar nuevos activos se requiere modificar este catalogo y recompilar.",
@@ -131,7 +137,21 @@ pub(super) fn list_resources(value: Value) -> RpcResult {
             "Built-in headless scenario: sim_create arguments",
             "application/json",
         ),
+        descriptor(
+            SCENE_SCHEMA_URI,
+            "flex-scene v1 JSON Schema (sim_load_scene documents)",
+            "application/schema+json",
+        ),
     ];
+    resources.extend(flex_scene::EXAMPLES.iter().map(|e| {
+        let mut d = descriptor(
+            &format!("{SCENE_EXAMPLE_PREFIX}{}", e.id),
+            &format!("Scene example: {}", e.label),
+            "application/json",
+        );
+        d["description"] = json!(e.description);
+        d
+    }));
     resources.extend(
         DOCUMENTS
             .iter()
@@ -166,6 +186,13 @@ pub(super) fn read_resource(value: Value) -> RpcResult {
             "application/json",
             scenario_json(&flex_physics::Scenario::default()).to_string(),
         ),
+        SCENE_SCHEMA_URI => ("application/schema+json", flex_scene::SCHEMA.to_owned()),
+        uri if let Some(example) = uri
+            .strip_prefix(SCENE_EXAMPLE_PREFIX)
+            .and_then(|id| flex_scene::EXAMPLES.iter().find(|e| e.id == id)) =>
+        {
+            ("application/json", example.source.to_owned())
+        }
         uri => {
             let document = DOCUMENTS.iter().find(|d| d.uri == uri).ok_or((
                 RESOURCE_NOT_FOUND,

@@ -56,11 +56,11 @@ Requiere un formato de escena más allá de cajas (DEP-008 del plan).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); galería y `--scene` en la aplicación; aún no publicado en MCP | ✅ |
+| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); galería y `--scene` en la aplicación, recurso MCP y `sim_load_scene` headless | ✅ |
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | `--scene PATH`, `--watch-scene` opcional, debounce y sustitución transaccional en EventLoop; JSON en stderr/inspector | ✅ |
-| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`; faltan escenarios guardados y esquema de escena | 🚧 |
+| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`, con `flex://schemas/scene` y los seis ejemplos `flex://scenes/examples/*` | ✅ |
 | AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
-| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | herramientas por subsistema | ⏳ |
+| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | `sim_load_scene` headless (escena con uniones revolute/spherical, record/replay); faltan live, ragdoll y deformables | 🚧 |
 
 ### Etapa 3 — Extensibilidad: plugins y comportamiento
 
@@ -93,18 +93,20 @@ Ver [`crates/agent/README.md`](../crates/agent/README.md) y la skill
 
 El servidor publica los `inputSchema` existentes de `tools/list`, los cinco
 ADR, el escenario predeterminado de `flex-physics` como argumentos de
-`sim_create` y los README de ragdoll/deformables. Dos prompts de solo lectura
+`sim_create`, el esquema de escena AG-20 (`flex://schemas/scene`), los seis
+ejemplos declarativos de la galería (`flex://scenes/examples/{id}`) y los
+README de ragdoll/deformables. Dos prompts de solo lectura
 proporcionan una plantilla textual de experimento headless y una revisión de
 ADR. Los activos se incorporan al compilar: no se exploran directorios ni se
 leen rutas arbitrarias, y ninguna lectura modifica la simulación o grabación.
 Las listas son finitas, sin paginación, suscripciones ni avisos de cambios;
 `resources/templates/list` devuelve una lista vacía.
 
-El alcance no incluye escenarios guardados: no hay activos versionados de
-ese tipo disponibles. Las configuraciones locales `ScenarioFile` del
+Los escenarios guardados versionados son esos seis ejemplos `flex-scene`,
+incorporados al compilar; los id se comparan literalmente con la lista
+cerrada. Las configuraciones locales `ScenarioFile` del
 inspector son distintas de `sim_create` y `sim_record`, y no se importan
-implícitamente. El esquema de escena AG-20 existe, pero el catálogo MCP aún
-no lo publica.
+implícitamente.
 Los experimentos aislados no tienen un formato declarativo publicado ni son
 ejecutables mediante las herramientas de cajas. Los URI, argumentos, errores
 y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
@@ -126,8 +128,9 @@ validan con el esquema y se simulan 600 pasos headless; medidas y límites
 en `crates/scene/README.md` (el rebote supera 5 mm de solape transitorio;
 no es evidencia de TEST-004 ni de rendimiento GPU).
 Las uniones sobre cajas con el bloqueo Z por
-defecto divergen (documentado, no rechazado). Paso posterior: recurso o
-herramienta MCP en `crates/agent`.
+defecto divergen (documentado, no rechazado). Publicado como recursos MCP
+(AG-22), cargable headless con `sim_load_scene` (AG-24) y desde archivo
+con `--scene` y `--watch-scene` (AG-21).
 Detalles en [`crates/scene/README.md`](../crates/scene/README.md).
 
 ### Plugins nativos (AG-30)
@@ -238,7 +241,8 @@ readback visual ni resistencia prolongada.
 
 `sim_record` reinicia al escenario base vigente y captura solo llamadas de
 mutación exitosas a `sim_create`, `sim_reset`, `sim_step`, `sim_add_box`,
-`sim_configure` y `sim_set_box_properties` (máximo 10.000). `sim_replay`
+`sim_configure`, `sim_set_box_properties` y `sim_load_scene` (máximo 10.000);
+tras cargar una escena la base grabada es `initial_scene`. `sim_replay`
 valida la versión y el esquema, ejecuta en una simulación aislada y solo
 reemplaza el estado del servidor si toda la secuencia termina correctamente.
 Las grabaciones se limitan a 8 MiB y quedan invalidadas al fallar cualquier
@@ -321,6 +325,16 @@ deformables en la escena ni cambia el estado pendiente de AG-24.
 revolute y spherical entre cajas o un marco fijo de mundo, reconstruidos por
 `reset` mediante `Simulation::with_articulation`; las medidas y el límite con
 el bloqueo de traslación Z están en
-[`crates/physics/README.md`](../crates/physics/README.md#articulaciones). No
-se expone todavía en la escena ni en el protocolo MCP, así que AG-24 sigue
-pendiente.
+[`crates/physics/README.md`](../crates/physics/README.md#articulaciones).
+
+AG-24 está en curso. La parte de protocolo headless existe: `sim_load_scene`
+acepta un documento `flex-scene` v1 o un ejemplo incorporado, lo valida con
+`crates/scene` (errores acumulados `invalid_scene` con puntero JSON y códigos
+estables; límites 1 MiB, 1.000 cuerpos y 1.000 uniones) y sustituye la
+simulación por su `Scenario` y sus uniones revolute/spherical; `sim_reset`
+las reconstruye. Se integra con record/replay mediante `initial_scene` y
+argumentos normalizados `{"scene": documento}`. Live lo rechaza con
+`unsupported_live_tool` porque la aplicación aún no renueva los IDs del
+inspector para escenas recibidas por MCP. Faltan la carga live, ragdoll y
+deformables en la escena. Contrato y medición de los seis ejemplos (600 pasos,
+sin fallo) en [`crates/agent/README.md`](../crates/agent/README.md).

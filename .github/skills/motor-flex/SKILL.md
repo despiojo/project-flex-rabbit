@@ -26,8 +26,13 @@ description: Preparar, validar y experimentar con el motor project-flex-rabbit. 
 
 ## 3. Experimentar con el servidor MCP `flex-motor`
 
-Herramientas: `sim_create`, `sim_reset`, `sim_step`, `sim_state`,
-`sim_add_box`, `sim_configure`, `sim_set_box_properties`, `sim_contacts`.
+Herramientas: `sim_create`, `sim_load_scene`, `sim_reset`, `sim_step`,
+`sim_state`, `sim_add_box`, `sim_configure`, `sim_set_box_properties`,
+`sim_contacts`, `sim_record`, `sim_replay`. `sim_load_scene` acepta
+`{"example":"two-link-chain"}` o `{"scene": <flex-scene v1>}` (esquema en el
+recurso `flex://schemas/scene`, ejemplos en `flex://scenes/examples/{id}`) y
+devuelve `invalid_scene` con `data.errors` (código y puntero JSON); es solo
+headless.
 
 Flujo recomendado:
 

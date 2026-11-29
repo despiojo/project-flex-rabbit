@@ -34,9 +34,14 @@ const RECORDED_COMMAND_ENVELOPE_BYTES: usize = 64;
 
 const INSTRUCTIONS: &str = "Headless 3D rigid-body simulation restricted to the XY plane. \
 Units: metres, seconds, radians; quaternions are [x, y, z, w]; the floor top is Y=0. \
-A default scenario (one box) exists at start. Use sim_create to define a scenario, sim_step to \
-advance and obtain validation metrics, and sim_state or sim_contacts to inspect. Errors carry a \
-stable code; an invalid_state fault persists until sim_reset or sim_create.";
+A default scenario (one box) exists at start. Use sim_create to define a scenario, or \
+sim_load_scene to load a flex-scene v1 document with joints (schema flex://schemas/scene, \
+examples flex://scenes/examples/*); sim_step advances and returns validation metrics, and \
+sim_state or sim_contacts inspect. Errors carry a stable code; an invalid_state fault persists \
+until sim_reset, sim_create or sim_load_scene.";
+
+// The scene format bounds bodies at least as tightly as the headless server.
+const _: () = assert!(flex_scene::MAX_BODIES <= MAX_BOXES);
 
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -184,6 +189,56 @@ impl Default for ScenarioInput {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LoadSceneInput {
+    scene: Option<Value>,
+    example: Option<String>,
+}
+
+impl LoadSceneInput {
+    /// Resolves the input to a validated scene and its source document.
+    fn resolve(&self) -> Result<(flex_scene::Scene, Value), ToolError> {
+        let bytes = match (&self.scene, &self.example) {
+            (Some(scene), None) => serde_json::to_vec(scene)
+                .map_err(|e| ToolError::new("invalid_arguments", e.to_string()))?,
+            (None, Some(id)) => flex_scene::EXAMPLES
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| {
+                    ToolError::new(
+                        "unknown_example",
+                        "example must be an id listed under flex://scenes/examples/",
+                    )
+                })?
+                .source
+                .as_bytes()
+                .to_vec(),
+            _ => {
+                return Err(ToolError::new(
+                    "invalid_arguments",
+                    "provide exactly one of scene or example",
+                ));
+            }
+        };
+        let scene = flex_scene::parse(&bytes).map_err(scene_errors)?;
+        let document = serde_json::from_slice(&bytes)
+            .map_err(|e| ToolError::new("internal_error", e.to_string()))?;
+        Ok((scene, document))
+    }
+}
+
+fn scene_errors(errors: Vec<flex_scene::SceneError>) -> ToolError {
+    ToolError {
+        code: "invalid_scene",
+        message: format!(
+            "scene failed validation with {} error(s); see data.errors",
+            errors.len()
+        ),
+        data: Some(json!({ "errors": errors })),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StepInput {
     #[serde(default = "one")]
     steps: u32,
@@ -285,6 +340,22 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "sim_load_scene",
+            "description": "Replace the simulation with a flex-scene v1 document (boxes, axis locks, revolute and spherical joints). Provide exactly one of scene (the document, schema flex://schemas/scene) or example (a built-in id from flex://scenes/examples/<id>). Body i of the document becomes box index i. Validation errors return code invalid_scene with data.errors [{code, path (JSON Pointer), message}]; the previous simulation is kept. sim_reset rebuilds the loaded scene; sim_create discards it. Headless only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": { "type": "object", "description": "flex-scene v1 document, at most 1 MiB serialized, 1000 bodies and 1000 joints." },
+                    "example": {
+                        "type": "string",
+                        "enum": flex_scene::EXAMPLES.iter().map(|e| e.id).collect::<Vec<_>>(),
+                        "description": "Built-in example id."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "sim_reset",
             "description": "Rebuild the current scenario, discarding runtime-added boxes, live parameter changes and any fault.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -357,7 +428,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_record",
-            "description": "Start or stop a deterministic command recording (max 10,000 commands and 8 MiB). Starting resets to the current scenario baseline; the returned recording includes that scenario and the engine version.",
+            "description": "Start or stop a deterministic command recording (max 10,000 commands and 8 MiB). Starting resets to the current baseline; the returned recording includes that baseline (initial_scenario, or initial_scene after sim_load_scene) and the engine version.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -422,6 +493,8 @@ fn norm(v: [f32; 3]) -> f32 {
 pub struct Server {
     sim: Simulation,
     recording: Option<Recording>,
+    /// Source document when the current baseline came from `sim_load_scene`.
+    scene: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -429,7 +502,12 @@ pub struct Server {
 struct Recording {
     schema_version: u32,
     engine_version: String,
-    initial_scenario: Value,
+    /// `sim_create` arguments; absent when the baseline is `initial_scene`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_scenario: Option<Value>,
+    /// flex-scene v1 document; replaces `initial_scenario` after `sim_load_scene`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_scene: Option<Value>,
     commands: Vec<RecordedCommand>,
     #[serde(skip)]
     encoded_bytes: usize,
@@ -456,8 +534,9 @@ struct ReplayInput {
     recording: Recording,
 }
 
-const RECORDABLE_TOOLS: [&str; 6] = [
+const RECORDABLE_TOOLS: [&str; 7] = [
     "sim_create",
+    "sim_load_scene",
     "sim_reset",
     "sim_step",
     "sim_add_box",
@@ -476,6 +555,7 @@ impl Server {
         Self {
             sim: Simulation::new(Scenario::default()).expect("default scenario is valid"),
             recording: None,
+            scene: None,
         }
     }
 
@@ -505,6 +585,23 @@ impl Server {
             return self.replay(parse(arguments)?);
         }
         let recordable = RECORDABLE_TOOLS.contains(&name);
+        // Scenes are resolved first so recordings store the exact document, never an example id.
+        let mut loaded = None;
+        let arguments = if name == "sim_load_scene" {
+            match parse::<LoadSceneInput>(arguments).and_then(|input| input.resolve()) {
+                Ok((scene, document)) => {
+                    let arguments = json!({ "scene": document });
+                    loaded = Some((scene, document));
+                    arguments
+                }
+                Err(error) => {
+                    self.invalidate_recording(name, &error);
+                    return Err(error);
+                }
+            }
+        } else {
+            arguments
+        };
         if recordable && let Some(recording) = &self.recording {
             if recording.commands.len() >= MAX_RECORDED_COMMANDS {
                 return Err(ToolError::new(
@@ -525,7 +622,13 @@ impl Server {
             }
         }
         let record_arguments = arguments.clone();
-        let result = SimulationTools { sim: &mut self.sim }.call(name, arguments);
+        let result = match loaded {
+            Some((scene, document)) => self.load_scene(&scene, document),
+            None => SimulationTools { sim: &mut self.sim }.call(name, arguments),
+        };
+        if name == "sim_create" && result.is_ok() {
+            self.scene = None;
+        }
         if recordable && let Some(recording) = &mut self.recording {
             match &result {
                 Ok(_) => {
@@ -550,6 +653,33 @@ impl Server {
         result
     }
 
+    fn invalidate_recording(&mut self, name: &str, error: &ToolError) {
+        if let Some(recording) = &mut self.recording {
+            recording.invalidated = Some(format!(
+                "A mutating command failed ({name}: {}); start a new recording.",
+                error.code
+            ));
+        }
+    }
+
+    /// Builds before replacing, so a rejected scene keeps the previous simulation.
+    fn load_scene(
+        &mut self,
+        scene: &flex_scene::Scene,
+        document: Value,
+    ) -> Result<Value, ToolError> {
+        self.sim = scene.build().map_err(|e| scene_errors(vec![e]))?;
+        self.scene = Some(document);
+        let mut state = self.state(true);
+        state["scene"] = json!({
+            "name": scene.name(),
+            "body_ids": scene.body_ids(),
+            "joint_ids": scene.joint_ids(),
+            "joint_count": scene.articulation().joints.len(),
+        });
+        Ok(state)
+    }
+
     fn record(&mut self, input: RecordInput) -> Result<Value, ToolError> {
         match input.action.as_str() {
             "start" => {
@@ -559,8 +689,12 @@ impl Server {
                         "stop the active recording before starting another",
                     ));
                 }
-                let initial_scenario = scenario_json(self.sim.scenario());
-                let encoded_bytes = serde_json::to_vec(&initial_scenario)
+                let (initial_scenario, initial_scene) = match &self.scene {
+                    Some(document) => (None, Some(document.clone())),
+                    None => (Some(scenario_json(self.sim.scenario())), None),
+                };
+                let baseline = initial_scenario.as_ref().or(initial_scene.as_ref());
+                let encoded_bytes = serde_json::to_vec(&baseline)
                     .map_err(|error| ToolError::new("internal_error", error.to_string()))?
                     .len()
                     .saturating_add(RECORDING_ENVELOPE_BYTES);
@@ -575,6 +709,7 @@ impl Server {
                     schema_version: 1,
                     engine_version: flex_physics::ENGINE_VERSION.to_owned(),
                     initial_scenario,
+                    initial_scene,
                     commands: Vec::new(),
                     encoded_bytes,
                     invalidated: None,
@@ -642,7 +777,18 @@ impl Server {
             ));
         }
         let mut replay = Server::new();
-        replay.call_tool("sim_create", recording.initial_scenario)?;
+        match (&recording.initial_scenario, &recording.initial_scene) {
+            (Some(scenario), None) => replay.call_tool("sim_create", scenario.clone())?,
+            (None, Some(scene)) => {
+                replay.call_tool("sim_load_scene", json!({ "scene": scene.clone() }))?
+            }
+            _ => {
+                return Err(ToolError::new(
+                    "invalid_recording",
+                    "recording needs exactly one of initial_scenario or initial_scene",
+                ));
+            }
+        };
         for (index, command) in recording.commands.iter().enumerate() {
             if !RECORDABLE_TOOLS.contains(&command.name.as_str()) {
                 return Err(ToolError {
@@ -659,6 +805,7 @@ impl Server {
         let final_state = replay.state(true);
         let final_state_hash = state_hash(&final_state);
         self.sim = replay.sim;
+        self.scene = replay.scene;
         self.recording = None;
         Ok(json!({
             "commands_replayed": recording.commands.len(),
@@ -967,6 +1114,12 @@ pub fn call_live_tool(
                 "record/replay require headless mode",
             ));
         }
+        "sim_load_scene" => {
+            return Err(ToolError::new(
+                "unsupported_live_tool",
+                "sim_load_scene requires headless mode; use the inspector gallery in the live app",
+            ));
+        }
         capture::CAPTURE_TOOL => {
             return Err(ToolError::new(
                 "capture_unavailable",
@@ -1049,7 +1202,7 @@ pub fn handle_request(
             let mut result = initialize_result(&params);
             if live {
                 result["instructions"] = json!(
-                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes. Box indices become obsolete after reset/create. Record/replay are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics."
+                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes. Box indices become obsolete after reset/create. Record/replay and sim_load_scene are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics."
                 );
             }
             Ok(result)
@@ -1064,8 +1217,12 @@ pub fn handle_request(
             let mut tools = tool_definitions();
             if live {
                 let definitions = tools.as_array_mut().expect("tool definitions are an array");
-                definitions
-                    .retain(|t| !matches!(t["name"].as_str(), Some("sim_record" | "sim_replay")));
+                definitions.retain(|t| {
+                    !matches!(
+                        t["name"].as_str(),
+                        Some("sim_record" | "sim_replay" | "sim_load_scene")
+                    )
+                });
                 for tool in definitions.iter_mut() {
                     match tool["name"].as_str() {
                         Some("sim_create") => {
