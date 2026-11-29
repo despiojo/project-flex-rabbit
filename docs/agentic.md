@@ -46,7 +46,7 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 |----|-----------|----------------------|--------|
 | AG-10 | Puente IPC local (named pipe en Windows) entre `flex-mcp` y la aplicación en ejecución, reutilizando el mismo protocolo; desactivado por defecto como `--tools`. | `--agent-pipe NOMBRE` en ambos procesos | ✅ |
 | AG-11 | Aplicar comandos del agente en la misma frontera segura que los del inspector, con rechazo y revalidación contra el mundo vivo. | eventos acotados del `EventLoop`, ejecución en `PhysicalScene` | ✅ |
-| AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ⏳ |
+| AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ✅ |
 | AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ⏳ |
 | AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` en `flex-mcp`; mismo toolchain/plataforma/engine version | ✅ |
 
@@ -187,9 +187,40 @@ comando de mutación.
 El hash FNV-1a de 64 bits cubre el JSON completo del estado final y garantiza
 comparación local, no determinismo entre plataformas o versiones.
 
-AG-12 sigue pendiente porque el renderer solo
-presenta a la surface y descarta su color/depth de forma legible por CPU; no
-hay una ruta acotada de readback de ambos attachments. AG-13 sigue pendiente:
+AG-12 está implementado como herramienta live `frame_capture` (detalles del
+contrato en [`crates/agent/README.md`](../crates/agent/README.md)). Renderiza
+bajo demanda las poses interpoladas actuales, el suelo y las líneas de debug en
+texturas offscreen (sin overlay egui ni presentación), copia color y
+Depth32Float a buffers temporales y espera a la GPU como máximo 2 s. No avanza
+la física, no toca el reloj y no hay readback continuo. Headless responde
+`live_required`; ventana minimizada, oculta u ocluida, `window_not_visible`.
+
+Medición (Vulkan, RTX 4090, driver NVIDIA 621.40, ventana 1280×720, escenario
+predeterminado pausado en el paso 778):
+
+- `frame_capture({})` devolvió 256×144: PNG de 147.691 bytes y 36.864 valores
+  de profundidad; `sim_state` antes y después: 778 pasos.
+- Fondo sRGB (53, 66, 85), igual al clear lineal (0,035; 0,055; 0,09)
+  codificado; caja (249, 151, 80), suelo (91, 126, 110).
+- La caja en x≈−0,012, y≈0,5 m ocupó x 119–136, y 90–107 px, como predice la
+  proyección ortográfica; el suelo, filas 108–125.
+- Profundidad de la cara frontal de la caja 0,0740741 = (7,5 − 0,1)/99,9;
+  fondo 1,0; suelo 0,279279 (cara z = −20 m, a 28 m).
+- `max_side` 64 sin profundidad: 64×36, 9.333 bytes; ventana redimensionada a
+  684×861: 102×128 con la misma profundidad.
+- Siete llamadas, incluido el arranque de `flex-mcp`: 184 ms y 413.615 bytes
+  de salida; máximo teórico de una captura < 1 MiB (test).
+- Minimizada: `window_not_visible` con pasos 778→778; `max_side` 8 y un campo
+  extra: `invalid_arguments`; proceso cerrado: -32001; headless:
+  `live_required`.
+
+Límites: solo Windows/Vulkan y superficies `Bgra8UnormSrgb`/`Rgba8UnormSrgb`;
+lado máximo 256 px; PNG sin compresión (bloques *stored*); la captura excluye
+el overlay egui y reproduce la escena, no el contenido presentado por el
+compositor; bloquea el hilo de la aplicación hasta 2 s. No se midió con GPU
+integrada ni con capturas prolongadas.
+
+AG-13 sigue pendiente:
 el reporte de pacing solo se genera al terminar la medición y se guarda como
 archivo; no existe medición de memoria ni endpoint MCP del proceso gráfico.
 

@@ -185,6 +185,77 @@ impl App {
         self.sync_pacing_state(now);
     }
 
+    /// Read-only AG-12 capture of the current interpolated scene; never advances physics.
+    #[cfg(windows)]
+    fn capture_frame(
+        &mut self,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, flex_agent::ToolError> {
+        use flex_agent::{ToolError, capture};
+        let request = capture::parse_request(arguments)?;
+        let window = self
+            .window
+            .as_ref()
+            .ok_or_else(capture::window_not_visible)?;
+        if !self.visible
+            || self.surface_occluded
+            || self.window_occluded
+            || window.is_minimized() == Some(true)
+            || window.is_visible() == Some(false)
+        {
+            return Err(capture::window_not_visible());
+        }
+        let size = window.inner_size();
+        let window_size = [size.width, size.height];
+        let [width, height] = capture::capture_size(window_size, request.max_side)?;
+        let unavailable =
+            |what: &str| ToolError::new("live_unavailable", format!("{what} is not initialized"));
+        let scene = self
+            .scene
+            .as_ref()
+            .ok_or_else(|| unavailable("physical scene"))?;
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| unavailable("renderer"))?;
+        let failed = |error: String| ToolError::new("capture_failed", error);
+        let poses = scene.poses().map_err(failed)?;
+        let lines = scene.debug_lines().map_err(failed)?;
+        let floor = Some(scene.floor_pose());
+        let output = renderer
+            .capture(
+                &poses,
+                floor,
+                &lines,
+                [width, height],
+                request.include_depth,
+            )
+            .map_err(|error| match error {
+                render::CaptureError::Timeout(message) => {
+                    ToolError::new("capture_timeout", message)
+                }
+                render::CaptureError::Failed(message) => ToolError::new("capture_failed", message),
+            })?;
+        let (steps, simulated_seconds) = scene.physics_clock();
+        capture::result(&capture::CapturedFrame {
+            width,
+            height,
+            window_size,
+            rgba: output.rgba,
+            depth: output.depth,
+            camera: capture::CameraInfo {
+                eye: render::CAMERA_EYE,
+                target: render::CAMERA_TARGET,
+                half_height_m: render::CAMERA_HALF_HEIGHT,
+                near_m: render::CAMERA_NEAR,
+                far_m: render::CAMERA_FAR,
+            },
+            steps,
+            simulated_seconds,
+            paused: scene.is_paused(),
+        })
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         if !self.visible {
             return;
@@ -525,6 +596,9 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Agent(request) => {
                 request.respond(|message| {
                     flex_agent::handle_request(message, true, |name, arguments| {
+                        if name == flex_agent::capture::CAPTURE_TOOL {
+                            return self.capture_frame(arguments);
+                        }
                         let scene = self.scene.as_mut().ok_or_else(|| {
                             flex_agent::ToolError::new(
                                 "live_unavailable",

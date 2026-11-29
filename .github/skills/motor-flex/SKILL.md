@@ -65,4 +65,7 @@ Tras reset/create, vuelve a leer los índices de cajas. Record/replay y el
 prompt de experimento siguen siendo headless; recursos/prompts son estáticos.
 Ante `invalid_state`, recupera con reset/create. Tras timeout, observa el
 estado antes de repetir una mutación: el resultado puede ser desconocido.
+Para validar visualmente usa `frame_capture` (solo live; `max_side` 16–256,
+`include_depth`): PNG sRGB más profundidad f32 lineal sin avanzar la física.
+Con la ventana minimizada u ocluida devuelve `window_not_visible`.
 Detalles del transporte y evidencia: `crates\agent\README.md`, `docs\agentic.md`.

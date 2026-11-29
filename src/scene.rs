@@ -204,6 +204,12 @@ impl PhysicalScene {
         self.simulation.diagnostics().fault.is_some()
     }
 
+    /// Completed fixed steps and simulated seconds, read without advancing.
+    pub fn physics_clock(&self) -> (u64, f64) {
+        let d = self.simulation.diagnostics();
+        (d.steps, d.simulated_seconds)
+    }
+
     pub fn set_timings(&mut self, frame: Option<f64>, rendering: Option<f64>) {
         self.frame_seconds = frame;
         self.rendering_seconds = rendering;

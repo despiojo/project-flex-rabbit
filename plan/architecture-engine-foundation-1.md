@@ -133,7 +133,11 @@ shared dispatch without accessing live state or recordings.
 Agent tests (19), root tests (24), strict agent and root clippy, and a real
 Vulkan stdio-to-live run passed. Measured results, tested source revision and
 limits are recorded in docs\agentic.md. Long-duration IPC endurance, cross-user
-isolation and frame readback remain unverified; AG-12/13 remain pending.
+isolation remain unverified; AG-13 remains pending. AG-12 adds the live-only
+`frame_capture` tool: an on-demand offscreen render of the current scene,
+read back as an sRGB PNG (longest side ≤ 256 px) plus optional linear
+Depth32Float values, with a 2 s GPU wait and no physics stepping. Headless
+calls return `live_required`; Vulkan measurements are in docs\agentic.md.
 
 ## 3. Alternatives
 

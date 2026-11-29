@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod capture;
 mod catalog;
 #[cfg(windows)]
 pub mod pipe;
@@ -966,6 +967,12 @@ pub fn call_live_tool(
                 "record/replay require headless mode",
             ));
         }
+        capture::CAPTURE_TOOL => {
+            return Err(ToolError::new(
+                "capture_unavailable",
+                "frame_capture is served by the graphical host's renderer, not the simulation",
+            ));
+        }
         "sim_pause" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1042,7 +1049,7 @@ pub fn handle_request(
             let mut result = initialize_result(&params);
             if live {
                 result["instructions"] = json!(
-                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes. Box indices become obsolete after reset/create. Record/replay are headless-only."
+                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes. Box indices become obsolete after reset/create. Record/replay are headless-only. frame_capture reads back the visible window's color (PNG) and depth (f32) without advancing physics."
                 );
             }
             Ok(result)
@@ -1082,11 +1089,26 @@ pub fn handle_request(
                     "name": "sim_pause", "description": "Pause/resume the live simulation clock.",
                     "inputSchema": { "type": "object", "properties": { "paused": { "type": "boolean" } }, "required": ["paused"], "additionalProperties": false }
                 }));
+                definitions.push(capture::tool_definition());
             }
             Ok(json!({ "tools": tools }))
         }
         "tools/call" => match params["name"].as_str() {
             None => Err((JSONRPC_INVALID_PARAMS, "missing tool name".to_owned())),
+            Some(capture::CAPTURE_TOOL) if !live => Ok(json!({
+                "content": [{ "type": "text", "text": capture::live_required().to_json().to_string() }],
+                "structuredContent": capture::live_required().to_json(), "isError": true
+            })),
+            Some(capture::CAPTURE_TOOL) => {
+                let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+                Ok(match execute(capture::CAPTURE_TOOL, args) {
+                    Ok(value) => capture::tool_response(value),
+                    Err(error) => json!({
+                        "content": [{ "type": "text", "text": error.to_json().to_string() }],
+                        "structuredContent": error.to_json(), "isError": true
+                    }),
+                })
+            }
             Some(name)
                 if name == "sim_pause" && live
                     || tool_definitions()

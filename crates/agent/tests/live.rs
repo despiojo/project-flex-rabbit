@@ -246,3 +246,115 @@ fn absent_live_pipe_is_an_error_not_a_headless_success() {
     assert_eq!(reply["error"]["code"], -32001);
     assert!(reply.get("result").is_none());
 }
+
+#[test]
+fn frame_capture_is_live_only_bounded_and_never_a_headless_success() {
+    use flex_agent::capture::{self, CameraInfo, CapturedFrame};
+    let call = |args: Value| json!({"id": 3, "method": "tools/call", "params": {"name": "frame_capture", "arguments": args}});
+    let mut headless = flex_agent::Server::new();
+    let tools = headless
+        .handle(json!({"id": 1, "method": "tools/list"}))
+        .unwrap();
+    assert!(
+        !tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "frame_capture")
+    );
+    let reply = headless.handle(call(json!({}))).unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        "live_required"
+    );
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    assert_eq!(
+        call_live_tool(&mut sim, "frame_capture", json!({}))
+            .unwrap_err()
+            .code,
+        "capture_unavailable"
+    );
+    let tools = handle_request(
+        json!({"id": 1, "method": "tools/list"}),
+        true,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "frame_capture")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        tool["inputSchema"]["properties"]["max_side"]["maximum"],
+        256
+    );
+    for (args, code) in [
+        (json!({"max_side": 257}), "invalid_arguments"),
+        (json!({"max_side": 8}), "invalid_arguments"),
+        (json!({"scale": 2}), "invalid_arguments"),
+    ] {
+        let reply = handle_request(call(args), true, |_, a| {
+            capture::parse_request(a).map(|_| unreachable!())
+        })
+        .unwrap();
+        assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code);
+    }
+    let request = capture::parse_request(Value::Null).unwrap();
+    assert_eq!((request.max_side, request.include_depth), (256, true));
+    // Worst case: maximum side, square window, noisy color and depth.
+    let [width, height] = capture::capture_size([4096, 4096], request.max_side).unwrap();
+    let pixels = (width * height) as usize;
+    let frame = CapturedFrame {
+        width,
+        height,
+        window_size: [4096, 4096],
+        rgba: (0..pixels * 4).map(|i| (i * 7919 % 251) as u8).collect(),
+        depth: Some((0..pixels).map(|i| (i % 997) as f32 / 997.0).collect()),
+        camera: CameraInfo {
+            eye: [0.0, 2.0, 8.0],
+            target: [0.0, 2.0, 0.0],
+            half_height_m: 4.0,
+            near_m: 0.1,
+            far_m: 100.0,
+        },
+        steps: 5,
+        simulated_seconds: 5.0 / 60.0,
+        paused: true,
+    };
+    let reply = handle_request(call(json!({})), true, |name, _| {
+        assert_eq!(name, "frame_capture");
+        capture::result(&frame)
+    })
+    .unwrap();
+    let bytes = serde_json::to_vec(&reply).unwrap();
+    assert!(
+        bytes.len() < 1024 * 1024,
+        "{} bytes exceed the IPC frame",
+        bytes.len()
+    );
+    let result = &reply["result"];
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["content"][0]["type"], "image");
+    assert_eq!(result["content"][0]["mimeType"], "image/png");
+    assert!(
+        result["content"][0]["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("iVBORw0KGgo")
+    );
+    let summary: Value =
+        serde_json::from_str(result["content"][1]["text"].as_str().unwrap()).unwrap();
+    assert!(summary["depth"].get("data").is_none());
+    let depth = &result["structuredContent"]["depth"];
+    assert_eq!(
+        depth["data"].as_str().unwrap().len(),
+        pixels * 4 / 3 * 4 + 4
+    );
+    assert_eq!(depth["covered_pixels"], pixels);
+    assert!(result["structuredContent"]["color"].get("data").is_none());
+    assert_eq!(result["structuredContent"]["physics"]["steps"], 5);
+}
