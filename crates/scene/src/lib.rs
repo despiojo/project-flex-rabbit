@@ -681,6 +681,8 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
             floor_restitution: file.floor.restitution,
             solver_iterations: file.world.solver_iterations,
             boxes,
+            platforms: Vec::new(),
+            controller: None,
         },
         articulation: Articulation { box_locks, joints },
     })

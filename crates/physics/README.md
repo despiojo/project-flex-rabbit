@@ -66,6 +66,24 @@ añadir una caja o modificar el suelo, se ocultan contactos anteriores hasta el
 siguiente paso. `debug_joints` lee anclajes de ambos conjuntos de joints de
 Rapier. El coste del solver aún requiere perfilado integrado.
 
+## Plataformas y jugador
+
+`Scenario::platforms` crea cajas fijas (no son `BoxId`; se leen con
+`platform_states`). `Scenario::controller` convierte una caja del escenario en
+jugador: bloquea sus rotaciones y, al inicio de **cada paso fijo**, acerca su
+velocidad X a `move_x * max_speed` como máximo `acceleration * dt` (en suelo)
+o `air_acceleration * dt` (en el aire). El salto fija la velocidad Y a
+`jump_speed` solo en el flanco de pulsación y si hay apoyo: un contacto del
+paso anterior con normal Y ≥ `ground_normal_min_y` y separación ≤
+`GROUND_CONTACT_TOLERANCE` (2 cm, filtra contactos predictivos). El cuerpo
+sigue siendo dinámico: empuja cajas y recibe impulsos. `set_control_input`
+guarda la entrada aplicada en los pasos siguientes; `reset` la vuelve neutra.
+
+Medido (`tests\controller.rs`, 60 Hz): con objetivo 5 m/s y fricción 0,5 la
+velocidad estable en suelo es 4,918 m/s, porque la fricción actúa después del
+control (≈ μ·g·dt). La altura del salto coincide con v²/2g ± 0,15 m. No se ha
+medido en rampas, con cajas apiladas encima ni con pasos distintos de 60 Hz.
+
 ## Articulaciones
 
 `add_joint` crea un *impulse joint* de Rapier entre dos extremos distintos

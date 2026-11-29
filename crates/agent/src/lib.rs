@@ -200,6 +200,8 @@ impl From<ScenarioInput> for Scenario {
             floor_restitution: input.floor_restitution,
             solver_iterations: input.solver_iterations,
             boxes: input.boxes.into_iter().map(BoxSpec::from).collect(),
+            platforms: Vec::new(),
+            controller: None,
         }
     }
 }
