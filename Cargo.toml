@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 bytemuck = { version = "=1.25.2", features = ["derive"] }
+flex-model = { path = "crates/model" }
 flex-physics = { path = "crates/physics" }
 flex-scene = { path = "crates/scene" }
 flex-agent = { path = "crates/agent" }

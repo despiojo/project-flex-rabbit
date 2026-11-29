@@ -163,6 +163,7 @@ impl From<BoxInput> for BoxSpec {
             linear_damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            mesh: None,
         }
     }
 }
@@ -305,6 +306,7 @@ impl From<ScenarioInput> for Scenario {
                 .into_iter()
                 .map(PlatformSpec::from)
                 .collect(),
+            static_meshes: Vec::new(),
             controller: input.controller.map(ControllerSpec::from),
         }
     }

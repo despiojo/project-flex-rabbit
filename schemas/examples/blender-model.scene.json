@@ -1,0 +1,12 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "blender-model",
+  "meshes": [
+    { "id": "valley", "center": [0, 0, 0], "model": "models/blender-demo.glb", "object": "Valley" }
+  ],
+  "bodies": [
+    { "id": "rock", "center": [-3, 2.5, 0], "shape": { "type": "mesh", "model": "models/blender-demo.glb", "object": "Rock" } },
+    { "id": "crate", "center": [2.8, 3, 0], "shape": { "type": "box", "half_extents": [0.3, 0.3, 0.3] } }
+  ]
+}

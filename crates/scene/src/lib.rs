@@ -3,16 +3,21 @@
 //! `parse` validates a scene document without building a physics world and
 //! returns every semantic error with a JSON Pointer. Conversion into the
 //! authoritative `Scenario`/`Articulation` is explicit; this crate performs no
-//! file I/O (the `flex-scene` binary reads only the path it is given).
+//! file I/O (the `flex-scene` binary reads only the path it is given). Mesh
+//! shapes may reference glTF models (Blender exports); the host resolves them
+//! through `parse_with_models`.
 
+use flex_model::{Model, ModelError};
 use flex_physics::{
     Articulation, AxisLocks, BoxId, BoxSpec, ControllerSpec, JointBody, JointKind, JointSpec,
-    MAX_SOLVER_ITERATIONS, MIN_JOINT_AXIS_LENGTH, PlatformSpec, Scenario, Simulation,
+    MAX_SOLVER_ITERATIONS, MIN_JOINT_AXIS_LENGTH, MeshShape, PlatformSpec, Scenario, Simulation,
+    StaticMeshSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 /// Published JSON Schema (`schemas/scene.schema.json`).
 pub const SCHEMA: &str = include_str!("../../../schemas/scene.schema.json");
@@ -76,6 +81,9 @@ pub const MAX_SCENE_BYTES: usize = 1024 * 1024;
 pub const MAX_BODIES: usize = 1_000;
 pub const MAX_JOINTS: usize = 1_000;
 pub const MAX_PLATFORMS: usize = 1_000;
+pub const MAX_MESHES: usize = 1_000;
+/// Distinct model files a scene may reference.
+pub const MAX_MODELS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 128;
 pub const MAX_ID_CHARS: usize = 64;
 /// At most this many errors are reported; validation stops afterwards.
@@ -98,6 +106,10 @@ pub enum ErrorCode {
     UnknownBody,
     SelfJoint,
     LimitExceeded,
+    /// A referenced model could not be read, or the host does not load models.
+    ModelUnavailable,
+    /// A referenced model is not valid glTF or lacks the requested object.
+    InvalidModel,
     /// Physics rejected a scene that passed validation.
     PhysicsRejected,
 }
@@ -260,6 +272,8 @@ struct SceneFile {
     #[serde(default)]
     platforms: Vec<PlatformDef>,
     #[serde(default)]
+    meshes: Vec<MeshDef>,
+    #[serde(default)]
     player: Option<PlayerDef>,
     #[serde(default)]
     gameplay: Option<GameplayDef>,
@@ -381,7 +395,67 @@ enum ShapeDef {
         #[serde(deserialize_with = "lossy3")]
         half_extents: [f32; 3],
     },
+    /// Convex hull of a triangle mesh, given inline or by a glTF model.
+    Mesh {
+        #[serde(default, deserialize_with = "lossy_positions")]
+        positions: Option<Vec<[f32; 3]>>,
+        #[serde(default)]
+        triangles: Option<Vec<[u32; 3]>>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        object: Option<String>,
+    },
 }
+
+/// Static triangle mesh (concave allowed): level geometry from Blender.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct MeshDef {
+    id: Option<String>,
+    #[serde(deserialize_with = "lossy3")]
+    center: [f32; 3],
+    #[serde(deserialize_with = "lossy")]
+    angle_z: f32,
+    #[serde(deserialize_with = "lossy")]
+    friction: f32,
+    #[serde(deserialize_with = "lossy")]
+    restitution: f32,
+    #[serde(deserialize_with = "lossy_positions")]
+    positions: Option<Vec<[f32; 3]>>,
+    triangles: Option<Vec<[u32; 3]>>,
+    model: Option<String>,
+    object: Option<String>,
+}
+
+impl Default for MeshDef {
+    fn default() -> Self {
+        let p = PlatformSpec::default();
+        Self {
+            id: None,
+            center: [0.0; 3],
+            angle_z: 0.0,
+            friction: p.friction,
+            restitution: p.restitution,
+            positions: None,
+            triangles: None,
+            model: None,
+            object: None,
+        }
+    }
+}
+
+/// Where a mesh comes from: inline data or a model file.
+struct MeshSource<'a> {
+    positions: &'a Option<Vec<[f32; 3]>>,
+    triangles: &'a Option<Vec<[u32; 3]>>,
+    model: &'a Option<String>,
+    object: &'a Option<String>,
+}
+
+/// Resolves a scene-relative model path to a parsed glTF model. Paths are
+/// already checked to be relative, without `..`, ending in `.glb`/`.gltf`.
+pub type ModelLoader<'a> = dyn FnMut(&str) -> Result<Model, ModelError> + 'a;
 
 fn default_half_extents() -> [f32; 3] {
     BoxSpec::default().half_extents
@@ -408,6 +482,152 @@ fn lossy3<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 3], D::Error> 
 
 fn lossy3_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[f32; 3]>, D::Error> {
     <Option<[f64; 3]>>::deserialize(d).map(|v| v.map(|v| v.map(|x| x as f32)))
+}
+
+fn lossy_positions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<[f32; 3]>>, D::Error> {
+    <Option<Vec<[f64; 3]>>>::deserialize(d)
+        .map(|v| v.map(|v| v.into_iter().map(|p| p.map(|x| x as f32)).collect()))
+}
+
+fn valid_model_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    !path.is_empty()
+        && path.len() <= 256
+        && (lower.ends_with(".glb") || lower.ends_with(".gltf"))
+        && !path.starts_with(['/', '\\'])
+        && !path.contains(':')
+        && path
+            .split(['/', '\\'])
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+/// Loads each model file once; identical (model, object) pairs share one mesh.
+struct Models<'l, 'a> {
+    loader: &'l mut ModelLoader<'a>,
+    files: HashMap<String, Result<Model, ModelError>>,
+    meshes: HashMap<(String, Option<String>), Arc<MeshShape>>,
+}
+
+impl Models<'_, '_> {
+    fn resolve(
+        &mut self,
+        e: &mut Errors,
+        source: MeshSource,
+        dynamic: bool,
+        path: &str,
+    ) -> Option<Arc<MeshShape>> {
+        let mesh = match (source.positions, source.triangles, source.model) {
+            (Some(positions), Some(triangles), None) => {
+                e.check(
+                    source.object.is_none(),
+                    format!("{path}/object"),
+                    "object requires model",
+                );
+                Arc::new(MeshShape {
+                    positions: positions.clone(),
+                    triangles: triangles.clone(),
+                })
+            }
+            (None, None, Some(model)) => {
+                return self.model(e, model, source.object.as_deref(), dynamic, path);
+            }
+            _ => {
+                e.push(
+                    ErrorCode::InvalidValue,
+                    path,
+                    "mesh needs either positions and triangles, or model",
+                );
+                return None;
+            }
+        };
+        match mesh.check(dynamic) {
+            Ok(()) => Some(mesh),
+            Err(message) => {
+                e.push(ErrorCode::InvalidValue, path, message);
+                None
+            }
+        }
+    }
+
+    fn model(
+        &mut self,
+        e: &mut Errors,
+        model: &str,
+        object: Option<&str>,
+        dynamic: bool,
+        path: &str,
+    ) -> Option<Arc<MeshShape>> {
+        let model_path = format!("{path}/model");
+        if !valid_model_path(model) {
+            e.push(
+                ErrorCode::InvalidValue,
+                model_path,
+                "must be a relative .glb/.gltf path without \"..\" or drive",
+            );
+            return None;
+        }
+        let key = (model.to_owned(), object.map(str::to_owned));
+        let mesh = if let Some(mesh) = self.meshes.get(&key) {
+            mesh.clone()
+        } else {
+            if !self.files.contains_key(model) && self.files.len() >= MAX_MODELS {
+                e.push(
+                    ErrorCode::LimitExceeded,
+                    model_path,
+                    format!("at most {MAX_MODELS} distinct models"),
+                );
+                return None;
+            }
+            let loader = &mut *self.loader;
+            let file = self
+                .files
+                .entry(model.to_owned())
+                .or_insert_with(|| loader(model));
+            let parsed = match file {
+                Ok(parsed) => parsed,
+                Err(ModelError::Buffer(message)) => {
+                    e.push(ErrorCode::ModelUnavailable, model_path, message.clone());
+                    return None;
+                }
+                Err(error) => {
+                    e.push(ErrorCode::InvalidModel, model_path, error.to_string());
+                    return None;
+                }
+            };
+            let mesh = match object {
+                Some(name) => parsed.mesh(name).cloned().ok_or_else(|| {
+                    (
+                        format!("{path}/object"),
+                        format!("model has no object \"{name}\""),
+                    )
+                }),
+                None => parsed
+                    .merged(model)
+                    .map_err(|error| (model_path.clone(), error.to_string())),
+            };
+            let mesh = match mesh {
+                Ok(mesh) => Arc::new(MeshShape {
+                    positions: mesh.positions,
+                    triangles: mesh.triangles,
+                }),
+                Err((at, message)) => {
+                    e.push(ErrorCode::InvalidModel, at, message);
+                    return None;
+                }
+            };
+            self.meshes.insert(key, mesh.clone());
+            mesh
+        };
+        match mesh.check(dynamic) {
+            Ok(()) => Some(mesh),
+            Err(message) => {
+                e.push(ErrorCode::InvalidModel, model_path, message);
+                None
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -572,7 +792,18 @@ fn valid_id(id: &str) -> bool {
 
 /// Parses and validates a version-1 scene. Size, JSON and version errors are
 /// reported alone; semantic errors are all collected (up to `MAX_ERRORS`).
+/// Model references are rejected with `model_unavailable`; use
+/// `parse_with_models` to resolve them.
 pub fn parse(bytes: &[u8]) -> Result<Scene, Vec<SceneError>> {
+    parse_with_models(bytes, &mut |_| {
+        Err(ModelError::Buffer(
+            "this host does not load model files; inline positions and triangles".into(),
+        ))
+    })
+}
+
+/// Like `parse`, resolving `model` references through `loader`.
+pub fn parse_with_models(bytes: &[u8], loader: &mut ModelLoader) -> Result<Scene, Vec<SceneError>> {
     if bytes.len() > MAX_SCENE_BYTES {
         return Err(single(
             ErrorCode::TooLarge,
@@ -597,10 +828,17 @@ pub fn parse(bytes: &[u8]) -> Result<Scene, Vec<SceneError>> {
         ));
     }
     let file: SceneFile = serde_json::from_slice(bytes).map_err(invalid_json)?;
-    validate(file)
+    validate(
+        file,
+        &mut Models {
+            loader,
+            files: HashMap::new(),
+            meshes: HashMap::new(),
+        },
+    )
 }
 
-fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
+fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneError>> {
     let mut e = Errors(Vec::new());
     if let Some(name) = &file.name {
         let n = name.chars().count();
@@ -641,9 +879,17 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
             format!("at most {MAX_PLATFORMS} platforms"),
         );
     }
+    if file.meshes.len() > MAX_MESHES {
+        e.push(
+            ErrorCode::LimitExceeded,
+            "/meshes",
+            format!("at most {MAX_MESHES} meshes"),
+        );
+    }
     if file.bodies.len() > MAX_BODIES
         || file.joints.len() > MAX_JOINTS
         || file.platforms.len() > MAX_PLATFORMS
+        || file.meshes.len() > MAX_MESHES
     {
         return Err(e.0);
     }
@@ -682,8 +928,31 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
         let id = b.id.clone().unwrap_or_default();
         body_index.entry(id.clone()).or_insert(i);
         body_ids.push(id);
-        let ShapeDef::Box { half_extents } = b.shape;
-        e.positive3(&half_extents, p("shape/half_extents"));
+        let (half_extents, mesh) = match &b.shape {
+            ShapeDef::Box { half_extents } => {
+                e.positive3(half_extents, p("shape/half_extents"));
+                (*half_extents, None)
+            }
+            ShapeDef::Mesh {
+                positions,
+                triangles,
+                model,
+                object,
+            } => (
+                default_half_extents(),
+                models.resolve(
+                    &mut e,
+                    MeshSource {
+                        positions,
+                        triangles,
+                        model,
+                        object,
+                    },
+                    true,
+                    &p("shape"),
+                ),
+            ),
+        };
         e.finite(&b.center, &p("center"));
         e.finite(&[b.angle_z], &p("angle_z"));
         if e.finite(&b.linear_velocity, &p("linear_velocity")) {
@@ -713,6 +982,7 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
             linear_damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            mesh,
         });
         if let Some(l) = &b.locks {
             box_locks.push((
@@ -828,6 +1098,30 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
             restitution: platform.restitution,
         });
     }
+    let mut static_meshes = Vec::with_capacity(file.meshes.len());
+    for (i, m) in file.meshes.iter().enumerate() {
+        let p = |field: &str| format!("/meshes/{i}/{field}");
+        declare(&mut e, &m.id, p("id"), false);
+        e.finite(&m.center, &p("center"));
+        e.finite(&[m.angle_z], &p("angle_z"));
+        e.non_negative(m.friction, p("friction"));
+        e.unit_interval(m.restitution, p("restitution"));
+        let source = MeshSource {
+            positions: &m.positions,
+            triangles: &m.triangles,
+            model: &m.model,
+            object: &m.object,
+        };
+        if let Some(mesh) = models.resolve(&mut e, source, false, &format!("/meshes/{i}")) {
+            static_meshes.push(StaticMeshSpec {
+                center: m.center,
+                angle_z: m.angle_z,
+                mesh,
+                friction: m.friction,
+                restitution: m.restitution,
+            });
+        }
+    }
     let controller = file.player.as_ref().and_then(|player| {
         for (field, value) in [
             ("max_speed", player.max_speed),
@@ -902,6 +1196,7 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
             solver_iterations: file.world.solver_iterations,
             boxes,
             platforms,
+            static_meshes,
             controller,
         },
         articulation: Articulation { box_locks, joints },

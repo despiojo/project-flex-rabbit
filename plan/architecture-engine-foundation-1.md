@@ -156,7 +156,11 @@ paths; size and count limits are 1 MiB and 1,000 bodies/joints. A
 `flex-scene validate` CLI reports JSON. Seven headless tests check the
 examples against the schema and the physics types, and schema/parser
 agreement on invalid documents; the chain example runs 60 steps without
-fault. There is no timestep, mesh or plugin support. `sim_create`,
+fault. There is no timestep or plugin support in the format. Mesh support
+(2026-11-29): box bodies may use a `mesh` shape (convex hull collider) and a
+`meshes` section adds static trimesh geometry (concave allowed), both inline
+or from a Blender glTF 2.0 model loaded by the host through `crates\model`
+(see DEP-008). `sim_create`,
 recordings and default startup are unchanged; files are never read implicitly.
 The developer inspector now exposes six bundled JSON examples (default,
 stack, bounce, friction, two-link chain and 48-box rain) through an explicit
@@ -289,7 +293,7 @@ or optimiser is provided; limits and measurements are in
 - **DEP-005**: egui and egui-winit/egui-wgpu integrations for optional diagnostics.
 - **DEP-006**: Rapier 3D and Parry 3D as the rigid/soft-body foundation.
 - **DEP-007**: 3D math types compatible with the selected wgpu, scene, and Rapier interfaces.
-- **DEP-008**: Asset loading only after the first in-code mesh and basic scene prove the runtime.
+- **DEP-008**: Asset loading only after the first in-code mesh and basic scene prove the runtime. Implemented (2026-11-29) for static geometry: `crates\model` (`flex-model`, only `serde`/`serde_json`) imports glTF 2.0 `.glb`/`.gltf` triangle meshes exported from Blender; `--scene` resolves scene-relative models and the renderer draws them with flat shading. Materials, UVs, textures, skins and animation are ignored; dynamic meshes collide as their convex hull.
 
 ## 5. Files
 

@@ -6,6 +6,7 @@
 use rapier3d::parry::utils::PoseOpt;
 use rapier3d::prelude::*;
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Process-unique identity of each `Simulation`, preserved across `reset`.
@@ -17,6 +18,65 @@ pub const MIN_STEP_SECONDS: f64 = 0.0001;
 pub const MAX_STEP_SECONDS: f64 = 1.0;
 pub const MAX_SOLVER_ITERATIONS: usize = 128;
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const MAX_MESH_VERTICES: usize = 65_536;
+pub const MAX_MESH_TRIANGLES: usize = 131_072;
+
+/// Triangle mesh in body-local metres, e.g. imported from a Blender glTF export.
+/// Triangles are counter-clockwise when seen from outside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshShape {
+    pub positions: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl MeshShape {
+    /// Local axis-aligned bounds (min, max); `None` if there are no positions.
+    pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        let first = *self.positions.first()?;
+        Some(self.positions.iter().fold((first, first), |(lo, hi), p| {
+            (
+                std::array::from_fn(|i| lo[i].min(p[i])),
+                std::array::from_fn(|i| hi[i].max(p[i])),
+            )
+        }))
+    }
+
+    /// Half the size of the local bounds, per axis.
+    pub fn half_extents(&self) -> Option<[f32; 3]> {
+        self.bounds()
+            .map(|(lo, hi)| std::array::from_fn(|i| (hi[i] - lo[i]) * 0.5))
+    }
+
+    /// Checks the limits physics enforces. Dynamic bodies use the convex hull
+    /// and need positive extent on every axis; static meshes may be flat.
+    pub fn check(&self, dynamic: bool) -> Result<(), &'static str> {
+        let n = self.positions.len();
+        if !(3..=MAX_MESH_VERTICES).contains(&n) {
+            return Err("mesh needs 3 to 65536 vertices");
+        }
+        if !(1..=MAX_MESH_TRIANGLES).contains(&self.triangles.len()) {
+            return Err("mesh needs 1 to 131072 triangles");
+        }
+        if !self.positions.iter().flatten().all(|x| x.is_finite()) {
+            return Err("vertex positions must be finite");
+        }
+        if !self.triangles.iter().flatten().all(|&i| (i as usize) < n) {
+            return Err("triangle index out of range");
+        }
+        let h = self.half_extents().unwrap_or([f32::NAN; 3]);
+        if !h.iter().all(|x| x.is_finite()) {
+            return Err("mesh bounds must be finite");
+        }
+        if dynamic && !h.iter().all(|x| *x > 0.0) {
+            return Err("dynamic mesh bodies need volume on every axis");
+        }
+        Ok(())
+    }
+
+    fn points(&self) -> Vec<Vector> {
+        self.positions.iter().map(|&p| vector(p)).collect()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
@@ -76,6 +136,10 @@ pub struct BoxSpec {
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub ccd: bool,
+    /// Uses the convex hull of this mesh as collider instead of a cuboid. The
+    /// mesh is in body-local space around `center`; `half_extents` is then
+    /// replaced by the half size of its bounds.
+    pub mesh: Option<Arc<MeshShape>>,
 }
 
 impl Default for BoxSpec {
@@ -92,8 +156,27 @@ impl Default for BoxSpec {
             linear_damping: 0.0,
             angular_damping: 0.0,
             ccd: false,
+            mesh: None,
         }
     }
+}
+
+/// Fixed (static) triangle-mesh collider, e.g. level geometry modelled in
+/// Blender. The mesh is used exactly (concave shapes are allowed).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticMeshSpec {
+    pub center: [f32; 3],
+    pub angle_z: f32,
+    pub mesh: Arc<MeshShape>,
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticMeshState {
+    pub pose: Pose,
+    pub mesh: Arc<MeshShape>,
+    pub collider_handle: (u32, u32),
 }
 
 /// Fixed (static) box collider, e.g. a level platform or wall. Platforms never
@@ -196,6 +279,7 @@ pub struct Scenario {
     pub solver_iterations: usize,
     pub boxes: Vec<BoxSpec>,
     pub platforms: Vec<PlatformSpec>,
+    pub static_meshes: Vec<StaticMeshSpec>,
     /// Must reference a scenario box (not a runtime-added one).
     pub controller: Option<ControllerSpec>,
 }
@@ -211,6 +295,7 @@ impl Default for Scenario {
             solver_iterations: 8,
             boxes: vec![BoxSpec::default()],
             platforms: Vec::new(),
+            static_meshes: Vec::new(),
             controller: None,
         }
     }
@@ -419,6 +504,7 @@ struct BoxEntry {
     angular_acceleration: Vector,
     half_extents: [f32; 3],
     locks: AxisLocks,
+    mesh: Option<Arc<MeshShape>>,
 }
 
 struct ControllerRuntime {
@@ -444,6 +530,7 @@ pub struct Simulation {
     floor_collider: ColliderHandle,
     floor_half_extents: [f32; 3],
     platforms: Vec<(RigidBodyHandle, ColliderHandle, [f32; 3])>,
+    static_meshes: Vec<(RigidBodyHandle, ColliderHandle, Arc<MeshShape>)>,
     controller: Option<ControllerRuntime>,
     steps: u64,
     simulated_seconds: f64,
@@ -469,10 +556,12 @@ fn pose(body: &RigidBody) -> Pose {
 fn valid_box(b: &BoxSpec) -> bool {
     b.center
         .iter()
-        .chain(&b.half_extents)
         .chain(&b.linear_velocity)
         .all(|x| x.is_finite())
-        && b.half_extents.iter().all(|x| *x > 0.0)
+        && b.mesh.as_ref().map_or(
+            b.half_extents.iter().all(|x| x.is_finite() && *x > 0.0),
+            |m| m.check(true).is_ok(),
+        )
         && b.linear_velocity[2] == 0.0
         && b.angle_z.is_finite()
         && b.angular_velocity_z.is_finite()
@@ -496,6 +585,16 @@ fn valid_platform(p: &PlatformSpec) -> bool {
         && p.friction >= 0.0
         && p.restitution.is_finite()
         && (0.0..=1.0).contains(&p.restitution)
+}
+
+fn valid_static_mesh(m: &StaticMeshSpec) -> bool {
+    m.center.iter().all(|x| x.is_finite())
+        && m.angle_z.is_finite()
+        && m.mesh.check(false).is_ok()
+        && m.friction.is_finite()
+        && m.friction >= 0.0
+        && m.restitution.is_finite()
+        && (0.0..=1.0).contains(&m.restitution)
 }
 
 fn valid_controller(c: &ControllerSpec, boxes: usize) -> bool {
@@ -526,6 +625,7 @@ impl Simulation {
             || !(1..=MAX_SOLVER_ITERATIONS).contains(&scenario.solver_iterations)
             || !scenario.boxes.iter().all(valid_box)
             || !scenario.platforms.iter().all(valid_platform)
+            || !scenario.static_meshes.iter().all(valid_static_mesh)
             || !scenario
                 .controller
                 .as_ref()
@@ -560,8 +660,23 @@ impl Simulation {
                 (body, collider, p.half_extents)
             })
             .collect();
+        let mut static_meshes = Vec::with_capacity(scenario.static_meshes.len());
+        for m in &scenario.static_meshes {
+            let collider = ColliderBuilder::trimesh(m.mesh.points(), m.mesh.triangles.clone())
+                .map_err(|_| PhysicsError::InvalidConfiguration)?
+                .friction(m.friction)
+                .restitution(m.restitution);
+            let (body, collider) = world.insert(
+                RigidBodyBuilder::fixed()
+                    .translation(vector(m.center))
+                    .rotation(Vector::Z * m.angle_z),
+                collider,
+            );
+            static_meshes.push((body, collider, m.mesh.clone()));
+        }
         let mut sim = Self {
             platforms,
+            static_meshes,
             controller: None,
             floor_half_extents: scenario.floor_half_extents,
             scenario,
@@ -613,6 +728,29 @@ impl Simulation {
                 collider_handle: collider.into_raw_parts(),
             })
             .collect()
+    }
+
+    /// Static triangle meshes in scenario order.
+    pub fn static_mesh_states(&self) -> Vec<StaticMeshState> {
+        self.static_meshes
+            .iter()
+            .map(|(body, collider, mesh)| StaticMeshState {
+                pose: pose(&self.world.bodies[*body]),
+                mesh: mesh.clone(),
+                collider_handle: collider.into_raw_parts(),
+            })
+            .collect()
+    }
+
+    /// The source mesh of a mesh body (its collider is the convex hull), or
+    /// `None` for a cuboid.
+    pub fn box_mesh(&self, id: BoxId) -> Result<Option<Arc<MeshShape>>, PhysicsError> {
+        Ok(self
+            .boxes
+            .get(id.0)
+            .ok_or(PhysicsError::UnknownBox)?
+            .mesh
+            .clone())
     }
 
     pub fn controller_state(&self) -> Option<ControllerState> {
@@ -1044,6 +1182,14 @@ impl Simulation {
             return Err(PhysicsError::InvalidConfiguration);
         }
         let [x, y, z] = spec.half_extents;
+        let (shape, half_extents) = match &spec.mesh {
+            Some(mesh) => (
+                ColliderBuilder::convex_hull(&mesh.points())
+                    .ok_or(PhysicsError::InvalidConfiguration)?,
+                mesh.half_extents().expect("validated mesh"),
+            ),
+            None => (ColliderBuilder::cuboid(x, y, z), spec.half_extents),
+        };
         let (body, collider) = self.world.insert(
             RigidBodyBuilder::dynamic()
                 .translation(vector(spec.center))
@@ -1055,7 +1201,7 @@ impl Simulation {
                 .linear_damping(spec.linear_damping)
                 .angular_damping(spec.angular_damping)
                 .ccd_enabled(spec.ccd),
-            ColliderBuilder::cuboid(x, y, z)
+            shape
                 .mass(spec.mass)
                 .friction(spec.friction)
                 .restitution(spec.restitution),
@@ -1067,8 +1213,9 @@ impl Simulation {
             previous_pose: pose(&self.world.bodies[body]),
             linear_acceleration: Vector::ZERO,
             angular_acceleration: Vector::ZERO,
-            half_extents: spec.half_extents,
+            half_extents,
             locks: AxisLocks::default(),
+            mesh: spec.mesh,
         });
         self.contacts_valid = false;
         Ok(id)

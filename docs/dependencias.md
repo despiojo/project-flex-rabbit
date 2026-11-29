@@ -17,6 +17,7 @@ preparado con el parche versionado, no desde crates.io.
 | Tipos matemáticos | `glam 0.30.9` en renderer | La frontera con física usa arrays 3D y cuaterniones XYZW. | MSRV transitivo no validado. |
 | `serde`, `serde_json` en `crates/scene` | `=1.0.229`, `=1.0.154` | Parser del formato de escena. | MSRV transitivo no validado. |
 | `jsonschema` (desarrollo, `crates/scene`) | `=0.63.2`, sin features predeterminadas | Solo pruebas: valida ejemplos y casos inválidos contra el esquema publicado; sin resolución HTTP ni de archivos. | 1.85. |
+| `serde`, `serde_json` en `crates/model` | `=1.0.229`, `=1.0.154` | Importador glTF 2.0 (Blender) `flex-model`, usado por `crates/scene` y la aplicación; base64 propio, sin otras dependencias. | MSRV transitivo no validado. |
 
 `crates/plugin-api` no añade dependencias externas: solo `flex-physics` por
 ruta; su lockfile parte del de `crates/physics` y fija la misma resolución.
