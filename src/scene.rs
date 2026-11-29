@@ -36,6 +36,8 @@ pub struct PhysicalScene {
     physics_step_seconds: Option<f64>,
     frame_seconds: Option<f64>,
     rendering_seconds: Option<f64>,
+    active_scene_example: Option<String>,
+    declarative_floor: bool,
 }
 
 impl PhysicalScene {
@@ -74,11 +76,17 @@ impl PhysicalScene {
             physics_step_seconds: None,
             frame_seconds: None,
             rendering_seconds: None,
+            active_scene_example: None,
+            declarative_floor: false,
         })
     }
 
     pub fn is_paused(&self) -> bool {
         self.simulation.is_paused()
+    }
+
+    pub fn uses_declarative_scene(&self) -> bool {
+        self.declarative_floor
     }
 
     pub fn resume_clock(&mut self, now: Instant) {
@@ -129,7 +137,65 @@ impl PhysicalScene {
     }
 
     pub fn reset(&mut self, now: Instant) -> Result<(), String> {
-        self.reset_to(self.recorded.clone(), now)
+        if let Some(id) = self.active_scene_example.clone() {
+            self.load_example(&id, now)
+        } else {
+            self.reset_to(self.recorded.clone(), now)
+        }
+    }
+
+    fn load_example(&mut self, id: &str, now: Instant) -> Result<(), String> {
+        let example = flex_scene::EXAMPLES
+            .iter()
+            .find(|example| example.id == id)
+            .ok_or_else(|| format!("Ejemplo de escena desconocido: {id}"))?;
+        let scene = flex_scene::parse(example.source.as_bytes()).map_err(|errors| {
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+        if scene.scenario().boxes.len() > MAX_BOXES {
+            return Err("El ejemplo supera el límite de 64 cajas".into());
+        }
+        let mut simulation = scene.build().map_err(|error| error.to_string())?;
+        let parameters = Parameters {
+            gravity: simulation.gravity(),
+            timestep_seconds: simulation.timestep_seconds() as f32,
+            solver_iterations: simulation.solver_iterations() as u32,
+            friction: scene.scenario().floor_friction,
+            restitution: scene.scenario().floor_restitution,
+            body_locks: to_tools_locks(AxisLocks::default()),
+            ..Parameters::default()
+        };
+        let count = scene.scenario().boxes.len() as u64;
+        let next_id = self
+            .next_id
+            .checked_add(count)
+            .ok_or("Se agotaron los IDs de cajas")?;
+        let ids = simulation
+            .box_ids()
+            .enumerate()
+            .map(|(index, body)| (self.next_id + index as u64, body))
+            .collect();
+        simulation.set_paused(self.is_paused());
+        self.simulation = simulation;
+        self.ids = ids;
+        self.next_id = next_id;
+        self.recorded = flex_tools::Scenario {
+            name: example.label.into(),
+            seed: scene.scenario().seed,
+            parameters: parameters.clone(),
+        };
+        self.parameters = parameters;
+        self.active_scene_example = Some(id.to_owned());
+        self.declarative_floor = true;
+        self.alpha = 1.0;
+        self.physics_step_seconds = None;
+        self.resume_clock(now);
+        self.set_notice(format!("Ejemplo cargado: {}", example.label));
+        Ok(())
     }
 
     pub fn single_step(&mut self) -> Result<(), String> {
@@ -283,6 +349,15 @@ impl PhysicalScene {
                 islands: d.islands,
                 warnings,
             },
+            scene_examples: flex_scene::EXAMPLES
+                .iter()
+                .map(|example| flex_tools::SceneExample {
+                    id: example.id.into(),
+                    label: example.label.into(),
+                    description: example.description.into(),
+                })
+                .collect(),
+            active_scene_example: self.active_scene_example.clone(),
         })
     }
 
@@ -335,6 +410,8 @@ impl PhysicalScene {
                 self.parameters.solver_iterations = self.simulation.solver_iterations() as u32;
             }
             if replacing {
+                self.active_scene_example = None;
+                self.declarative_floor = false;
                 let scenario = self.simulation.scenario();
                 self.parameters.friction = scenario.floor_friction;
                 self.parameters.restitution = scenario.floor_restitution;
@@ -363,6 +440,7 @@ impl PhysicalScene {
     /// Apply inspector requests only after painting, in the order received.
     pub fn apply(&mut self, command: Command, now: Instant) -> Result<(), String> {
         match command {
+            Command::LoadSceneExample(id) => self.load_example(&id, now)?,
             Command::SetPaused(paused) => self.set_paused(paused, now),
             Command::Step => {
                 if !self.is_paused() {
@@ -395,11 +473,13 @@ impl PhysicalScene {
             Command::RecordScenario(scenario) => {
                 validate_scenario(&scenario)?;
                 self.recorded = scenario;
+                self.active_scene_example = None;
             }
             Command::SaveScenario(scenario) => {
                 save_scenario(&self.recordings_dir, &scenario)?;
                 self.set_notice(format!("Escenario guardado: {}", scenario.name));
                 self.recorded = scenario;
+                self.active_scene_example = None;
             }
             Command::LoadScenario(name) => {
                 let scenario = load_scenario(&self.recordings_dir, &name)?;
@@ -451,6 +531,8 @@ impl PhysicalScene {
         self.ids = ids;
         self.parameters = scenario.parameters.clone();
         self.recorded = scenario;
+        self.active_scene_example = None;
+        self.declarative_floor = false;
         self.alpha = 0.0;
         self.resume_clock(now);
         Ok(())
@@ -802,6 +884,66 @@ mod tests {
     use super::*;
     use flex_physics::STEP_SECONDS;
     use std::time::Duration;
+
+    #[test]
+    fn example_switch_and_restart_preserve_pause_geometry_joints_and_reject_stale_ids() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.set_paused(true, now);
+        let old_id = scene.ids[0].0;
+        scene
+            .apply(Command::LoadSceneExample("two-link-chain".into()), now)
+            .unwrap();
+        assert!(scene.is_paused());
+        assert_eq!(scene.simulation.joint_ids().count(), 2);
+        assert_eq!(scene.poses().unwrap()[0].half_extents, [0.5, 0.1, 0.1]);
+        assert!(
+            scene
+                .apply(
+                    Command::SetBodyLocks {
+                        body: old_id,
+                        locks: BodyLocks::default(),
+                    },
+                    now
+                )
+                .is_err()
+        );
+        let poses = |scene: &PhysicalScene| {
+            scene
+                .poses()
+                .unwrap()
+                .into_iter()
+                .map(|pose| (pose.position, pose.rotation, pose.half_extents))
+                .collect::<Vec<_>>()
+        };
+        let initial = poses(&scene);
+        scene.single_step().unwrap();
+        scene.add_box().unwrap();
+        scene.reset(now).unwrap();
+        assert_eq!(poses(&scene), initial);
+        assert_eq!(scene.simulation.joint_ids().count(), 2);
+        assert_eq!(scene.physics_clock().0, 0);
+        assert!(scene.is_paused());
+        let active = scene.active_scene_example.clone();
+        assert!(
+            scene
+                .apply(Command::LoadSceneExample("unknown".into()), now)
+                .is_err()
+        );
+        assert_eq!(scene.active_scene_example, active);
+        assert_eq!(poses(&scene), initial);
+        scene.set_paused(false, now);
+        scene
+            .apply(Command::LoadSceneExample("box-rain".into()), now)
+            .unwrap();
+        assert!(!scene.is_paused());
+        assert_eq!(scene.poses().unwrap().len(), 48);
+        assert_eq!(scene.floor_pose().half_extents, [8.0, 0.5, 2.0]);
+        scene
+            .apply_agent("sim_reset", serde_json::json!({}), now)
+            .unwrap();
+        assert!(scene.active_scene_example.is_none());
+    }
 
     #[test]
     fn live_fault_is_reported_and_recoverable_without_replacing_the_host() {

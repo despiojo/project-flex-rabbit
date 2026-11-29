@@ -116,8 +116,16 @@ suelo, cajas con id estable y uniones `revolute`/`spherical` entre cajas o
 `world`. `crates/scene` lo valida sin GPU, acumula errores con JSON Pointer y
 convierte explícitamente la escena en `Scenario` y `Articulation`; el CLI
 `flex-scene validate` imprime un informe JSON. Solo hay cajas; no hay paso de
-tiempo, mallas ni extensiones. No cambia `sim_create`, las grabaciones, el
-inspector ni el arranque. Las uniones sobre cajas con el bloqueo Z por
+tiempo, mallas ni extensiones. No cambia `sim_create`, las grabaciones ni el
+arranque. El inspector F1 ofrece seis ejemplos declarativos incorporados,
+con selector y carga explícita: caída base, torre, rebote, fricción, cadena y
+48 cajas. Cargar/reiniciar conserva pausa y reconstruye geometría y uniones
+fuera del render; R reinicia el ejemplo activo, mientras Record/Save/Reset to
+draft mantienen su contrato de configuración de una caja. Los ejemplos se
+validan con el esquema y se simulan 600 pasos headless; medidas y límites
+en `crates/scene/README.md` (el rebote supera 5 mm de solape transitorio;
+no es evidencia de TEST-004 ni de rendimiento GPU).
+Las uniones sobre cajas con el bloqueo Z por
 defecto divergen (documentado, no rechazado). Pasos posteriores: recurso o
 herramienta MCP en `crates/agent`, `--scene` en la aplicación y AG-21.
 Detalles en [`crates/scene/README.md`](../crates/scene/README.md).

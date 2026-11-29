@@ -547,6 +547,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flex-scene"
+version = "0.1.0"
+dependencies = [
+ "flex-physics",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "flex-tools"
 version = "0.1.0"
 dependencies = [
@@ -1673,6 +1682,7 @@ dependencies = [
  "bytemuck",
  "flex-agent",
  "flex-physics",
+ "flex-scene",
  "flex-tools",
  "glam 0.30.9",
  "pollster",

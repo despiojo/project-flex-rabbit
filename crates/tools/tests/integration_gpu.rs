@@ -25,6 +25,8 @@ fn snapshot() -> EngineSnapshot {
         selected_body: None,
         debug_draw: DebugDraw::default(),
         metrics: Metrics::default(),
+        scene_examples: Vec::new(),
+        active_scene_example: None,
     }
 }
 

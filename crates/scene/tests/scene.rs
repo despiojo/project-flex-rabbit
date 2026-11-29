@@ -7,6 +7,81 @@ use serde_json::{Value, json};
 const DEFAULT: &str = include_str!("../../../schemas/examples/default.scene.json");
 const CHAIN: &str = include_str!("../../../schemas/examples/two-link-chain.scene.json");
 
+#[test]
+fn gallery_examples_match_schema_and_run_for_ten_seconds() {
+    for example in flex_scene::EXAMPLES {
+        let doc: Value = serde_json::from_str(example.source).unwrap();
+        assert!(schema_accepts(&doc), "{}", example.id);
+        let scene = parse(example.source.as_bytes()).unwrap();
+        assert!(scene.scenario().boxes.len() <= 64);
+        let mut sim = scene.build().unwrap();
+        let (mut penetration, mut abs_z, mut speed) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for _ in 0..600 {
+            sim.advance_steps(1).unwrap();
+            for id in sim.box_ids() {
+                let state = sim.box_state(id).unwrap();
+                penetration = penetration.max(-state.bottom_y);
+                abs_z = abs_z.max(state.pose.translation[2].abs());
+                speed = speed.max(
+                    state
+                        .linear_velocity
+                        .iter()
+                        .map(|v| v * v)
+                        .sum::<f32>()
+                        .sqrt(),
+                );
+            }
+        }
+        assert!(sim.diagnostics().fault.is_none(), "{}", example.id);
+        println!(
+            "{}: floor_penetration_m={penetration:.9} abs_z_m={abs_z:.9} speed_mps={speed:.6}",
+            example.id
+        );
+        // Restitution produces a larger transient floor overlap in the bounce demo.
+        let floor_limit = if example.id == "bounce" { 0.06 } else { 0.005 };
+        assert!(penetration <= floor_limit, "{}: {penetration}", example.id);
+        assert!(abs_z <= 0.001, "{}: {abs_z}", example.id);
+        assert!(speed <= 50.0, "{}: {speed}", example.id);
+    }
+}
+
+#[test]
+fn comparisons_show_distinct_bounce_and_friction() {
+    let build = |id| {
+        let example = flex_scene::EXAMPLES
+            .iter()
+            .find(|example| example.id == id)
+            .unwrap();
+        parse(example.source.as_bytes()).unwrap().build().unwrap()
+    };
+    let mut bounce = build("bounce");
+    bounce.advance_steps(55).unwrap();
+    let mut heights = [0.0_f32; 3];
+    for _ in 0..45 {
+        bounce.advance_steps(1).unwrap();
+        for (id, height) in heights.iter_mut().enumerate() {
+            *height = height.max(
+                bounce
+                    .box_state(BoxId::from_index(id))
+                    .unwrap()
+                    .pose
+                    .translation[1],
+            );
+        }
+    }
+    assert!(heights[2] > heights[1] + 0.2, "{heights:?}");
+    assert!(heights[1] > heights[0] + 0.1, "{heights:?}");
+
+    let mut friction = build("friction");
+    friction.advance_steps(120).unwrap();
+    let smooth = friction.box_state(BoxId::from_index(0)).unwrap();
+    let rough = friction.box_state(BoxId::from_index(1)).unwrap();
+    assert!(smooth.linear_velocity[0] > 1.9);
+    assert!(rough.linear_velocity[0].abs() < 0.05);
+    assert!(smooth.pose.translation[0] > 3.9);
+    assert!(rough.pose.translation[0] < -2.0);
+}
+
 fn schema_accepts(doc: &Value) -> bool {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     jsonschema::validator_for(&schema).unwrap().is_valid(doc)

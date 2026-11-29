@@ -70,6 +70,24 @@ Los informes JSON se guardan sin sobrescribir en `measurements` junto al
 ejecutable; `FLEX_MEASUREMENTS_DIR` permite elegir otro directorio. Los tiempos
 de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
 
+### Galería de escenas declarativas
+
+Ejecuta `cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --tools`
+(o pulsa F1). En **Declarative scenes**, elige un ejemplo y pulsa
+**Load example**: caja base, torre de ocho cajas, rebote, deslizamiento,
+cadena articulada o lluvia de 48 cajas. El selector no carga por sí solo.
+La carga conserva la pausa; **Restart example** o R restaura el JSON
+original, con sus dimensiones, materiales, locks y uniones. F1 oculta el
+inspector para observar la escena; F2 permite comparar el coste CPU y pacing.
+
+Los JSON editables están en `schemas\examples` y se incorporan al compilar:
+tras modificarlos hay que recompilar, no hay recarga en caliente.
+Las descripciones indican qué observar y qué overlays activar. Las medidas
+y límites (incluido el solape transitorio del ejemplo de rebote) están en
+[`crates/scene/README.md`](crates/scene/README.md). No son un benchmark GPU.
+Record/Save y Reset to draft siguen guardando solo una configuración de caja,
+no el mundo declarativo; esas acciones abandonan la base de reinicio del ejemplo.
+
 El escenario inicial usa física 3D con movimiento restringido a XY. El
 inspector modifica parámetros mediante comandos explícitos y permite dibujar
 colliders, contactos, velocidades, sueño y ejes de centros de masa. No hay joints en
@@ -100,8 +118,8 @@ mantiene el modo headless por defecto. `sim_pause` controla el reloj y
 revalidan en el hilo del `EventLoop`, fuera de pasos físicos y del render,
 también cuando la ventana está pausada u oculta.
 
-Los resets y grabaciones del inspector conservan su contrato de configuración
-de una caja; para reconstruir el escenario completo enviado por el agente,
+Las grabaciones y Reset to draft conservan su contrato de configuración
+de una caja; R/Restart example reconstruye el ejemplo activo. Para reconstruir el escenario completo enviado por el agente,
 use `sim_reset`. No hay grabación/replay live. Los recursos y prompts de AG-22
 son un catálogo estático, no observaciones del mundo vivo. Límites, errores y
 evidencia en [`crates/agent/README.md`](crates/agent/README.md) y

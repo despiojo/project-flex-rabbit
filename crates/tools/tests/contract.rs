@@ -19,7 +19,42 @@ fn snapshot(paused: bool) -> EngineSnapshot {
         }),
         debug_draw: DebugDraw::default(),
         metrics: Metrics::default(),
+        scene_examples: Vec::new(),
+        active_scene_example: None,
     }
+}
+
+#[test]
+fn example_loading_is_explicit_validated_and_restart_uses_active_example() {
+    let mut state = snapshot(true);
+    state.scene_examples.push(flex_tools::SceneExample {
+        id: "chain".into(),
+        label: "Chain".into(),
+        description: "Two links".into(),
+    });
+    state.active_scene_example = Some("chain".into());
+    let original = state.clone();
+    let batch = commands_for(
+        &state,
+        &[
+            Action::LoadSceneExample("../missing".into()),
+            Action::LoadSceneExample("chain".into()),
+            Action::Reset,
+            Action::Step,
+        ],
+    );
+    assert_eq!(
+        batch.commands,
+        vec![
+            Command::LoadSceneExample("chain".into()),
+            Command::LoadSceneExample("chain".into()),
+            Command::Step,
+        ]
+    );
+    assert_eq!(batch.rejected[0].action_index, 0);
+    assert_eq!(state, original);
+    let mut ui = ToolsUi::default();
+    assert!(ui.capture(&egui::Context::default(), &state).is_empty());
 }
 
 #[test]
@@ -394,6 +429,83 @@ fn clicking_pause_captures_action_without_applying_it() {
     assert_eq!(
         commands_for(&state, &actions).commands,
         vec![Command::SetPaused(true)]
+    );
+    assert_eq!(state, original);
+}
+
+#[test]
+fn gallery_selection_is_local_until_load_is_clicked() {
+    let ctx = egui::Context::default();
+    let mut state = snapshot(true);
+    state.scene_examples = ["Default example", "Chain example"]
+        .iter()
+        .map(|label| flex_tools::SceneExample {
+            id: label.to_string(),
+            label: label.to_string(),
+            description: "Example description".into(),
+        })
+        .collect();
+    let original = state.clone();
+    let mut tools = ToolsUi::default();
+    tools.set_enabled(true);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 1000.0),
+        )),
+        ..Default::default()
+    };
+    let mut draw = |events| {
+        let mut actions = Vec::new();
+        let mut input = input.clone();
+        input.events = events;
+        let mut output = ctx.run_ui(input, |ui| actions = tools.capture(ui.ctx(), &state));
+        output.textures_delta.clear();
+        (output, actions)
+    };
+    let position = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::epaint::Shape::Text(text) = &shape.shape {
+                    (text.galley.text() == label)
+                        .then(|| text.pos + text.galley.rect.center().to_vec2())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| panic!("missing UI text: {label}"))
+    };
+    let click = |pos, pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    draw(Vec::new());
+    let (output, actions) = draw(Vec::new());
+    assert!(actions.is_empty());
+    let combo = position(&output, "Default example");
+    draw(click(combo, true));
+    draw(click(combo, false));
+    let (output, _) = draw(Vec::new());
+    let chain = position(&output, "Chain example");
+    draw(click(chain, true));
+    let (_, actions) = draw(click(chain, false));
+    assert!(actions.is_empty());
+    let (output, _) = draw(Vec::new());
+    let load = position(&output, "Load example");
+    draw(click(load, true));
+    let (_, actions) = draw(click(load, false));
+    assert_eq!(
+        actions,
+        vec![Action::LoadSceneExample("Chain example".into())]
     );
     assert_eq!(state, original);
 }

@@ -8,8 +8,64 @@ cuenta, no recarga en caliente y no requiere GPU.
 
 - Esquema publicado: [`schemas/scene.schema.json`](../../schemas/scene.schema.json)
   (JSON Schema 2020-12, también disponible como `flex_scene::SCHEMA`).
-- Ejemplos: [`default.scene.json`](../../schemas/examples/default.scene.json)
-  y [`two-link-chain.scene.json`](../../schemas/examples/two-link-chain.scene.json).
+- Galería incorporada: `flex_scene::EXAMPLES`, con id, etiqueta, descripción y
+  JSON fuente en [`schemas/examples`](../../schemas/examples). La aplicación
+  la expone en el inspector F1, mediante **Declarative scenes → Load example**.
+
+## Ejemplos visuales
+
+| Archivo | Qué observar |
+|---|---|
+| `default.scene.json` | Una caja, referencia de caída y reposo. |
+| `stack.scene.json` | Ocho cajas, contactos y reposo; overlays colliders/sleeping. |
+| `bounce.scene.json` | Restitución 0, 0.5 y 0.9 de izquierda a derecha; CCD activo. |
+| `friction.scene.json` | Izquierda rugosa, derecha sin fricción, ambas a 2 m/s; overlay velocities. |
+| `two-link-chain.scene.json` | Dos bisagras con anclajes reales; overlay joints. |
+| `box-rain.scene.json` | 48 cajas, carga comparativa de contactos/solver, dentro del límite live de 64. |
+
+Los ejemplos no cambian el arranque. La carga se valida y construye antes
+de sustituir el mundo, fuera del render y los pasos físicos; conserva pausa
+y renueva los IDs del inspector. R/**Restart example** reconstruye el JSON
+completo, incluso tras añadir cajas o editar parámetros. Record/Save y
+Reset to draft conservan el formato anterior de configuración de una caja;
+no exportan estos mundos y sustituyen su base de reinicio. `sim_reset` live
+usa la reconstrucción de la física, no el selector.
+
+El suelo sin fricción/restitución evita aplicar el mismo coeficiente a todas
+las cajas de las comparaciones. Rapier combina ambos materiales mediante
+promedio: los valores indicados son los de cada caja, no el coeficiente
+efectivo de contacto. La caja sin fricción sale de cámara: reinicia para
+repetir la comparación. No hay aleatoriedad, autoencuadre ni recarga;
+los JSON se incorporan al compilar.
+
+### Medidas headless — 2026-11-29
+
+Base `3a74aa6335edf34ebc8e6f217d6c4d788d647335` más cambios de galería.
+Toolchain `+1.99.1-x86_64-pc-windows-msvc`, Rapier `3406750a…` y
+`friction-harness/solver-final.patch`. Comando:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml gallery_examples -- --nocapture
+```
+
+Máximos sobre 600 pasos de 1/60 s, muestreados después de cada paso:
+
+| Ejemplo | Solape con suelo (mm, AABB) | Velocidad lineal (m/s) |
+|---|---:|---:|
+| default | 0.042886 | 5.395512 |
+| stack | 0.342071 | 1.144501 |
+| bounce | 52.557051 | 8.338535 |
+| friction | 0.016898 | 2.000000 |
+| two-link-chain | 0 | 5.730654 |
+| box-rain | 0.718206 | 6.703518 |
+
+Deriva Z máxima 0 m y ningún fallo en los seis ejemplos. **El rebote es una
+demostración visual, no una prueba de precisión de contacto**: su solape
+transitorio de 52.56 mm, incluso con CCD, supera el límite de 5 mm de
+TEST-004. La regresión admite 60 mm solo para ese ejemplo; los demás
+exigen ≤5 mm, todos ≤1 mm en Z y ≤50 m/s. No se midió coste GPU,
+rendimiento comparativo ni estabilidad prolongada. F2 permite obtener
+medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
 
 ## Formato v1
 
@@ -89,6 +145,6 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\
 lectura sale con 2. Las pruebas validan los ejemplos con el esquema
 (`jsonschema` fijado como dependencia de desarrollo) y el parser.
 
-Pendiente (fuera de este crate): publicar el esquema en el catálogo MCP o
-añadir una herramienta de carga en `crates/agent`, una opción `--scene` en
-la aplicación y la recarga de AG-21.
+Pendiente: publicar el esquema en el catálogo MCP o añadir una herramienta de
+carga en `crates/agent`, una opción `--scene` para archivos arbitrarios en la
+aplicación y la recarga de AG-21. La galería del inspector es finita y explícita.

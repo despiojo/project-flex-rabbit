@@ -313,14 +313,13 @@ impl App {
             })
             .flatten();
         self.last_frame = profiling.then_some(now);
-        #[cfg(windows)]
-        let floor = self
-            .agent_pipe
-            .as_ref()
-            .and(self.scene.as_ref())
-            .map(PhysicalScene::floor_pose);
-        #[cfg(not(windows))]
-        let floor = None;
+        let floor = self.scene.as_ref().and_then(|scene| {
+            #[cfg(windows)]
+            if self.agent_pipe.is_some() {
+                return Some(scene.floor_pose());
+            }
+            scene.uses_declarative_scene().then(|| scene.floor_pose())
+        });
         let snapshot = if profiling {
             match self.scene.as_ref().map(PhysicalScene::snapshot).transpose() {
                 Ok(snapshot) => snapshot,
@@ -422,6 +421,7 @@ impl App {
                 let scenario_change = matches!(
                     &command,
                     Command::Reset(_)
+                        | Command::LoadSceneExample(_)
                         | Command::LoadScenario(_)
                         | Command::AddBody
                         | Command::SetParameters(_)
