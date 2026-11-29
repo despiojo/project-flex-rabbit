@@ -197,3 +197,11 @@ El experimento aislado de deformables (TASK-022) incluye una medición de 30 s
 con contacto de suelo y control Z, documentada en
 [`crates/deformables/README.md`](../crates/deformables/README.md). No integra
 deformables en la escena ni cambia el estado pendiente de AG-24.
+
+`flex-physics` ya ofrece una API validada para crear y eliminar joints
+revolute y spherical entre cajas o un marco fijo de mundo, reconstruidos por
+`reset` mediante `Simulation::with_articulation`; las medidas y el límite con
+el bloqueo de traslación Z están en
+[`crates/physics/README.md`](../crates/physics/README.md#articulaciones). No
+se expone todavía en la escena ni en el protocolo MCP, así que AG-24 sigue
+pendiente.

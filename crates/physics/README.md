@@ -57,14 +57,57 @@ El determinismo probado es local, con idénticos escenario, orden, comandos,
 solver, toolchain y máquina; no se garantiza entre plataformas. Los tests
 TEST-003/004 miden penetración mediante el mínimo Y del AABB 3D de cada caja.
 Las pruebas no validan frame pacing, presentación ni renderizado: este crate
-solo ofrece datos para diagnósticos; no implementa renderer, articulaciones
-ni una UI. `debug_contacts` expone ambos puntos de superficie de cada contacto
+solo ofrece datos para diagnósticos; no implementa renderer ni una UI.
+`debug_contacts` expone ambos puntos de superficie de cada contacto
 de los manifolds de Rapier para pares activos, transformados a mundo, con
 normal y distancia de Rapier; pueden incluir contactos predictivos y datos
 reciclados, no necesariamente puntos de fuerza efectiva del solver. Tras
 añadir una caja o modificar el suelo, se ocultan contactos anteriores hasta el
-siguiente paso. No hay APIs de geometría de articulaciones porque este crate
-no crea articulaciones. El coste del solver aún requiere perfilado integrado.
+siguiente paso. `debug_joints` lee anclajes de ambos conjuntos de joints de
+Rapier. El coste del solver aún requiere perfilado integrado.
+
+## Articulaciones
+
+`add_joint` crea un *impulse joint* de Rapier entre dos extremos distintos
+(`JointBody::Box(BoxId)` o `JointBody::World`, un cuerpo fijo sin collider en
+el origen, independiente del suelo, creado al primer uso y contado en
+`diagnostics().bodies`). `JointKind::Revolute` recibe un eje por cuerpo en su
+marco local y `Spherical` solo el ancla común; los anclajes son locales a cada
+extremo (en mundo para `World`). No hay límites, motores, multibody ni
+destrucción. `contacts_enabled` decide si los colliders unidos colisionan.
+Toda la validación ocurre antes de mutar: caja inexistente devuelve
+`UnknownBox`; autojoint (incluido World–World), anclas no finitas y ejes no
+finitos o de longitud < `MIN_JOINT_AXIS_LENGTH` devuelven `InvalidJoint`, y
+con un fallo activo se devuelve ese fallo. `remove_joint`, `joint_spec` y
+`joint_ids` usan `JointId`; un id eliminado o emitido antes de un reset
+devuelve `InvalidJoint`. `BoxId::from_index` nombra cajas por su índice denso.
+
+`Simulation::with_articulation(scenario, Articulation)` aplica, en orden,
+bloqueos de ejes y joints sobre las cajas del escenario; cualquier entrada
+inválida rechaza la construcción. `reset` reconstruye escenario y articulación
+inicial y descarta joints, cajas y cambios de bloqueo añadidos en vivo. El
+guard de estado inválido no cambia: un fallo bloquea también crear o eliminar
+joints hasta el reset.
+
+Medidas (`tests\joints.rs`, MSVC 1.99.1, 60 Hz, 8 iteraciones, perfil `dev`,
+máxima distancia entre anclajes mundiales de `debug_joints` en cada paso):
+
+| Caso | Pasos | Separación máx. | Otras medidas |
+|------|------:|----------------:|---------------|
+| Caja 0,5 m colgada a 1,5 m de `World`, revolute Z, ejes desbloqueados, gravedad `(0, -9,81, 3)` | 600 | 0,0416 mm | \|z\| ≤ 1,7e-8 m, cuaternión X/Y ≤ 5e-9, error de radio 0,0032 mm, ≤ 5,36 m/s |
+| Igual con spherical | 600 | 0,0435 mm | \|z\| hasta 0,4387 m (balanceo 3D), ≤ 5,48 m/s |
+| Cadena World–caja–caja revolute Z, traslación libre y rotación X/Y bloqueada | 1.200 | 0,2786 mm | z = 0, ≤ 5,73 m/s |
+
+Límite medido: con el bloqueo de traslación Z por defecto (`AxisLocks::default`)
+los joints son inestables. La misma cadena con bloqueos por defecto alcanzó
+1,466 m de separación y 345 m/s en 300 pasos (también con 32 iteraciones,
+0,281 m y 311 m/s en 1.200 pasos); solo con traslación Z bloqueada, 1,14 m y
+3.188 m/s; una sola caja colgada de `World` con bloqueos por defecto separó
+40,7 mm en 1.200 pasos. Para movimiento plano articulado se recomienda liberar
+la traslación y confiar en el eje de la bisagra y los bloqueos de rotación X/Y.
+Estas cifras solo cubren estas configuraciones, no garantizan estabilidad
+general, y la exposición por MCP/escena (AG-24) sigue pendiente. Un reset
+reproduce la traza de la cadena (pose y velocidades en 300 pasos) bit a bit.
 
 Validación MSVC 1.99.1: TEST-003, 10.000 pasos, penetración máxima
 0,042886 mm (límite 1 mm), deriva Z 0 mm (límite 1 mm); TEST-004, 20 cajas
