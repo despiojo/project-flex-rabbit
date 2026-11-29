@@ -59,7 +59,7 @@ Requiere un formato de escena más allá de cajas (DEP-008 del plan).
 | AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); galería y `--scene` en la aplicación, recurso MCP y `sim_load_scene` headless | ✅ |
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | `--scene PATH`, `--watch-scene` opcional, debounce y sustitución transaccional en EventLoop; JSON en stderr/inspector | ✅ |
 | AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`, con `flex://schemas/scene` y los seis ejemplos `flex://scenes/examples/*` | ✅ |
-| AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
+| AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `flex-scene-authoring`, `flex-experiment-authoring`, `flex-experiment-results` | ✅ |
 | AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | `sim_load_scene` headless (escena con uniones revolute/spherical, record/replay); faltan live, ragdoll y deformables | 🚧 |
 
 ### Etapa 3 — Extensibilidad: plugins y comportamiento
@@ -169,6 +169,44 @@ Validado el 2026-11-29: 31 pruebas unitarias raíz pasan y clippy
 arranque, recarga pausada, rechazo sin mutación, recuperación y ausencia de
 recarga sin watcher; cierra ambos procesos. Comandos y límites medidos en
 `crates/scene/README.md`. No se afirma rendimiento GPU ni estabilidad prolongada.
+
+### Autoría y resultados (AG-23)
+
+Las tres skills de `.github\skills\` guían la validación y simulación
+headless de una escena propia, la creación de un crate aislado y el registro
+de resultados reproducibles sin sobrescribir evidencia. La simulación de
+archivos arbitrarios usa una prueba explícita con la API de `flex-scene`;
+el validador no avanza física. `sim_load_scene` acepta el documento JSON
+validado, no rutas arbitrarias del sistema de archivos. Los ejemplos
+no cambian el arranque ni integran los experimentos en el motor.
+
+#### Verificación AG-23 — 2026-11-29
+
+En Windows 11 Pro 10.0.26300, Ryzen 9 5950X y
+`+1.99.1-x86_64-pc-windows-msvc`, se usó el código base
+`51584efe9aa1a972d86ddf10c1f14d4dcdb4feb5`, sin cambios del motor; el fork
+Rapier estaba en `3406750a38286a0d3c7d0f4be2f9d53153e81d90`, con diff
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06`. El JSON y la prueba de la
+skill se crearon en una copia aislada de la sesión, no en el árbol del proyecto.
+Con perfiles predeterminados dev/test, sin GPU:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\scene\Cargo.toml -- validate schemas\examples\autorada.scene.json
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml --test escena_autorada escena_headless -- --nocapture
+```
+
+La validación aceptó una caja y ninguna unión. Con semilla 0, 600 pasos de
+1/60 s y una muestra, no hubo fallo; el máximo solape AABB con Y=0 fue
+0,000042886 m, el máximo `|z|` 0 m y la velocidad lineal máxima
+5,395512 m/s. La prueba no verifica umbrales de aceptación ni mide juntas,
+rendimiento o estabilidad prolongada. También se comprobaron los códigos de
+salida 1 y 2 para una escena inválida y un archivo ausente; `--locked`
+rechazó un crate nuevo sin crear su lockfile. La prueba de galería existente
+pasó para sus seis ejemplos; las pruebas de ragdoll y deformables pasaron 10
+y 11 casos, respectivamente, y el arnés del parche pasó 12.
+El cliente MCP de esta sesión seguía informando un fallo de arranque por el
+fork antes ausente; la alternativa stdio de `motor-flex` completó 600 pasos
+del escenario predeterminado sin fallo, no de un archivo arbitrario.
 
 ### Control live disponible (AG-10/11)
 

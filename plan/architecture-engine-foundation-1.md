@@ -2,7 +2,7 @@
 goal: Define the foundation plan for project-flex-rabbit
 version: 1.0
 date_created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-11-29
 owner: project-flex-rabbit
 status: 'In Progress'
 tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
@@ -173,6 +173,14 @@ reload, unchanged state after rejection, recovery, and no reload without
 the watcher; both application processes are closed. Commands and measured
 limits are recorded in `crates\scene\README.md`. No maximum reload latency
 or GPU performance claim is made.
+
+### Authoring skills (AG-23)
+
+Three project skills cover declarative scene authoring, isolated experiment
+crates, and reproducible result recording. They retain the existing opt-in
+boundaries and preserve earlier measurements. Arbitrary scene simulation uses
+an explicit headless test of the existing `flex-scene` API; the validation CLI
+does not step physics and MCP does not load scene files.
 
 ### Live engine control (AG-10/11)
 
