@@ -1,2 +1,3 @@
 friction-harness/*.patch -text
 friction-harness/Cargo.lock -text
+.github/scripts/*.sh text eol=lf

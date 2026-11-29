@@ -64,9 +64,16 @@ jobs:
           path: friction-harness-test.txt
           if-no-files-found: ignore
 
+  release-script-test:
+    name: Release publishing tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash .github/scripts/test-publish-release.sh
+
   release:
     name: Publish release
-    needs: friction-harness
+    needs: [friction-harness, release-script-test]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -78,14 +85,7 @@ jobs:
         with:
           name: friction-harness-test
 
-      - name: Create GitHub release
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            friction-harness/solver-final.patch \
-            friction-harness-test.txt \
-            third_party/licenses/rapier-LICENSE \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes \
-            --verify-tag
+        run: bash .github/scripts/publish-release.sh

@@ -37,7 +37,10 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path friction-harn
 GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) repite estos pasos
 en `windows-latest` en cada push a `main` y en cada PR, y guarda la salida
 de las pruebas como artefacto. Al publicar un tag `v*`, crea una release con
-el parche, la salida de las pruebas y la licencia de Rapier.
+el parche, la salida de las pruebas y la licencia de Rapier. Si la release ya
+está publicada, añade solo los archivos que faltan, sin modificar sus datos ni
+sobrescribir archivos existentes. Si es un borrador, el proceso falla y
+requiere publicarlo antes de reintentarlo.
 
 La procedencia, los resultados y las limitaciones se detallan en
 [`docs/dependencias.md`](docs/dependencias.md). La corrección no se ha
