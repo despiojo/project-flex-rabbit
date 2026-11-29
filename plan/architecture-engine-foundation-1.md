@@ -220,6 +220,20 @@ panics fault only that plugin and discard its tick commands. Eight headless
 tests and strict clippy pass. It is not a sandbox (AG-31), has no dynamic
 loading, and is not yet integrated into the application or flex-mcp.
 
+### Headless candidate evaluation (AG-33)
+
+`flex-mcp` exposes the headless-only `sim_evaluate` tool
+(`crates\agent\src\evaluate.rs`). It runs 1–16 agent-proposed candidates
+(sim_create scenario, flex-scene v1 document or built-in example) for the
+same fixed step count (≤ 3600) in isolated simulations, never touching the
+server world or an active recording, and reports the existing `sim_step`
+metrics plus final speed and height per candidate. The score is one
+caller-selected metric with an explicit goal; ranking is deterministic.
+Requests are fully validated before any work (≤ 256 bodies per candidate,
+total bodies×steps ≤ 1,000,000). Live mode rejects it. No automatic search
+or optimiser is provided; limits and measurements are in
+`crates\agent\README.md`.
+
 ## 3. Alternatives
 
 - **ALT-001**: Bevy instead of a custom engine. Reject for the foundation due to a broader ECS/game-runtime commitment; revisit if its renderer, physics, and tooling reduce integration cost enough to justify the tradeoff.

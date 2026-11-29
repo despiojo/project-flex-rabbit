@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 pub mod capture;
 mod catalog;
+pub mod evaluate;
 #[cfg(windows)]
 pub mod pipe;
 
@@ -37,7 +38,8 @@ Units: metres, seconds, radians; quaternions are [x, y, z, w]; the floor top is 
 A default scenario (one box) exists at start. Use sim_create to define a scenario, or \
 sim_load_scene to load a flex-scene v1 document with joints (schema flex://schemas/scene, \
 examples flex://scenes/examples/*); sim_step advances and returns validation metrics, and \
-sim_state or sim_contacts inspect. Errors carry a stable code; an invalid_state fault persists \
+sim_state or sim_contacts inspect; sim_evaluate scores candidate scenarios in isolated \
+simulations without changing the world. Errors carry a stable code; an invalid_state fault persists \
 until sim_reset, sim_create or sim_load_scene.";
 
 // The scene format bounds bodies at least as tightly as the headless server.
@@ -183,6 +185,20 @@ impl Default for ScenarioInput {
             floor_restitution: s.floor_restitution,
             solver_iterations: s.solver_iterations,
             boxes: vec![BoxInput::default()],
+        }
+    }
+}
+
+impl From<ScenarioInput> for Scenario {
+    fn from(input: ScenarioInput) -> Self {
+        Self {
+            seed: input.seed,
+            gravity: input.gravity,
+            floor_half_extents: input.floor_half_extents,
+            floor_friction: input.floor_friction,
+            floor_restitution: input.floor_restitution,
+            solver_iterations: input.solver_iterations,
+            boxes: input.boxes.into_iter().map(BoxSpec::from).collect(),
         }
     }
 }
@@ -449,7 +465,8 @@ pub fn tool_definitions() -> Value {
                 "required": ["recording"],
                 "additionalProperties": false
             }
-        }
+        },
+        evaluate::tool_definition()
     ])
 }
 
@@ -583,6 +600,10 @@ impl Server {
         }
         if name == "sim_replay" {
             return self.replay(parse(arguments)?);
+        }
+        // Isolated simulations only: never touches self.sim or the recording.
+        if name == evaluate::EVALUATE_TOOL {
+            return evaluate::evaluate(parse(arguments)?);
         }
         let recordable = RECORDABLE_TOOLS.contains(&name);
         // Scenes are resolved first so recordings store the exact document, never an example id.
@@ -891,16 +912,7 @@ impl SimulationTools<'_> {
                 format!("at most {MAX_BOXES} boxes"),
             ));
         }
-        let scenario = Scenario {
-            seed: input.seed,
-            gravity: input.gravity,
-            floor_half_extents: input.floor_half_extents,
-            floor_friction: input.floor_friction,
-            floor_restitution: input.floor_restitution,
-            solver_iterations: input.solver_iterations,
-            boxes: input.boxes.into_iter().map(BoxSpec::from).collect(),
-        };
-        *self.sim = Simulation::new(scenario).map_err(|e| physics_error(&e))?;
+        *self.sim = Simulation::new(Scenario::from(input)).map_err(|e| physics_error(&e))?;
         Ok(self.state(true))
     }
 
@@ -1120,6 +1132,12 @@ pub fn call_live_tool(
                 "sim_load_scene requires headless mode; use the inspector gallery in the live app",
             ));
         }
+        evaluate::EVALUATE_TOOL => {
+            return Err(ToolError::new(
+                "unsupported_live_tool",
+                "sim_evaluate requires headless mode; it must not block the live frame loop",
+            ));
+        }
         capture::CAPTURE_TOOL => {
             return Err(ToolError::new(
                 "capture_unavailable",
@@ -1220,7 +1238,12 @@ pub fn handle_request(
                 definitions.retain(|t| {
                     !matches!(
                         t["name"].as_str(),
-                        Some("sim_record" | "sim_replay" | "sim_load_scene")
+                        Some(
+                            "sim_record"
+                                | "sim_replay"
+                                | "sim_load_scene"
+                                | evaluate::EVALUATE_TOOL
+                        )
                     )
                 });
                 for tool in definitions.iter_mut() {

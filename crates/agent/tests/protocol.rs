@@ -90,6 +90,11 @@ fn every_listed_tool_accepts_its_defaults() {
             json!({ "id": 0 })
         } else if name == "sim_load_scene" {
             json!({ "example": "default" })
+        } else if name == "sim_evaluate" {
+            json!({
+                "candidates": [{ "scenario": {} }],
+                "objective": { "metric": "max_speed_mps", "goal": "minimize" }
+            })
         } else if name == "sim_replay" {
             json!({
                 "recording": {
@@ -799,5 +804,228 @@ fn recordings_keep_scene_baselines_and_resolved_documents() {
     assert_eq!(
         invalidated["structuredContent"]["error"]["code"],
         "recording_invalidated"
+    );
+}
+
+fn evaluate(server: &mut Server, arguments: Value) -> Value {
+    call(server, "sim_evaluate", arguments)["structuredContent"].clone()
+}
+
+fn drop_from(y: f32) -> Value {
+    json!({ "scenario": { "boxes": [{ "center": [0, y, 0] }] } })
+}
+
+#[test]
+fn evaluate_ranks_candidates_by_the_declared_objective() {
+    let mut server = Server::new();
+    let arguments = json!({
+        "candidates": [
+            { "label": "mid", "scenario": { "boxes": [{ "center": [0, 2, 0] }] } },
+            drop_from(5.0),
+            drop_from(1.0),
+            drop_from(2.0),
+            { "example": "stack" }
+        ],
+        "steps": 1,
+        "objective": { "metric": "final_max_center_y_m", "goal": "maximize" }
+    });
+    let r = evaluate(&mut server, arguments.clone());
+    assert_eq!(r["objective"]["metric"], "final_max_center_y_m");
+    assert_eq!(r["steps"], 1);
+    assert_eq!(r["body_steps"], 4 + 8);
+    let candidates = r["candidates"].as_array().unwrap();
+    assert_eq!(candidates[0]["label"], "mid");
+    assert_eq!(candidates[1]["label"], Value::Null);
+    assert_eq!(candidates[4]["bodies"], 8);
+    for c in candidates {
+        assert_eq!(c["status"], "ok", "{c}");
+        assert_eq!(c["metrics"]["steps_completed"], 1);
+        assert_eq!(c["score"], c["metrics"]["final_max_center_y_m"]);
+        for metric in flex_agent::evaluate::METRICS {
+            assert!(
+                c["metrics"][metric].as_f64().unwrap().is_finite(),
+                "{metric}"
+            );
+        }
+    }
+    let stack_top = candidates[4]["score"].as_f64().unwrap();
+    assert!(stack_top > 5.0, "{stack_top}");
+    // Ties (candidates 0 and 3) keep input order; maximize sorts descending.
+    assert_eq!(r["ranking"], json!([4, 1, 0, 3, 2]));
+    assert_eq!(r["best"], 4);
+    assert_eq!(candidates[2]["rank"], 5);
+    assert_eq!(candidates[0]["score"], candidates[3]["score"]);
+    assert_eq!(
+        evaluate(&mut server, arguments),
+        r,
+        "evaluation is deterministic"
+    );
+
+    let r = evaluate(
+        &mut server,
+        json!({
+            "candidates": [drop_from(5.0), drop_from(1.0)],
+            "steps": 30,
+            "objective": { "metric": "max_speed_mps", "goal": "minimize" }
+        }),
+    );
+    assert_eq!(r["ranking"], json!([1, 0]));
+    let fast = r["candidates"][0]["metrics"]["max_speed_mps"]
+        .as_f64()
+        .unwrap();
+    let slow = r["candidates"][1]["metrics"]["max_speed_mps"]
+        .as_f64()
+        .unwrap();
+    assert!(fast > slow && slow > 0.0, "{fast} {slow}");
+}
+
+#[test]
+fn evaluate_rejects_unsupported_or_oversized_input_before_simulating() {
+    let mut server = Server::new();
+    let objective = json!({ "metric": "max_speed_mps", "goal": "minimize" });
+    let many_boxes = json!({ "scenario": { "boxes": vec![json!({ "center": [0, 2, 0] }); 256] } });
+    let cases = [
+        (
+            json!({ "candidates": [], "objective": objective }),
+            "limit_exceeded",
+            None,
+        ),
+        (
+            json!({ "candidates": vec![json!({ "scenario": {} }); 17], "objective": objective }),
+            "limit_exceeded",
+            None,
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }], "steps": 0, "objective": objective }),
+            "limit_exceeded",
+            None,
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }], "steps": 3601, "objective": objective }),
+            "limit_exceeded",
+            None,
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }], "steps": 1.5, "objective": objective }),
+            "invalid_arguments",
+            None,
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }] }),
+            "invalid_arguments",
+            None,
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }], "objective": { "metric": "fun", "goal": "minimize" } }),
+            "unsupported_objective",
+            None,
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }], "objective": { "metric": "max_speed_mps", "goal": "best" } }),
+            "unsupported_objective",
+            None,
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }], "objective": objective, "seed": 1 }),
+            "invalid_arguments",
+            None,
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }, { "scenario": {}, "example": "stack" }], "objective": objective }),
+            "invalid_arguments",
+            Some(1),
+        ),
+        (
+            json!({ "candidates": [{ "label": "x".repeat(65), "scenario": {} }], "objective": objective }),
+            "invalid_arguments",
+            Some(0),
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }, { "scenario": { "gravity": [0, -1e39, 0] } }], "objective": objective }),
+            "invalid_configuration",
+            Some(1),
+        ),
+        (
+            json!({ "candidates": [{ "scenario": { "boxes": [{ "mass": 0 }] } }], "objective": objective }),
+            "invalid_configuration",
+            Some(0),
+        ),
+        (
+            json!({ "candidates": [{ "scenario": { "boxes": vec![json!({}); 257] } }], "objective": objective }),
+            "limit_exceeded",
+            Some(0),
+        ),
+        (
+            json!({ "candidates": [many_boxes.clone(), many_boxes.clone(), many_boxes.clone(), many_boxes], "steps": 1000, "objective": objective }),
+            "limit_exceeded",
+            Some(3),
+        ),
+        (
+            json!({ "candidates": [{ "example": "missing" }], "objective": objective }),
+            "unknown_example",
+            Some(0),
+        ),
+        (
+            json!({ "candidates": [{ "scene": { "format": "flex-scene", "version": 9 } }], "objective": objective }),
+            "invalid_scene",
+            Some(0),
+        ),
+    ];
+    let before = call(&mut server, "sim_state", json!({}));
+    for (arguments, code, index) in cases {
+        let r = call(&mut server, "sim_evaluate", arguments.clone());
+        assert_eq!(r["isError"], true, "{arguments}");
+        let error = &r["structuredContent"]["error"];
+        assert_eq!(error["code"], code, "{arguments}: {error}");
+        assert_eq!(
+            error["data"]["candidate_index"].as_u64(),
+            index,
+            "{arguments}: {error}"
+        );
+        if code == "invalid_scene" {
+            assert!(
+                error["data"]["details"]["errors"]
+                    .as_array()
+                    .is_some_and(|e| !e.is_empty())
+            );
+        }
+    }
+    assert_eq!(call(&mut server, "sim_state", json!({})), before);
+}
+
+#[test]
+fn evaluate_leaves_the_server_world_and_recording_unchanged() {
+    let mut server = Server::new();
+    call(
+        &mut server,
+        "sim_create",
+        json!({ "seed": 7, "boxes": [{ "center": [1, 3, 0] }] }),
+    );
+    call(&mut server, "sim_step", json!({ "steps": 10 }));
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    call(&mut server, "sim_step", json!({ "steps": 5 }));
+    let before = call(&mut server, "sim_state", json!({}));
+    let r = evaluate(
+        &mut server,
+        json!({
+            "candidates": [{ "example": "box-rain" }, drop_from(4.0)],
+            "steps": 120,
+            "objective": { "metric": "max_penetration_m", "goal": "minimize" }
+        }),
+    );
+    assert_eq!(r["candidates"][0]["diagnostics"]["steps"], 120);
+    assert_eq!(call(&mut server, "sim_state", json!({})), before);
+    let failed = call(&mut server, "sim_evaluate", json!({ "candidates": [] }));
+    assert_eq!(failed["isError"], true);
+    let recording = call(&mut server, "sim_record", json!({ "action": "stop" }));
+    assert_eq!(recording["isError"], false, "{recording}");
+    let commands = recording["structuredContent"]["commands"]
+        .as_array()
+        .unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["name"], "sim_step");
+    assert_eq!(
+        recording["structuredContent"]["initial_scenario"]["seed"],
+        7
     );
 }

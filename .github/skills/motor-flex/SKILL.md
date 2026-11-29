@@ -34,7 +34,11 @@ recurso `flex://schemas/scene`, ejemplos en `flex://scenes/examples/{id}`) y
 devuelve `invalid_scene` con `data.errors` (código y puntero JSON); es solo
 headless.
 
-Flujo recomendado:
+Para comparar variantes de parámetros usa `sim_evaluate` (solo headless):
+hasta 16 candidatos (`scenario`, `scene` o `example`), `steps` ≤ 3.600 y
+`objective: {metric, goal}`; devuelve métricas, `score` y `ranking`
+deterministas sin tocar el mundo ni la grabación. Tú propones la siguiente
+iteración: la herramienta no optimiza.
 
 1. `sim_create` con el escenario completo (semilla, gravedad, suelo, cajas).
 2. `sim_step` con los pasos necesarios (60 pasos = 1 s). Lee

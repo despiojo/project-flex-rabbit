@@ -71,7 +71,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 | AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api` (`flex-plugin-api`), [ADR 0006](adr/0006-plugins-nativos.md); host headless, sin integrar en la aplicación ni en `flex-mcp` | 🚧 |
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | host WASM | ⏳ |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | API de controladores | ⏳ |
-| AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` | ⏳ |
+| AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
 | AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | `tools/list_changed` | ⏳ |
 
 ### Transversal
@@ -148,6 +148,22 @@ sandbox (AG-31), no hay carga dinámica ni herramientas MCP de plugins
 (AG-34), y falta integrarlo en la aplicación y en `flex-mcp`, por lo que
 sigue 🚧. Tests, ejemplo `box_rain` y medidas en
 [`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
+
+### Evaluación de candidatos (AG-33)
+
+`sim_evaluate` (solo headless) recibe de 1 a 16 candidatos (`scenario` de
+`sim_create`, `scene` flex-scene v1 o `example`), un número común de pasos
+(máx. 3.600) y un objetivo explícito `{metric, goal}`. Cada candidato se
+simula en una `Simulation` propia: el mundo del servidor y la grabación
+activa no cambian ni registran la llamada. Antes de simular se valida y
+construye todo; entradas no finitas, campos desconocidos, objetivos no
+admitidos y límites (256 cuerpos por candidato, Σ cuerpos×pasos ≤ 1.000.000)
+rechazan la llamada completa con `candidate_index`. La puntuación es el
+valor de una métrica existente; la clasificación es determinista (empates por
+índice, candidatos con fallo al final). No hay optimizador: el agente propone
+los candidatos y decide la siguiente iteración. Live responde
+`unsupported_live_tool`. Contrato y medidas en
+[`crates/agent/README.md`](../crates/agent/README.md).
 
 ### Recarga de archivos de escena (AG-21)
 

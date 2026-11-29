@@ -38,6 +38,7 @@ suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
 | `sim_contacts` | Contactos reales de Rapier del último paso (máx. 4.096). |
 | `sim_record` | Inicia o finaliza una grabación de comandos; empezar reconstruye el escenario base vigente. |
 | `sim_replay` | Reproduce una grabación compatible y devuelve estado final y hash FNV-1a de 64 bits. |
+| `sim_evaluate` | Evalúa candidatos en simulaciones aisladas y los clasifica por un objetivo explícito (solo headless). |
 
 `sim_state` informa pasos y segundos simulados en `diagnostics`. Las
 grabaciones incluyen la versión de `flex-physics`, limitan la secuencia a
@@ -49,7 +50,8 @@ determinismo entre plataformas o versiones.
 Los fallos de herramienta devuelven `isError: true` y
 `structuredContent.error.code`: `invalid_arguments`, `invalid_configuration`,
 `unknown_box`, `limit_exceeded`, `recording_invalidated`, `invalid_state`,
-`invalid_scene` o `unknown_example`.
+`invalid_scene` o `unknown_example` (`sim_evaluate` añade
+`unsupported_objective`).
 Si `sim_step` falla, el error incluye en `data` las métricas hasta el paso
 fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
 -32601, -32602).
@@ -86,6 +88,66 @@ siendo 1 y las grabaciones previas siguen siendo válidas. Un
 `sim_replay` exige exactamente una de las dos bases (`invalid_recording` si no).
 Live no lo admite (`unsupported_live_tool`): la aplicación todavía no renueva
 los IDs del inspector ni la galería para escenas recibidas por MCP.
+
+## Evaluación de candidatos (`sim_evaluate`, AG-33)
+
+Puntúa candidatos propuestos por el agente; no busca ni optimiza por sí
+mismo. Entrada:
+
+```json
+{
+  "candidates": [
+    { "label": "alta", "scenario": { "boxes": [{ "center": [0, 5, 0] }] } },
+    { "example": "stack" }
+  ],
+  "steps": 600,
+  "objective": { "metric": "max_penetration_m", "goal": "minimize" }
+}
+```
+
+- Cada candidato tiene exactamente uno de `scenario` (argumentos de
+  `sim_create`), `scene` (documento flex-scene v1) o `example`, y un `label`
+  opcional (≤ 64 caracteres). `steps` (predeterminado 600) es común.
+- Métricas: `max_penetration_m`, `max_abs_z_m` y `max_speed_mps` (las de
+  `sim_step` sobre toda la ejecución), `final_max_speed_mps` (velocidad
+  lineal máxima tras el último paso) y `final_max_center_y_m` (Y máxima de
+  los centros tras el último paso). `goal` es `minimize` o `maximize`.
+- `score` es el valor de la métrica elegida, o `null` si el candidato falla
+  (`status: "fault"`, con `error` y métricas hasta el fallo) o la métrica no
+  es finita (`status: "nonfinite_metric"`). `ranking` lista índices: primero
+  los puntuados por `score` (ascendente al minimizar, descendente al
+  maximizar), empates por índice; después los no puntuados por índice. Cada
+  candidato incluye `rank`; `best` es el primero puntuado o `null`.
+- La respuesta repite el objetivo y su regla, `steps`, `body_steps`
+  (Σ cuerpos×pasos), los límites y, por candidato (en el orden de entrada),
+  `index`, `label`, `bodies`, `metrics` y `diagnostics`.
+
+Límites: 1–16 candidatos, 1–3.600 pasos, 256 cuerpos por candidato y
+Σ cuerpos×pasos ≤ 1.000.000. Antes de simular se validan y construyen todos
+los candidatos; cualquier rechazo cancela la llamada entera sin trabajo:
+`limit_exceeded`, `invalid_arguments` (campos desconocidos, tipos, uno y solo
+uno de los orígenes), `unsupported_objective`, `invalid_configuration`
+(p. ej. gravedad `1e39`, que desborda f32 a infinito), `unknown_example` o
+`invalid_scene` (errores en `data.details.errors`). Los errores de un
+candidato llevan `data.candidate_index`.
+
+Aislamiento: cada candidato usa una `Simulation` nueva; el mundo del
+servidor, su escena base y la grabación activa no cambian, y la llamada no se
+graba ni la invalida. Live responde `unsupported_live_tool` y no la anuncia,
+porque bloquearía el bucle de frames.
+
+Medición (base `daed9c4` más este cambio, toolchain
+`1.99.1-x86_64-pc-windows-msvc`, `flex-mcp` release por stdio, tiempo total
+del proceso incluido el arranque, una ejecución en este equipo):
+
+| Caso | Σ cuerpos×pasos | Tiempo | Resultado |
+|------|-----------------|--------|-----------|
+| 1 candidato, rejilla de 256 cajas separadas, 3.600 pasos | 921.600 | 0,19 s | penetración 1,71e-3 m, se duerme |
+| 16 × `box-rain`, 1.300 pasos | 998.400 | 0,27 s | penetración 7,18e-4 m, idénticos |
+| 1 candidato, 256 cajas solapadas al inicio (restitución 0,9, sin fricción), 3.600 pasos | 921.600 | 1,32 s | `status: ok`, penetración 15.062 m y velocidad 400 m/s: el escenario explota y la métrica lo refleja |
+
+El peor caso medido está acotado en torno a 1,3 s; no se ha medido en otras
+máquinas ni con depuración.
 
 Medición (commit base `51584ef` más este cambio, toolchain
 `1.99.1-x86_64-pc-windows-msvc`, binario `flex-mcp` por stdio,
