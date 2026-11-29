@@ -1,3 +1,4 @@
+mod input;
 mod pacing;
 mod render;
 mod scene;
@@ -32,6 +33,7 @@ pub enum AppEvent {
 }
 
 struct App {
+    held_keys: input::HeldKeys,
     proxy: EventLoopProxy<AppEvent>,
     #[cfg(windows)]
     agent_pipe: Option<flex_agent::pipe::Listener>,
@@ -496,7 +498,7 @@ impl App {
             return;
         };
         let command = match key {
-            Key::Named(NamedKey::Space) => Some('p'),
+            Key::Named(NamedKey::Space) if !scene.has_controller() => Some('p'),
             Key::Character(c) if c.eq_ignore_ascii_case("p") => Some('p'),
             Key::Character(c) if c.eq_ignore_ascii_case("r") => Some('r'),
             Key::Character(c) if c.eq_ignore_ascii_case("s") => Some('s'),
@@ -614,7 +616,7 @@ impl ApplicationHandler<AppEvent> for App {
                     scene.set_profiling(self.start_tools);
                     scene.resume_clock(Instant::now());
                     eprintln!(
-                        "Controles: F1 herramientas, F2 medición 300 s, Espacio/P pausa, S paso en pausa, R reset, N añadir caja, Escape salir"
+                        "Controles: A/D o flechas mover jugador, Espacio saltar (sin jugador: pausa), P pausa, F1 herramientas, F2 medición 300 s, S paso en pausa, R reset, N añadir caja, Escape salir"
                     );
                 }
                 window.request_redraw();
@@ -717,9 +719,21 @@ impl ApplicationHandler<AppEvent> for App {
                 self.finish_pacing(Instant::now(), "window_closed");
                 event_loop.exit();
             }
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state.is_pressed() && !event.repeat =>
-            {
+            WindowEvent::Focused(false) => {
+                self.held_keys.clear();
+                if let Some(scene) = &mut self.scene {
+                    scene.set_player_input(self.held_keys.control_input());
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.held_keys
+                    .update(event.physical_key, event.state.is_pressed(), consumed);
+                if let Some(scene) = &mut self.scene {
+                    scene.set_player_input(self.held_keys.control_input());
+                }
+                if !event.state.is_pressed() || event.repeat {
+                    return;
+                }
                 if event.logical_key == Key::Named(NamedKey::F2) {
                     self.toggle_pacing(Instant::now());
                     window.request_redraw();
@@ -914,6 +928,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let mut app = App {
+        held_keys: input::HeldKeys::default(),
         proxy: event_loop.create_proxy(),
         #[cfg(windows)]
         agent_pipe,

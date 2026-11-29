@@ -67,12 +67,20 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\tools\
 
 La aplicación requiere Vulkan y muestra un error si no hay adaptador
 compatible; todavía no hay fallback DX12. F1 activa o desactiva el inspector;
-`--tools` lo activa al inicio. Espacio o P pausa/reanuda, S ejecuta un paso
+`--tools` lo activa al inicio. P pausa/reanuda (también Espacio en escenas sin
+jugador), S ejecuta un paso
 en pausa, R reinicia, N añade una caja y Escape cierra la ventana. F2 inicia
 una medición de 300 segundos de pacing y física; otra pulsación la interrumpe.
 Los informes JSON se guardan sin sobrescribir en `measurements` junto al
 ejecutable; `FLEX_MEASUREMENTS_DIR` permite elegir otro directorio. Los tiempos
 de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
+
+En escenas con jugador, A/D o flechas izquierda/derecha controlan el movimiento
+horizontal y Espacio salta al pulsarlo mientras está apoyado. Las teclas se
+mantienen hasta soltarlas; direcciones opuestas se cancelan y perder el foco
+borra la entrada. P, S, R y N conservan sus funciones de depuración. La entrada
+se aplica por paso físico, también en paso único; no por frame de render.
+El jugador se dibuja amarillo y las plataformas estáticas moradas.
 
 Con `--agent-pipe NAME` en la aplicación y en `flex-mcp`, `resources/read`
 expone `measurements://live/pacing` (snapshot F2 y último informe terminado,

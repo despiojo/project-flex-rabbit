@@ -5,7 +5,9 @@ use std::{
     time::Instant,
 };
 
-use flex_physics::{AxisLocks, BoxId, BoxProperties, BoxSpec, PhysicsError, Scenario, Simulation};
+use flex_physics::{
+    AxisLocks, BoxId, BoxProperties, BoxSpec, ControlInput, PhysicsError, Scenario, Simulation,
+};
 use flex_tools::{
     BodyLocks, Command, DebugDraw, EngineSnapshot, Metrics, Parameters, SelectedBody,
 };
@@ -21,6 +23,7 @@ const MAX_BOXES: usize = 64;
 /// Bridges the monotonic wall clock and physics without letting rendering mutate physics.
 pub struct PhysicalScene {
     simulation: Simulation,
+    player_input: ControlInput,
     last_tick: Option<Instant>,
     alpha: f32,
     parameters: Parameters,
@@ -63,6 +66,7 @@ impl PhysicalScene {
             .collect();
         Ok(Self {
             simulation,
+            player_input: ControlInput::default(),
             last_tick: None,
             alpha: 0.0,
             parameters,
@@ -89,6 +93,23 @@ impl PhysicalScene {
         self.simulation.is_paused()
     }
 
+    pub fn has_controller(&self) -> bool {
+        self.simulation.controller_state().is_some()
+    }
+
+    pub fn set_player_input(&mut self, input: ControlInput) {
+        self.player_input = input;
+    }
+
+    fn sync_player_input(&mut self) -> Result<(), String> {
+        if self.has_controller() {
+            self.simulation
+                .set_control_input(self.player_input)
+                .map_err(|error| format!("Fallo al aplicar la entrada del jugador: {error:?}"))?;
+        }
+        Ok(())
+    }
+
     pub fn uses_declarative_scene(&self) -> bool {
         self.declarative_floor
     }
@@ -102,6 +123,7 @@ impl PhysicalScene {
     }
 
     pub fn advance(&mut self, now: Instant) -> Result<(), String> {
+        self.sync_player_input()?;
         let elapsed = if self.is_paused() {
             0.0
         } else {
@@ -264,6 +286,7 @@ impl PhysicalScene {
         if !self.is_paused() {
             return Err("El paso único requiere pausa".into());
         }
+        self.sync_player_input()?;
         let started = self.measuring.then(Instant::now);
         self.simulation
             .single_step()
@@ -446,6 +469,10 @@ impl PhysicalScene {
                 "limit_exceeded",
                 "inspector body IDs exhausted",
             ));
+        }
+        if name == "sim_step" {
+            self.sync_player_input()
+                .map_err(|error| flex_agent::ToolError::new("invalid_state", error))?;
         }
         let started = (self.measuring && name == "sim_step").then(Instant::now);
         let steps_before = self.simulation.diagnostics().steps;
@@ -700,7 +727,12 @@ impl PhysicalScene {
     }
 
     pub fn poses(&self) -> Result<Vec<BoxPose>, String> {
-        self.simulation
+        let player = self
+            .simulation
+            .controller_state()
+            .map(|state| state.spec.body);
+        let mut poses = self
+            .simulation
             .box_ids()
             .map(|id| {
                 let state = self
@@ -718,9 +750,22 @@ impl PhysicalScene {
                     position: pose.translation,
                     rotation: pose.rotation,
                     half_extents: state.half_extents,
+                    color: (player == Some(id)).then_some(crate::render::PLAYER_COLOR),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, String>>()?;
+        poses.extend(
+            self.simulation
+                .platform_states()
+                .into_iter()
+                .map(|state| BoxPose {
+                    position: state.pose.translation,
+                    rotation: state.pose.rotation,
+                    half_extents: state.half_extents,
+                    color: Some(crate::render::PLATFORM_COLOR),
+                }),
+        );
+        Ok(poses)
     }
 
     pub fn floor_pose(&self) -> BoxPose {
@@ -729,6 +774,7 @@ impl PhysicalScene {
             position: floor.pose.translation,
             rotation: floor.pose.rotation,
             half_extents: floor.properties.half_extents,
+            color: None,
         }
     }
 }
@@ -953,6 +999,108 @@ mod tests {
     use super::*;
     use flex_physics::STEP_SECONDS;
     use std::time::Duration;
+
+    fn player_scene() -> PhysicalScene {
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.simulation = Simulation::new(Scenario {
+            gravity: [0.0; 3],
+            controller: Some(flex_physics::ControllerSpec::default()),
+            platforms: vec![flex_physics::PlatformSpec {
+                center: [3.0, 1.0, 0.0],
+                angle_z: 0.3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        scene
+    }
+
+    #[test]
+    fn player_input_precedes_every_fixed_step_in_a_frame() {
+        let start = Instant::now();
+        let mut scene = player_scene();
+        scene.set_player_input(ControlInput {
+            move_x: 1.0,
+            jump: false,
+        });
+        scene.resume_clock(start);
+        scene
+            .advance(start + Duration::from_secs_f64(STEP_SECONDS * 3.1))
+            .unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 3);
+        let state = scene.simulation.box_state(BoxId::from_index(0)).unwrap();
+        assert!((state.linear_velocity[0] - 15.0 * STEP_SECONDS as f32 * 3.0).abs() < 1e-5);
+        assert!(state.pose.translation[0] > state.previous_pose.translation[0]);
+        let drawn = scene.poses().unwrap()[0].position[0];
+        assert!(drawn > state.previous_pose.translation[0] && drawn < state.pose.translation[0]);
+    }
+
+    #[test]
+    fn paused_manual_and_live_steps_use_latest_player_input() {
+        let now = Instant::now();
+        let mut scene = player_scene();
+        scene.set_paused(true, now);
+        scene.set_player_input(ControlInput {
+            move_x: 1.0,
+            jump: false,
+        });
+        scene.advance(now + Duration::from_secs(10)).unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 0);
+        scene.single_step().unwrap();
+        assert!(
+            scene
+                .simulation
+                .box_state(BoxId::from_index(0))
+                .unwrap()
+                .linear_velocity[0]
+                > 0.0
+        );
+        scene.set_player_input(ControlInput {
+            move_x: -1.0,
+            jump: false,
+        });
+        scene
+            .apply_agent("sim_step", serde_json::json!({"steps": 2}), now)
+            .unwrap();
+        assert!(
+            scene
+                .simulation
+                .box_state(BoxId::from_index(0))
+                .unwrap()
+                .linear_velocity[0]
+                < 0.0
+        );
+        assert!(scene.is_paused());
+        scene.set_player_input(ControlInput::default());
+        scene.single_step().unwrap();
+        assert!(
+            scene
+                .simulation
+                .box_state(BoxId::from_index(0))
+                .unwrap()
+                .linear_velocity[0]
+                .abs()
+                < 1e-5
+        );
+    }
+
+    #[test]
+    fn render_poses_include_static_platform_and_identify_player() {
+        let scene = player_scene();
+        let poses = scene.poses().unwrap();
+        assert_eq!(poses.len(), 2);
+        assert_eq!(poses[0].color, Some(crate::render::PLAYER_COLOR));
+        let platform = scene.simulation.platform_states()[0];
+        assert_eq!(poses[1].position, platform.pose.translation);
+        assert_eq!(poses[1].rotation, platform.pose.rotation);
+        assert_eq!(poses[1].half_extents, platform.half_extents);
+        assert_eq!(poses[1].color, Some(crate::render::PLATFORM_COLOR));
+        assert_eq!(
+            PhysicalScene::new().unwrap().poses().unwrap()[0].color,
+            None
+        );
+    }
 
     #[test]
     fn file_load_is_transactional_preserves_pause_and_restarts_last_valid_document() {
