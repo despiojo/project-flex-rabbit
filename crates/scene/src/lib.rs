@@ -6,8 +6,8 @@
 //! file I/O (the `flex-scene` binary reads only the path it is given).
 
 use flex_physics::{
-    Articulation, AxisLocks, BoxId, BoxSpec, JointBody, JointKind, JointSpec,
-    MAX_SOLVER_ITERATIONS, MIN_JOINT_AXIS_LENGTH, Scenario, Simulation,
+    Articulation, AxisLocks, BoxId, BoxSpec, ControllerSpec, JointBody, JointKind, JointSpec,
+    MAX_SOLVER_ITERATIONS, MIN_JOINT_AXIS_LENGTH, PlatformSpec, Scenario, Simulation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,6 +62,12 @@ pub const EXAMPLES: &[Example] = &[
         description: "48 cajas en una cuadricula: carga comparativa, no un benchmark. F2 mide CPU y pacing.",
         source: include_str!("../../../schemas/examples/box-rain.scene.json"),
     },
+    Example {
+        id: "prototype-level",
+        label: "Primer nivel jugable",
+        description: "Jugador, caja empujable y cuatro plataformas sobre un foso. Saltos hasta la meta.",
+        source: include_str!("../../../schemas/examples/prototype-level.scene.json"),
+    },
 ];
 
 pub const FORMAT: &str = "flex-scene";
@@ -69,6 +75,7 @@ pub const VERSION: u64 = 1;
 pub const MAX_SCENE_BYTES: usize = 1024 * 1024;
 pub const MAX_BODIES: usize = 1_000;
 pub const MAX_JOINTS: usize = 1_000;
+pub const MAX_PLATFORMS: usize = 1_000;
 pub const MAX_NAME_CHARS: usize = 128;
 pub const MAX_ID_CHARS: usize = 64;
 /// At most this many errors are reported; validation stops afterwards.
@@ -130,9 +137,63 @@ pub struct Scene {
     joint_ids: Vec<Option<String>>,
     scenario: Scenario,
     articulation: Articulation,
+    gameplay: Option<Gameplay>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Playing,
+    Won,
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Goal {
+    #[serde(deserialize_with = "lossy3")]
+    pub center: [f32; 3],
+    #[serde(deserialize_with = "lossy3")]
+    pub half_extents: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gameplay {
+    player: BoxId,
+    pub goal: Goal,
+    pub kill_y: f32,
+}
+
+impl Gameplay {
+    /// Evaluates the current player center without advancing or mutating physics.
+    /// Loss takes precedence over a goal overlapping the kill plane.
+    ///
+    /// # Panics
+    /// The simulation must contain the scene's player body (normally `Scene::build`).
+    pub fn evaluate(&self, simulation: &Simulation) -> Outcome {
+        let center = simulation
+            .box_state(self.player)
+            .expect("gameplay requires the scene's player body")
+            .pose
+            .translation;
+        if center[1] < self.kill_y {
+            Outcome::Lost
+        } else if (0..3)
+            .all(|i| (center[i] - self.goal.center[i]).abs() <= self.goal.half_extents[i])
+        {
+            Outcome::Won
+        } else {
+            Outcome::Playing
+        }
+    }
 }
 
 impl Scene {
+    pub fn player(&self) -> Option<BoxId> {
+        self.scenario.controller.map(|controller| controller.body)
+    }
+    pub fn gameplay(&self) -> Option<&Gameplay> {
+        self.gameplay.as_ref()
+    }
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -196,6 +257,80 @@ struct SceneFile {
     bodies: Vec<BodyDef>,
     #[serde(default)]
     joints: Vec<JointDef>,
+    #[serde(default)]
+    platforms: Vec<PlatformDef>,
+    #[serde(default)]
+    player: Option<PlayerDef>,
+    #[serde(default)]
+    gameplay: Option<GameplayDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PlatformDef {
+    id: Option<String>,
+    #[serde(deserialize_with = "lossy3")]
+    center: [f32; 3],
+    #[serde(deserialize_with = "lossy3")]
+    half_extents: [f32; 3],
+    #[serde(deserialize_with = "lossy")]
+    angle_z: f32,
+    #[serde(deserialize_with = "lossy")]
+    friction: f32,
+    #[serde(deserialize_with = "lossy")]
+    restitution: f32,
+}
+
+impl Default for PlatformDef {
+    fn default() -> Self {
+        let p = PlatformSpec::default();
+        Self {
+            id: None,
+            center: p.center,
+            half_extents: p.half_extents,
+            angle_z: p.angle_z,
+            friction: p.friction,
+            restitution: p.restitution,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PlayerDef {
+    body: Option<String>,
+    #[serde(deserialize_with = "lossy")]
+    max_speed: f32,
+    #[serde(deserialize_with = "lossy")]
+    acceleration: f32,
+    #[serde(deserialize_with = "lossy")]
+    air_acceleration: f32,
+    #[serde(deserialize_with = "lossy")]
+    jump_speed: f32,
+    #[serde(deserialize_with = "lossy")]
+    ground_normal_min_y: f32,
+}
+
+impl Default for PlayerDef {
+    fn default() -> Self {
+        let c = ControllerSpec::default();
+        Self {
+            body: None,
+            max_speed: c.max_speed,
+            acceleration: c.acceleration,
+            air_acceleration: c.air_acceleration,
+            jump_speed: c.jump_speed,
+            ground_normal_min_y: c.ground_normal_min_y,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GameplayDef {
+    goal: Goal,
+    #[serde(deserialize_with = "lossy")]
+    kill_y: f32,
 }
 
 #[derive(Deserialize)]
@@ -499,7 +634,17 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
             format!("at most {MAX_JOINTS} joints"),
         );
     }
-    if file.bodies.len() > MAX_BODIES || file.joints.len() > MAX_JOINTS {
+    if file.platforms.len() > MAX_PLATFORMS {
+        e.push(
+            ErrorCode::LimitExceeded,
+            "/platforms",
+            format!("at most {MAX_PLATFORMS} platforms"),
+        );
+    }
+    if file.bodies.len() > MAX_BODIES
+        || file.joints.len() > MAX_JOINTS
+        || file.platforms.len() > MAX_PLATFORMS
+    {
         return Err(e.0);
     }
 
@@ -666,6 +811,81 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
         }
     }
 
+    let mut platforms = Vec::with_capacity(file.platforms.len());
+    for (i, platform) in file.platforms.iter().enumerate() {
+        let p = |field: &str| format!("/platforms/{i}/{field}");
+        declare(&mut e, &platform.id, p("id"), false);
+        e.finite(&platform.center, &p("center"));
+        e.positive3(&platform.half_extents, p("half_extents"));
+        e.finite(&[platform.angle_z], &p("angle_z"));
+        e.non_negative(platform.friction, p("friction"));
+        e.unit_interval(platform.restitution, p("restitution"));
+        platforms.push(PlatformSpec {
+            center: platform.center,
+            half_extents: platform.half_extents,
+            angle_z: platform.angle_z,
+            friction: platform.friction,
+            restitution: platform.restitution,
+        });
+    }
+    let controller = file.player.as_ref().and_then(|player| {
+        for (field, value) in [
+            ("max_speed", player.max_speed),
+            ("acceleration", player.acceleration),
+            ("air_acceleration", player.air_acceleration),
+            ("jump_speed", player.jump_speed),
+        ] {
+            e.non_negative(value, format!("/player/{field}"));
+        }
+        e.unit_interval(
+            player.ground_normal_min_y,
+            "/player/ground_normal_min_y".into(),
+        );
+        let body = match &player.body {
+            None => {
+                e.push(ErrorCode::InvalidId, "/player/body", "body is required");
+                None
+            }
+            Some(id) => match body_index.get(id) {
+                Some(&index) if valid_id(id) && id != WORLD => Some(BoxId::from_index(index)),
+                _ => {
+                    e.push(
+                        ErrorCode::UnknownBody,
+                        "/player/body",
+                        format!("no body with id \"{id}\""),
+                    );
+                    None
+                }
+            },
+        }?;
+        Some(ControllerSpec {
+            body,
+            max_speed: player.max_speed,
+            acceleration: player.acceleration,
+            air_acceleration: player.air_acceleration,
+            jump_speed: player.jump_speed,
+            ground_normal_min_y: player.ground_normal_min_y,
+        })
+    });
+    let gameplay = file.gameplay.and_then(|gameplay| {
+        e.finite(&gameplay.goal.center, "/gameplay/goal/center");
+        e.positive3(
+            &gameplay.goal.half_extents,
+            "/gameplay/goal/half_extents".into(),
+        );
+        e.finite(&[gameplay.kill_y], "/gameplay/kill_y");
+        e.check(
+            controller.is_some(),
+            "/gameplay",
+            "gameplay requires a valid player",
+        );
+        controller.map(|controller| Gameplay {
+            player: controller.body,
+            goal: gameplay.goal,
+            kill_y: gameplay.kill_y,
+        })
+    });
+
     if !e.0.is_empty() {
         return Err(e.0);
     }
@@ -681,9 +901,10 @@ fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
             floor_restitution: file.floor.restitution,
             solver_iterations: file.world.solver_iterations,
             boxes,
-            platforms: Vec::new(),
-            controller: None,
+            platforms,
+            controller,
         },
         articulation: Articulation { box_locks, joints },
+        gameplay,
     })
 }

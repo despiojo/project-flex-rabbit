@@ -1,7 +1,8 @@
 use flex_physics::{
-    Articulation, AxisLocks, BoxId, BoxSpec, JointBody, JointKind, JointSpec, Scenario,
+    Articulation, AxisLocks, BoxId, BoxSpec, ControlInput, ControllerSpec, JointBody, JointKind,
+    JointSpec, PlatformSpec, Scenario,
 };
-use flex_scene::{ErrorCode, MAX_SCENE_BYTES, SCHEMA, parse};
+use flex_scene::{ErrorCode, MAX_SCENE_BYTES, Outcome, SCHEMA, parse};
 use serde_json::{Value, json};
 
 const DEFAULT: &str = include_str!("../../../schemas/examples/default.scene.json");
@@ -320,4 +321,255 @@ fn size_and_count_limits_are_enforced() {
         errors(&doc),
         [(ErrorCode::LimitExceeded, "/bodies".to_string())]
     );
+}
+
+#[test]
+fn platforms_and_player_map_defaults_and_explicit_parameters() {
+    let doc = scene(json!({
+        "bodies": [{"id": "a"}, {"id": "b"}],
+        "platforms": [{}, {"id": "ledge", "center": [2, 3, 0],
+            "half_extents": [2, 0.1, 1], "angle_z": 0.2, "friction": 0.9, "restitution": 0.3}],
+        "player": {"body": "b"}
+    }));
+    assert!(schema_accepts(&doc));
+    let s = parse(doc.to_string().as_bytes()).unwrap();
+    assert_eq!(s.player(), Some(BoxId::from_index(1)));
+    assert!(s.gameplay().is_none());
+    assert_eq!(
+        s.scenario().controller,
+        Some(ControllerSpec {
+            body: BoxId::from_index(1),
+            ..ControllerSpec::default()
+        })
+    );
+    assert_eq!(
+        s.scenario().platforms,
+        [
+            PlatformSpec::default(),
+            PlatformSpec {
+                center: [2.0, 3.0, 0.0],
+                half_extents: [2.0, 0.1, 1.0],
+                angle_z: 0.2,
+                friction: 0.9,
+                restitution: 0.3
+            }
+        ]
+    );
+    let mut doc = doc;
+    doc["player"] = json!({"body": "a", "max_speed": 3, "acceleration": 20,
+        "air_acceleration": 8, "jump_speed": 4, "ground_normal_min_y": 0.5});
+    let s = parse(doc.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        s.scenario().controller,
+        Some(ControllerSpec {
+            body: BoxId::from_index(0),
+            max_speed: 3.0,
+            acceleration: 20.0,
+            air_acceleration: 8.0,
+            jump_speed: 4.0,
+            ground_normal_min_y: 0.5,
+        })
+    );
+    assert_eq!(s.build().unwrap().platform_states().len(), 2);
+}
+
+#[test]
+fn gameplay_validation_reports_precise_paths() {
+    for (extra, code, path) in [
+        (
+            json!({"player": {"body": "ghost"}}),
+            ErrorCode::UnknownBody,
+            "/player/body",
+        ),
+        (
+            json!({"platforms": [{"id": "ledge"}], "player": {"body": "ledge"}}),
+            ErrorCode::UnknownBody,
+            "/player/body",
+        ),
+        (
+            json!({"player": {"body": "world"}}),
+            ErrorCode::UnknownBody,
+            "/player/body",
+        ),
+        (json!({"player": {}}), ErrorCode::InvalidId, "/player/body"),
+        (
+            json!({"platforms": [{"half_extents": [1, 0, 1]}]}),
+            ErrorCode::InvalidValue,
+            "/platforms/0/half_extents",
+        ),
+        (
+            json!({"platforms": [{"center": [1e39, 0, 0]}]}),
+            ErrorCode::InvalidValue,
+            "/platforms/0/center",
+        ),
+        (
+            json!({"platforms": [{"friction": -1}]}),
+            ErrorCode::InvalidValue,
+            "/platforms/0/friction",
+        ),
+        (
+            json!({"platforms": [{"restitution": 2}]}),
+            ErrorCode::InvalidValue,
+            "/platforms/0/restitution",
+        ),
+        (
+            json!({"platforms": [{"id": "a"}]}),
+            ErrorCode::DuplicateId,
+            "/platforms/0/id",
+        ),
+        (
+            json!({"platforms": [{"id": "world"}]}),
+            ErrorCode::ReservedId,
+            "/platforms/0/id",
+        ),
+        (
+            json!({"player": {"body": "a", "acceleration": -1}}),
+            ErrorCode::InvalidValue,
+            "/player/acceleration",
+        ),
+        (
+            json!({"player": {"body": "a", "jump_speed": 1e39}}),
+            ErrorCode::InvalidValue,
+            "/player/jump_speed",
+        ),
+        (
+            json!({"player": {"body": "a", "ground_normal_min_y": 1.1}}),
+            ErrorCode::InvalidValue,
+            "/player/ground_normal_min_y",
+        ),
+        (
+            json!({"gameplay": {"goal": {"center": [0, 0, 0], "half_extents": [1, 1, 1]}, "kill_y": -3}}),
+            ErrorCode::InvalidValue,
+            "/gameplay",
+        ),
+        (
+            json!({"player": {"body": "a"}, "gameplay": {"goal": {"center": [0, 0, 0], "half_extents": [0, 1, 1]}, "kill_y": -3}}),
+            ErrorCode::InvalidValue,
+            "/gameplay/goal/half_extents",
+        ),
+        (
+            json!({"player": {"body": "a"}, "gameplay": {"goal": {"center": [0, 0, 0], "half_extents": [1, 1, 1]}, "kill_y": 1e39}}),
+            ErrorCode::InvalidValue,
+            "/gameplay/kill_y",
+        ),
+    ] {
+        let mut doc = scene(json!({"bodies": [{"id": "a"}]}));
+        doc.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert!(errors(&doc).contains(&(code, path.into())), "{doc}");
+    }
+    let doc = scene(json!({"platforms": vec![json!({}); 1001]}));
+    assert!(!schema_accepts(&doc));
+    assert_eq!(
+        errors(&doc),
+        [(ErrorCode::LimitExceeded, "/platforms".into())]
+    );
+}
+
+#[test]
+fn gameplay_is_pure_and_uses_center_boundaries_with_loss_precedence() {
+    for (center, kill_y, outcome) in [
+        ([1.0, 1.0, 1.0], -3.0, Outcome::Won),
+        ([1.01, 0.0, 0.0], -3.0, Outcome::Playing),
+        ([0.0, 0.0, 1.01], -3.0, Outcome::Playing),
+        ([0.0, -1.0, 0.0], -1.0, Outcome::Won),
+        ([0.0, -1.01, 0.0], -1.0, Outcome::Lost),
+        ([0.0, 0.0, 0.0], 0.1, Outcome::Lost),
+    ] {
+        let doc = scene(json!({"bodies": [{"id": "a", "center": center}],
+            "player": {"body": "a"}, "gameplay": {"goal": {
+                "center": [0, 0, 0], "half_extents": [1, 1, 1]}, "kill_y": kill_y}}));
+        assert!(schema_accepts(&doc));
+        let s = parse(doc.to_string().as_bytes()).unwrap();
+        let sim = s.build().unwrap();
+        let before = sim.box_state(s.player().unwrap()).unwrap();
+        assert_eq!(s.gameplay().unwrap().evaluate(&sim), outcome);
+        assert_eq!(sim.box_state(s.player().unwrap()).unwrap(), before);
+        assert_eq!(s.gameplay().unwrap().evaluate(&sim), outcome);
+    }
+}
+
+#[test]
+fn prototype_level_script_wins_idle_plays_and_walking_falls() {
+    let source = flex_scene::EXAMPLES
+        .iter()
+        .find(|e| e.id == "prototype-level")
+        .unwrap()
+        .source;
+    let scene = parse(source.as_bytes()).unwrap();
+    let gameplay = scene.gameplay().unwrap();
+    let mut idle = scene.build().unwrap();
+    for _ in 0..600 {
+        idle.advance_steps(1).unwrap();
+        assert_eq!(gameplay.evaluate(&idle), Outcome::Playing);
+    }
+    let mut walking = scene.build().unwrap();
+    let mut lost = false;
+    for step in 0..600 {
+        walking
+            .set_control_input(ControlInput {
+                move_x: -1.0,
+                jump: false,
+            })
+            .unwrap();
+        walking.advance_steps(1).unwrap();
+        if gameplay.evaluate(&walking) == Outcome::Lost {
+            println!("lost_step={}", step + 1);
+            lost = true;
+            break;
+        }
+    }
+    assert!(lost, "walking without jumps must fall into the pit");
+    let mut sim = scene.build().unwrap();
+    let (mut max_speed, mut abs_z) = (0.0_f32, 0.0_f32);
+    for step in 0..360 {
+        sim.set_control_input(ControlInput {
+            move_x: if (30..78).contains(&step) || (110..155).contains(&step) || step >= 180 {
+                1.0
+            } else {
+                0.0
+            },
+            jump: [48, 115, 185].contains(&step),
+        })
+        .unwrap();
+        sim.advance_steps(1).unwrap();
+        let player = sim.box_state(scene.player().unwrap()).unwrap();
+        let [x, y, _] = player.pose.translation;
+        assert!(
+            x - 0.3 >= -7.11 && x + 0.3 <= 7.11,
+            "camera X at step {step}"
+        );
+        assert!(y - 0.5 >= -2.0 && y + 0.5 <= 6.0, "camera Y at step {step}");
+        for id in sim.box_ids() {
+            let state = sim.box_state(id).unwrap();
+            assert!(state.pose.translation.iter().all(|v| v.is_finite()));
+            let speed = state
+                .linear_velocity
+                .iter()
+                .map(|v| v * v)
+                .sum::<f32>()
+                .sqrt();
+            assert!(speed.is_finite() && speed <= 50.0);
+            max_speed = max_speed.max(speed);
+            abs_z = abs_z.max(state.pose.translation[2].abs());
+        }
+        assert!(abs_z <= 0.001);
+        assert!(sim.diagnostics().fault.is_none());
+        match gameplay.evaluate(&sim) {
+            Outcome::Won => {
+                assert_eq!(sim.controller_state().unwrap().jumps, 3);
+                println!(
+                    "won_step={} center={:?} jumps={} max_speed_mps={max_speed:.6} max_abs_z_m={abs_z:.9}",
+                    step + 1,
+                    player.pose.translation,
+                    sim.controller_state().unwrap().jumps
+                );
+                return;
+            }
+            Outcome::Lost => panic!("lost at step {step}: {:?}", player.pose.translation),
+            Outcome::Playing => {}
+        }
+    }
+    panic!("script did not reach the goal");
 }
