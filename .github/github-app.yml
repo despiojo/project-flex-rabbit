@@ -1,0 +1,5 @@
+scripts:
+  - name: Run
+    command: cargo +1.99.1-x86_64-pc-windows-msvc run --locked
+  - name: Run with inspector
+    command: cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --tools
