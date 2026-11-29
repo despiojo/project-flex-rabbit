@@ -7,13 +7,36 @@ description: Preparar, validar y experimentar con el motor project-flex-rabbit. 
 
 ## 1. Preparar el entorno
 
-1. Comprueba `third_party\rapier`. Si no existe, sigue la sección *Física* de
-   `README.md`: clona `v0.36.1`, verifica el commit
-   `3406750a38286a0d3c7d0f4be2f9d53153e81d90` y aplica
-   `friction-harness\solver-final.patch`. Sin el parche la fricción en el
-   plano XY es incorrecta (issue Rapier #1047).
-2. Usa siempre `cargo +1.99.1-x86_64-pc-windows-msvc ... --locked` y
+1. Solo si la tarea necesita compilar o ejecutar código que depende de Rapier,
+   prepara el fork desde la raíz del worktree:
+
+   ```powershell
+   & .\.github\skills\motor-flex\scripts\prepare-rapier.ps1
+   ```
+
+   La primera ejecución descarga `v0.36.1` en una caché bare independiente
+   bajo `%LOCALAPPDATA%\project-flex-rabbit`; las siguientes copian sus
+   objetos sin red a `third_party\rapier` de cada worktree y aplican el parche
+   propio de ese worktree. No comparten archivos mutables ni enlaces duros.
+   La caché se publica solo después de comprobar el commit y no se modifica
+   después; las descargas concurrentes usan directorios temporales separados.
+   Sin `LOCALAPPDATA`, usa los comandos de *Física* de `README.md`.
+2. El script reutiliza un checkout existente sin modificarlo. Verifica la base
+   `3406750a38286a0d3c7d0f4be2f9d53153e81d90` y comprueba que los hunks de
+   `friction-harness\solver-final.patch` puedan revertirse. Muestra el estado
+   de Git: esa comprobación no descarta otros cambios, incluidos archivos sin
+   seguimiento; examínalos antes de usar el fork para mediciones. Ante una
+   caché, checkout o parche inválido, detente y examina el error; no borres ni
+   sobrescribas trabajo ajeno. Sin el parche la fricción en el plano XY es
+   incorrecta (issue Rapier #1047).
+3. Usa siempre `cargo +1.99.1-x86_64-pc-windows-msvc ... --locked` y
    `--manifest-path` del crate afectado.
+
+Para comprobar cambios en el preparador, con la caché ya creada:
+
+```powershell
+& .\.github\skills\motor-flex\scripts\test-prepare-rapier.ps1 -SourceCache "$env:LOCALAPPDATA\project-flex-rabbit\rapier-v0.36.1.git"
+```
 
 ## 2. Validar un cambio
 
@@ -23,6 +46,17 @@ description: Preparar, validar y experimentar con el motor project-flex-rabbit. 
 | `crates\agent` | `test --manifest-path crates\agent\Cargo.toml` |
 | `crates\tools` | `test --manifest-path crates\tools\Cargo.toml` (`--features integration` requiere Vulkan) |
 | `src\` | `test` en la raíz (requiere Vulkan para ejecutar la app) |
+
+Las pruebas live reales de captura, mediciones y recarga de escenas están
+ignoradas por defecto. Si el cambio las afecta y hay Vulkan y escritorio
+interactivo disponibles, ejecuta además:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture -- --ignored --test-threads=1
+```
+
+Si no están disponibles, indica que esas pruebas no se ejecutaron; las
+pruebas headless no demuestran el comportamiento de la ventana.
 
 ## 3. Experimentar con el servidor MCP `flex-motor`
 
