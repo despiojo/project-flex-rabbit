@@ -6,6 +6,10 @@
 use rapier3d::parry::utils::PoseOpt;
 use rapier3d::prelude::*;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Process-unique identity of each `Simulation`, preserved across `reset`.
+static NEXT_SIMULATION_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
 pub const STEP_SECONDS: f64 = 1.0 / 60.0;
 pub const MAX_FRAME_STEPS: u32 = 8;
@@ -122,6 +126,17 @@ impl Default for Scenario {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BoxId(usize);
 
+impl BoxId {
+    /// Boxes are numbered densely in insertion order: scenario boxes first,
+    /// then runtime-added boxes. Unknown indices are rejected with `UnknownBox`.
+    pub const fn from_index(index: usize) -> Self {
+        Self(index)
+    }
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxState {
     pub previous_pose: Pose,
@@ -166,6 +181,10 @@ pub struct BoxProperties {
 }
 
 /// `true` locks the corresponding world-space axis.
+///
+/// The default locks Z translation, which makes impulse joints unstable in
+/// measured runs (anchor separation up to 1.466 m and 345 m/s within 300
+/// steps for a two-link chain); see `JointSpec` and the crate README.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AxisLocks {
     pub translation: [bool; 3],
@@ -204,6 +223,69 @@ pub struct DebugContact {
     pub point1: [f32; 3],
     pub point2: [f32; 3],
     pub signed_distance: f32,
+}
+
+/// Minimum length accepted for a revolute axis before normalization.
+pub const MIN_JOINT_AXIS_LENGTH: f32 = 1e-6;
+
+/// Joint endpoint. `World` is a fixed frame at the origin with identity rotation,
+/// independent of the floor, so anchors and axes on it are in world space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JointBody {
+    World,
+    Box(BoxId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointKind {
+    /// One free rotation about `local_axis1` (in body1's frame) aligned with
+    /// `local_axis2` (in body2's frame). Axes are normalized; their tangent
+    /// frames are completed deterministically by Rapier.
+    Revolute {
+        local_axis1: [f32; 3],
+        local_axis2: [f32; 3],
+    },
+    /// Shared anchor point with free relative rotation; body axis locks still apply.
+    Spherical,
+}
+
+/// Rapier impulse joint between two distinct endpoints, with anchors in
+/// each endpoint's local frame. Limits and motors are not exposed.
+///
+/// **Known limit:** joined boxes that keep the default Z-translation lock
+/// (`AxisLocks::default`) were measured to diverge (two-link chain: 1.466 m
+/// anchor separation and 345 m/s within 300 steps; a single box hung from
+/// `World`: 40.7 mm in 1,200 steps). Unlocking translation and locking only
+/// X/Y rotation kept the same chain within 0.28 mm over 1,200 steps. This is
+/// not rejected because other combinations were not measured and locks can
+/// change after creation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointSpec {
+    pub body1: JointBody,
+    pub body2: JointBody,
+    pub local_anchor1: [f32; 3],
+    pub local_anchor2: [f32; 3],
+    pub kind: JointKind,
+    /// Whether colliders of the two joined bodies may still collide.
+    pub contacts_enabled: bool,
+}
+
+/// Valid only for the simulation instance and reset epoch that created it;
+/// ids from another `Simulation` are rejected even when handles coincide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct JointId {
+    instance: u64,
+    handle: ImpulseJointHandle,
+    epoch: u64,
+}
+
+/// Construction-time articulation reproduced by every reset: box axis locks
+/// are applied in order, then joints are inserted in order. Box ids refer to
+/// the scenario's boxes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Articulation {
+    pub box_locks: Vec<(BoxId, AxisLocks)>,
+    pub joints: Vec<JointSpec>,
 }
 
 /// Joint anchors transformed into world space.
@@ -248,8 +330,15 @@ struct BoxEntry {
 
 pub struct Simulation {
     scenario: Scenario,
+    articulation: Articulation,
     world: PhysicsWorld,
     boxes: Vec<BoxEntry>,
+    /// Lazily created fixed body without collider for `JointBody::World`.
+    world_anchor: Option<RigidBodyHandle>,
+    /// Live joints in insertion order.
+    joints: Vec<(ImpulseJointHandle, JointSpec)>,
+    instance: u64,
+    epoch: u64,
     floor_body: RigidBodyHandle,
     floor_collider: ColliderHandle,
     floor_half_extents: [f32; 3],
@@ -326,8 +415,13 @@ impl Simulation {
         let mut sim = Self {
             floor_half_extents: scenario.floor_half_extents,
             scenario,
+            articulation: Articulation::default(),
             world,
             boxes: Vec::new(),
+            world_anchor: None,
+            joints: Vec::new(),
+            instance: NEXT_SIMULATION_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            epoch: 0,
             floor_body,
             floor_collider,
             steps: 0,
@@ -345,8 +439,28 @@ impl Simulation {
         Ok(sim)
     }
 
+    /// Builds the scenario, then applies the articulation; any invalid entry
+    /// rejects the whole construction. Reset reproduces both.
+    pub fn with_articulation(
+        scenario: Scenario,
+        articulation: Articulation,
+    ) -> Result<Self, PhysicsError> {
+        let mut sim = Self::new(scenario)?;
+        for &(id, locks) in &articulation.box_locks {
+            sim.set_box_locks(id, locks)?;
+        }
+        for spec in &articulation.joints {
+            sim.add_joint(*spec)?;
+        }
+        sim.articulation = articulation;
+        Ok(sim)
+    }
+
     pub fn scenario(&self) -> &Scenario {
         &self.scenario
+    }
+    pub fn articulation(&self) -> &Articulation {
+        &self.articulation
     }
     pub fn box_ids(&self) -> impl Iterator<Item = BoxId> + '_ {
         (0..self.boxes.len()).map(BoxId)
@@ -542,11 +656,126 @@ impl Simulation {
         Ok(())
     }
 
-    /// Rebuilds the entire solver and scenario; runtime-added boxes are discarded.
+    /// Rebuilds the entire solver, scenario and construction articulation.
+    /// Runtime-added boxes and joints and runtime lock changes are discarded,
+    /// and every previously issued `JointId` becomes stale. The instance
+    /// identity is kept, so ids from other simulations stay foreign.
     pub fn reset(&mut self) {
         let paused = self.paused;
-        *self = Self::new(self.scenario.clone()).expect("validated scenario");
+        let instance = self.instance;
+        let epoch = self.epoch + 1;
+        *self = Self::with_articulation(self.scenario.clone(), self.articulation.clone())
+            .expect("validated articulation");
         self.paused = paused;
+        self.instance = instance;
+        self.epoch = epoch;
+    }
+
+    fn joint_endpoint(&self, body: JointBody) -> Result<Option<RigidBodyHandle>, PhysicsError> {
+        match body {
+            JointBody::World => Ok(None),
+            JointBody::Box(id) => Ok(Some(
+                self.boxes.get(id.0).ok_or(PhysicsError::UnknownBox)?.body,
+            )),
+        }
+    }
+
+    /// Validates everything before mutating; on error the world is unchanged.
+    /// Unknown boxes return `UnknownBox`; self-joints, non-finite anchors and
+    /// degenerate or non-finite axes return `InvalidJoint`. Boxes keeping the
+    /// default Z-translation lock are accepted but were measured to diverge;
+    /// see `JointSpec`.
+    pub fn add_joint(&mut self, spec: JointSpec) -> Result<JointId, PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        let b1 = self.joint_endpoint(spec.body1)?;
+        let b2 = self.joint_endpoint(spec.body2)?;
+        if spec.body1 == spec.body2
+            || !spec
+                .local_anchor1
+                .iter()
+                .chain(&spec.local_anchor2)
+                .all(|v| v.is_finite())
+        {
+            return Err(PhysicsError::InvalidJoint);
+        }
+        let mut joint: GenericJoint = match spec.kind {
+            JointKind::Revolute {
+                local_axis1,
+                local_axis2,
+            } => {
+                let unit = |a: [f32; 3]| {
+                    let a = vector(a);
+                    let length = a.length();
+                    (a.is_finite() && length.is_finite() && length >= MIN_JOINT_AXIS_LENGTH)
+                        .then(|| a / length)
+                        .ok_or(PhysicsError::InvalidJoint)
+                };
+                let (axis1, axis2) = (unit(local_axis1)?, unit(local_axis2)?);
+                let mut joint: GenericJoint = RevoluteJointBuilder::new(axis1).into();
+                joint.set_local_axis2(axis2);
+                joint
+            }
+            JointKind::Spherical => SphericalJointBuilder::new().into(),
+        };
+        joint
+            .set_local_anchor1(vector(spec.local_anchor1))
+            .set_local_anchor2(vector(spec.local_anchor2))
+            .set_contacts_enabled(spec.contacts_enabled);
+        let mut anchor = || {
+            *self.world_anchor.get_or_insert_with(|| {
+                self.world
+                    .insert_body(RigidBodyBuilder::fixed().translation(Vector::ZERO))
+            })
+        };
+        let b1 = b1.unwrap_or_else(&mut anchor);
+        let b2 = b2.unwrap_or_else(&mut anchor);
+        let handle = self.world.insert_impulse_joint(b1, b2, joint);
+        self.joints.push((handle, spec));
+        self.contacts_valid = false;
+        Ok(JointId {
+            instance: self.instance,
+            handle,
+            epoch: self.epoch,
+        })
+    }
+
+    /// Removes a live joint and wakes its bodies. Removed, reset-invalidated or
+    /// foreign ids return `InvalidJoint` without mutation.
+    pub fn remove_joint(&mut self, id: JointId) -> Result<JointSpec, PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        let index = self.joint_index(id)?;
+        self.world
+            .remove_impulse_joint(id.handle)
+            .ok_or(PhysicsError::InvalidJoint)?;
+        self.contacts_valid = false;
+        Ok(self.joints.remove(index).1)
+    }
+
+    fn joint_index(&self, id: JointId) -> Result<usize, PhysicsError> {
+        if id.instance != self.instance || id.epoch != self.epoch {
+            return Err(PhysicsError::InvalidJoint);
+        }
+        self.joints
+            .iter()
+            .position(|(h, _)| *h == id.handle)
+            .ok_or(PhysicsError::InvalidJoint)
+    }
+
+    pub fn joint_spec(&self, id: JointId) -> Result<JointSpec, PhysicsError> {
+        Ok(self.joints[self.joint_index(id)?].1)
+    }
+
+    /// Live joints in insertion order.
+    pub fn joint_ids(&self) -> impl Iterator<Item = JointId> + '_ {
+        self.joints.iter().map(|(handle, _)| JointId {
+            instance: self.instance,
+            handle: *handle,
+            epoch: self.epoch,
+        })
     }
 
     pub fn add_box(&mut self, spec: BoxSpec) -> Result<BoxId, PhysicsError> {
@@ -921,6 +1150,35 @@ mod tests {
             assert!((Vector::from_array(joint.anchor2) - Vector::from_array(b)).length() < 1e-5);
         }
         assert_eq!(sim.diagnostics(), before);
+    }
+
+    #[test]
+    fn invalid_state_with_joints_halts_joint_edits_until_reset_rebuilds_them() {
+        let articulation = Articulation {
+            box_locks: Vec::new(),
+            joints: vec![JointSpec {
+                body1: JointBody::World,
+                body2: JointBody::Box(BoxId(0)),
+                local_anchor1: [0.0, 3.0, 0.0],
+                local_anchor2: [0.0, 0.5, 0.0],
+                kind: JointKind::Spherical,
+                contacts_enabled: false,
+            }],
+        };
+        let mut sim = Simulation::with_articulation(Scenario::default(), articulation).unwrap();
+        let id = sim.joint_ids().next().unwrap();
+        let spec = sim.joint_spec(id).unwrap();
+        let body = sim.boxes[0].body;
+        sim.world.bodies[body].set_linvel(Vector::new(f32::NAN, 0.0, 0.0), true);
+        let error = sim.advance_steps(1).unwrap_err();
+        assert!(matches!(error, PhysicsError::InvalidState { step: 0, .. }));
+        assert_eq!(sim.add_joint(spec), Err(error.clone()));
+        assert_eq!(sim.remove_joint(id), Err(error));
+        assert_eq!(sim.joint_ids().count(), 1);
+        sim.reset();
+        assert!(sim.diagnostics().fault.is_none());
+        assert_eq!(sim.debug_joints().unwrap().len(), 1);
+        sim.advance_steps(1).unwrap();
     }
 
     #[test]

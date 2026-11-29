@@ -94,6 +94,59 @@ No hay E/S de archivos desde herramientas, ni acceso al checkout principal.
 Los resets/grabaciones del inspector siguen siendo configuraciones de una
 caja; `sim_reset` reconstruye el escenario físico completo de `sim_create`.
 
+## Captura de frame (AG-12)
+
+`frame_capture` solo se anuncia en live. En headless devuelve `isError` con
+`live_required`: nunca sustituye la ventana por otra simulación. Argumentos:
+`max_side` (16–256, predeterminado 256) e `include_depth` (predeterminado
+`true`); campos desconocidos o fuera de rango dan `invalid_arguments`.
+
+La aplicación renderiza en texturas offscreen las poses interpoladas actuales,
+el suelo y las líneas de debug con la cámara lateral, sin overlay egui ni
+presentación, y copia color y profundidad a buffers temporales. El tamaño
+conserva la proporción de la ventana sin ampliar (1280×720 → 256×144). No
+avanza la física ni el reloj y no hay readback continuo.
+
+Requiere la simulación pausada: la espera a la GPU ocurre en el hilo de la
+simulación y, en marcha, el siguiente frame recortaría ese tiempo a 8 pasos y
+descartaría el resto. Con la simulación en marcha responde
+`simulation_running` antes de tocar ventana, GPU o reloj. Secuencia:
+`sim_pause({"paused":true})`, `frame_capture`, `sim_pause({"paused":false})`.
+
+Resultado:
+
+- `content[0]`: imagen MCP `image/png`, RGBA8 codificado sRGB, origen arriba a
+  la izquierda, alfa 255, sin compresión.
+- `content[1]`: JSON de texto con el resultado completo, incluido
+  `depth.data`; es la vía para todas las versiones negociadas (2024-11-05,
+  2025-03-26 y 2025-06-18).
+- `structuredContent` (solo lo usan clientes 2025-06-18): el mismo JSON sin
+  datos binarios; `depth.data_in` apunta a `content[1].text`. Ningún dato se
+  duplica. Campos: `source:"live"`, `width`, `height`, `window_size`,
+  `physics{steps, simulated_seconds, paused}`, `camera` (ortográfica, `eye`,
+  `target`, `half_height_m`, `near_m`, `far_m`), `color.content_index` y
+  `depth`.
+- `depth` (o `null`): `f32le` en base64, fila a fila desde arriba,
+  `width*height` valores de profundidad normalizada 0..=1. El fondo vale 1.
+  Al ser ortográfica es lineal: `distancia_m = near_m + d*(far_m - near_m)`
+  sobre el eje de la cámara. Incluye `covered_pixels`, `min` y `max`.
+
+Errores: `simulation_running` (pause y repita), `window_not_visible`
+(minimizada, oculta, tamaño cero u oclusión notificada por winit o por la
+surface de wgpu; restaure y repita), `live_unavailable`, `capture_timeout`
+(GPU > 2 s) y
+`capture_failed` (formato de surface sin readback o error de validación/memoria
+de wgpu). La captura más grande cabe en el frame de 1 MiB y en el timeout de
+5 s de la pipe; bloquea el hilo de la aplicación (sin avanzar la física)
+mientras espera a la GPU.
+
+Windows no notifica cuándo otra ventana tapa la del motor, así que una ventana
+cubierta no se rechaza. La captura es offscreen y sigue mostrando la escena.
+
+Prueba real en Vulkan (abre una ventana; ignorada en `cargo test` normal):
+`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture -- --ignored`
+desde la raíz del repositorio.
+
 ## Recursos y prompts (AG-22)
 
 El catálogo se incorpora al compilar mediante una lista cerrada; no lee el
@@ -149,4 +202,4 @@ Consulte `tools/list` para los límites y herramientas efectivos del proceso.
 - Una simulación por proceso; no hay persistencia entre sesiones.
 - Solo cajas y suelo; joints, ragdoll y deformables no están expuestos.
 - El modo live requiere Windows y una aplicación Vulkan activa; no hay HTTP,
-  captura de frame, replay live ni modificación de joints/deformables.
+  replay live ni modificación de joints/deformables.

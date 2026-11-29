@@ -40,6 +40,33 @@ pub enum RenderStatus {
     Occluded,
 }
 
+/// Longest capture side; matches the agent contract bound.
+pub const CAPTURE_MAX_SIDE: u32 = 256;
+const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Read-back of one offscreen capture: sRGB RGBA8 and Depth32Float, rows top-to-bottom.
+pub struct CaptureOutput {
+    pub rgba: Vec<u8>,
+    pub depth: Option<Vec<f32>>,
+}
+
+#[derive(Debug)]
+pub enum CaptureError {
+    Timeout(String),
+    Failed(String),
+}
+
+fn padded_row(width: u32) -> u32 {
+    (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+/// Lateral camera parameters used by `camera_matrix`.
+pub const CAMERA_EYE: [f32; 3] = [0.0, 2.0, 8.0];
+pub const CAMERA_TARGET: [f32; 3] = [0.0, 2.0, 0.0];
+pub const CAMERA_HALF_HEIGHT: f32 = 4.0;
+pub const CAMERA_NEAR: f32 = 0.1;
+pub const CAMERA_FAR: f32 = 100.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex {
@@ -194,6 +221,7 @@ pub struct Renderer {
     lines: wgpu::Buffer,
     line_capacity: usize,
     camera: wgpu::Buffer,
+    camera_layout: wgpu::BindGroupLayout,
     camera_bind_group: wgpu::BindGroup,
     measure_presentation: bool,
     last_presentation: Option<Instant>,
@@ -424,6 +452,7 @@ impl Renderer {
             lines,
             line_capacity: 2,
             camera,
+            camera_layout,
             camera_bind_group,
             measure_presentation: false,
             last_presentation: None,
@@ -528,6 +557,35 @@ impl Renderer {
                 return Err("Error de validación al adquirir la surface".into());
             }
         };
+        let counts = self.prepare_scene(poses, floor, debug_lines)?;
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("scene encoder"),
+            });
+        let depth = self.depth.as_ref().expect("nonzero surface has depth");
+        self.encode_scene(&mut encoder, &view, depth, &self.camera_bind_group, counts);
+        overlay(&mut encoder, &view);
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+        if self.measure_presentation {
+            self.last_presentation = Some(Instant::now());
+        }
+        if suboptimal {
+            self.resize(self.size)?;
+            return Ok(RenderStatus::Retry);
+        }
+        Ok(RenderStatus::Presented)
+    }
+
+    /// Validates and uploads scene geometry into the shared instance/line buffers.
+    fn prepare_scene(
+        &mut self,
+        poses: &[BoxPose],
+        floor: Option<BoxPose>,
+        debug_lines: &[DebugLine],
+    ) -> Result<(u32, u32), String> {
         let mut objects = Vec::with_capacity(poses.len() + 1);
         let floor = floor.unwrap_or(BoxPose {
             position: [0.0, -0.15, 0.0],
@@ -606,64 +664,275 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.lines, 0, bytemuck::cast_slice(&line_vertices));
         }
-        let view = frame.texture.create_view(&Default::default());
+        Ok((instance_count, line_count))
+    }
+
+    fn encode_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        camera: &wgpu::BindGroup,
+        (instance_count, line_count): (u32, u32),
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.035,
+                        g: 0.055,
+                        b: 0.09,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, camera, &[]);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed(0..INDICES.len() as u32, 0, 0..instance_count);
+        if line_count != 0 {
+            pass.set_pipeline(&self.line_pipeline);
+            pass.set_vertex_buffer(0, self.lines.slice(..));
+            pass.draw(0..line_count, 0..1);
+        }
+    }
+
+    /// Renders the given scene state once into a bounded offscreen target and reads color
+    /// (and optionally depth) back to the CPU. Resources live only for this call, so there
+    /// is no readback cost when capture is unused. Never presents nor touches physics.
+    pub fn capture(
+        &mut self,
+        poses: &[BoxPose],
+        floor: Option<BoxPose>,
+        debug_lines: &[DebugLine],
+        [width, height]: [u32; 2],
+        include_depth: bool,
+    ) -> Result<CaptureOutput, CaptureError> {
+        let failed = CaptureError::Failed;
+        if width == 0 || height == 0 || width > CAPTURE_MAX_SIDE || height > CAPTURE_MAX_SIDE {
+            return Err(failed(format!(
+                "dimensiones de captura {width}x{height} fuera de 1..={CAPTURE_MAX_SIDE}"
+            )));
+        }
+        if self.size.width == 0 || self.size.height == 0 {
+            return Err(failed("la ventana no tiene superficie".into()));
+        }
+        let bgra = match self.surface_format {
+            wgpu::TextureFormat::Bgra8UnormSrgb => true,
+            wgpu::TextureFormat::Rgba8UnormSrgb => false,
+            other => {
+                return Err(failed(format!(
+                    "formato de surface {other:?} sin readback RGBA8 sRGB"
+                )));
+            }
+        };
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = self.encode_capture(poses, floor, debug_lines, [width, height], include_depth);
+        let errors = [
+            pollster::block_on(validation.pop()),
+            pollster::block_on(memory.pop()),
+        ];
+        if let Some(error) = errors.into_iter().flatten().next() {
+            return Err(failed(format!("error GPU durante la captura: {error}")));
+        }
+        let (submission, color_buffer, depth_buffer) = result.map_err(failed)?;
+        let row = padded_row(width) as usize;
+        let color_slice = color_buffer.slice(..);
+        let depth_slice = depth_buffer.as_ref().map(|b| b.slice(..));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        for slice in std::iter::once(color_slice).chain(depth_slice) {
+            let sender = sender.clone();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = sender.send(r);
+            });
+        }
+        drop(sender);
+        match self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(CAPTURE_TIMEOUT),
+        }) {
+            Ok(_) => {}
+            Err(wgpu::PollError::Timeout) => {
+                return Err(CaptureError::Timeout(format!(
+                    "la GPU no completó la captura en {} s",
+                    CAPTURE_TIMEOUT.as_secs()
+                )));
+            }
+            Err(error) => return Err(failed(format!("espera de GPU fallida: {error}"))),
+        }
+        for _ in 0..1 + usize::from(depth_buffer.is_some()) {
+            match receiver.try_recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    return Err(failed(format!("mapeo de readback fallido: {error}")));
+                }
+                Err(_) => {
+                    return Err(CaptureError::Timeout(
+                        "el readback no se mapeó tras completar la GPU".into(),
+                    ));
+                }
+            }
+        }
+        let tight = width as usize * 4;
+        let mut rgba = Vec::with_capacity(tight * height as usize);
+        {
+            let mapped = color_slice
+                .get_mapped_range()
+                .map_err(|e| failed(format!("readback de color ilegible: {e}")))?;
+            for line in mapped.chunks_exact(row).take(height as usize) {
+                for px in line[..tight].as_chunks::<4>().0 {
+                    let [r, g, b] = if bgra {
+                        [px[2], px[1], px[0]]
+                    } else {
+                        [px[0], px[1], px[2]]
+                    };
+                    // The window presents opaquely; stored alpha only reflects line blending.
+                    rgba.extend_from_slice(&[r, g, b, 255]);
+                }
+            }
+        }
+        color_buffer.unmap();
+        let depth = match (&depth_buffer, depth_slice) {
+            (Some(buffer), Some(slice)) => {
+                let mut values = Vec::with_capacity(width as usize * height as usize);
+                {
+                    let mapped = slice
+                        .get_mapped_range()
+                        .map_err(|e| failed(format!("readback de depth ilegible: {e}")))?;
+                    for line in mapped.chunks_exact(row).take(height as usize) {
+                        values.extend(
+                            line[..tight]
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|b| f32::from_le_bytes(*b)),
+                        );
+                    }
+                }
+                buffer.unmap();
+                Some(values)
+            }
+            _ => None,
+        };
+        Ok(CaptureOutput { rgba, depth })
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn encode_capture(
+        &mut self,
+        poses: &[BoxPose],
+        floor: Option<BoxPose>,
+        debug_lines: &[DebugLine],
+        [width, height]: [u32; 2],
+        include_depth: bool,
+    ) -> Result<(wgpu::SubmissionIndex, wgpu::Buffer, Option<wgpu::Buffer>), String> {
+        let counts = self.prepare_scene(poses, floor, debug_lines)?;
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let target = |label, format| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let color = target("capture color", self.surface_format);
+        let depth = target("capture depth", DEPTH_FORMAT);
+        // Same framing as the window: the projection follows the window aspect, not the
+        // rounded capture size.
+        let camera = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("capture camera"),
+                contents: bytemuck::cast_slice(
+                    &camera_matrix(self.size.width, self.size.height).to_cols_array(),
+                ),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let camera_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("capture camera bind group"),
+            layout: &self.camera_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            }],
+        });
+        let row = padded_row(width);
+        let readback = |label| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: u64::from(row) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        };
+        let color_buffer = readback("capture color readback");
+        let depth_buffer = include_depth.then(|| readback("capture depth readback"));
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("scene encoder"),
+                label: Some("capture encoder"),
             });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.035,
-                            g: 0.055,
-                            b: 0.09,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: self.depth.as_ref().expect("nonzero surface has depth"),
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            pass.set_vertex_buffer(1, self.instances.slice(..));
-            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..INDICES.len() as u32, 0, 0..instance_count);
-            if line_count != 0 {
-                pass.set_pipeline(&self.line_pipeline);
-                pass.set_vertex_buffer(0, self.lines.slice(..));
-                pass.draw(0..line_count, 0..1);
-            }
+        self.encode_scene(
+            &mut encoder,
+            &color.create_view(&Default::default()),
+            &depth.create_view(&Default::default()),
+            &camera_group,
+            counts,
+        );
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row),
+            rows_per_image: Some(height),
+        };
+        encoder.copy_texture_to_buffer(
+            color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &color_buffer,
+                layout,
+            },
+            extent,
+        );
+        if let Some(buffer) = &depth_buffer {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    aspect: wgpu::TextureAspect::DepthOnly,
+                    ..depth.as_image_copy()
+                },
+                wgpu::TexelCopyBufferInfo { buffer, layout },
+                extent,
+            );
         }
-        overlay(&mut encoder, &view);
-        self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
-        if self.measure_presentation {
-            self.last_presentation = Some(Instant::now());
-        }
-        if suboptimal {
-            self.resize(self.size)?;
-            return Ok(RenderStatus::Retry);
-        }
-        Ok(RenderStatus::Presented)
+        let submission = self.queue.submit([encoder.finish()]);
+        Ok((submission, color_buffer, depth_buffer))
     }
 }
 
@@ -677,17 +946,21 @@ fn dynamic_buffer<T>(device: &wgpu::Device, label: &str, capacity: usize) -> wgp
 }
 
 fn camera_matrix(width: u32, height: u32) -> Mat4 {
-    let half_height = 4.0;
+    let half_height = CAMERA_HALF_HEIGHT;
     let half_width = half_height * width as f32 / height as f32;
     let projection = Mat4::orthographic_rh(
         -half_width,
         half_width,
         -half_height,
         half_height,
-        0.1,
-        100.0,
+        CAMERA_NEAR,
+        CAMERA_FAR,
     );
-    let view = Mat4::look_at_rh(Vec3::new(0.0, 2.0, 8.0), Vec3::new(0.0, 2.0, 0.0), Vec3::Y);
+    let view = Mat4::look_at_rh(
+        Vec3::from_array(CAMERA_EYE),
+        Vec3::from_array(CAMERA_TARGET),
+        Vec3::Y,
+    );
     projection * view
 }
 
@@ -713,6 +986,14 @@ fn create_depth(device: &wgpu::Device, size: PhysicalSize<u32>) -> wgpu::Texture
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_rows_are_padded_for_buffer_copies() {
+        assert_eq!(padded_row(1), 256);
+        assert_eq!(padded_row(64), 256);
+        assert_eq!(padded_row(65), 512);
+        assert_eq!(padded_row(CAPTURE_MAX_SIDE), 1024);
+    }
 
     #[test]
     fn lateral_camera_preserves_aspect_axes_and_depth() {

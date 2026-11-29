@@ -46,7 +46,7 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 |----|-----------|----------------------|--------|
 | AG-10 | Puente IPC local (named pipe en Windows) entre `flex-mcp` y la aplicación en ejecución, reutilizando el mismo protocolo; desactivado por defecto como `--tools`. | `--agent-pipe NOMBRE` en ambos procesos | ✅ |
 | AG-11 | Aplicar comandos del agente en la misma frontera segura que los del inspector, con rechazo y revalidación contra el mundo vivo. | eventos acotados del `EventLoop`, ejecución en `PhysicalScene` | ✅ |
-| AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ⏳ |
+| AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ✅ |
 | AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ⏳ |
 | AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` en `flex-mcp`; mismo toolchain/plataforma/engine version | ✅ |
 
@@ -187,9 +187,69 @@ comando de mutación.
 El hash FNV-1a de 64 bits cubre el JSON completo del estado final y garantiza
 comparación local, no determinismo entre plataformas o versiones.
 
-AG-12 sigue pendiente porque el renderer solo
-presenta a la surface y descarta su color/depth de forma legible por CPU; no
-hay una ruta acotada de readback de ambos attachments. AG-13 sigue pendiente:
+AG-12 está implementado como herramienta live `frame_capture` (detalles del
+contrato en [`crates/agent/README.md`](../crates/agent/README.md)). Renderiza
+bajo demanda las poses interpoladas actuales, el suelo y las líneas de debug en
+texturas offscreen (sin overlay egui ni presentación), copia color y
+Depth32Float a buffers temporales y espera a la GPU como máximo 2 s. No avanza
+la física, no toca el reloj y no hay readback continuo. Exige la simulación
+pausada: en marcha responde `simulation_running` antes de cualquier trabajo,
+porque la espera bloqueante haría que el siguiente frame recortara pasos y
+descartara tiempo. Headless responde `live_required`; ventana minimizada,
+oculta, de tamaño cero u ocluida según winit o la surface de wgpu,
+`window_not_visible`. Windows no notifica las ventanas tapadas por otras: no se
+rechazan y la captura offscreen sigue siendo correcta. Color y profundidad
+viajan en `content` (imagen PNG y JSON de texto con `depth.data`), válido en
+las tres versiones MCP negociadas; `structuredContent` repite el JSON sin
+datos binarios.
+
+Medición (Vulkan, RTX 4090, driver NVIDIA 621.40, ventana 1280×720, escenario
+predeterminado pausado en el paso 778):
+
+- `frame_capture({})` devolvió 256×144: PNG de 147.691 bytes y 36.864 valores
+  de profundidad; `sim_state` antes y después: 778 pasos.
+- Fondo sRGB (53, 66, 85), igual al clear lineal (0,035; 0,055; 0,09)
+  codificado; caja (249, 151, 80), suelo (91, 126, 110).
+- La caja en x≈−0,012, y≈0,5 m ocupó x 119–136, y 90–107 px, como predice la
+  proyección ortográfica; el suelo, filas 108–125.
+- Profundidad de la cara frontal de la caja 0,0740741 = (7,5 − 0,1)/99,9;
+  fondo 1,0; suelo 0,279279 (cara z = −20 m, a 28 m).
+- `max_side` 64 sin profundidad: 64×36, 9.333 bytes; ventana redimensionada a
+  684×861: 102×128 con la misma profundidad.
+- Siete llamadas, incluido el arranque de `flex-mcp`: 184 ms y 413.615 bytes
+  de salida; máximo teórico de una captura < 1 MiB (test).
+- Minimizada: `window_not_visible` con pasos 778→778; `max_side` 8 y un campo
+  extra: `invalid_arguments`; proceso cerrado: -32001; headless:
+  `live_required`.
+
+Revisión del contrato (misma GPU y escenario, 1280×720):
+
+- Con `protocolVersion` 2024-11-05, 2025-03-26 y 2025-06-18, la captura en
+  marcha devolvió `simulation_running` y, tras `sim_pause(true)`, 256×144:
+  PNG de 147.691 bytes y 36.864 valores leídos de `content[1].text`, 4.932
+  cubiertos, mínimo 0,0740741; pasos sin cambio durante la captura (p. ej.
+  250→250); `structuredContent` sin `depth.data`. 181–246 ms por sesión de
+  nueve llamadas, incluido el arranque de `flex-mcp`.
+- Ritmo en marcha durante ~5 s: 60,3 y 59,9 Hz sin capturas; 60,0 y 60,1 Hz
+  con cinco capturas rechazadas en cada intervalo.
+
+Test automático en Vulkan (`tests\live_capture.rs`, ignorado por defecto porque
+abre una ventana):
+`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture -- --ignored`.
+Arranca la aplicación con `--agent-pipe`, comprueba `simulation_running` en
+marcha y, tras `sim_pause(true)`, hace una captura real: decodifica el PNG y la
+profundidad de `content`, exige pasos sin cambio, fondo (profundidad 1) con el
+color de limpieza y toda la geometría cubierta con color distinto. Pasó en la
+misma RTX 4090 (0,9–2,0 s); con un color de limpieza erróneo falla.
+
+Límites: solo Windows/Vulkan y superficies `Bgra8UnormSrgb`/`Rgba8UnormSrgb`;
+lado máximo 256 px; PNG sin compresión (bloques *stored*); la captura excluye
+el overlay egui y reproduce la escena, no el contenido presentado por el
+compositor; exige pausa y, pausada, bloquea el hilo de la aplicación hasta
+2 s; no detecta ventanas tapadas por otras. No se midió con GPU
+integrada ni con capturas prolongadas.
+
+AG-13 sigue pendiente:
 el reporte de pacing solo se genera al terminar la medición y se guarda como
 archivo; no existe medición de memoria ni endpoint MCP del proceso gráfico.
 
@@ -197,3 +257,11 @@ El experimento aislado de deformables (TASK-022) incluye una medición de 30 s
 con contacto de suelo y control Z, documentada en
 [`crates/deformables/README.md`](../crates/deformables/README.md). No integra
 deformables en la escena ni cambia el estado pendiente de AG-24.
+
+`flex-physics` ya ofrece una API validada para crear y eliminar joints
+revolute y spherical entre cajas o un marco fijo de mundo, reconstruidos por
+`reset` mediante `Simulation::with_articulation`; las medidas y el límite con
+el bloqueo de traslación Z están en
+[`crates/physics/README.md`](../crates/physics/README.md#articulaciones). No
+se expone todavía en la escena ni en el protocolo MCP, así que AG-24 sigue
+pendiente.
