@@ -175,6 +175,20 @@ measurements are in docs\agentic.md; the ignored root test
 `tests\live_capture.rs` (`--test live_capture -- --ignored`) automates the
 paused color/depth capture against the real application.
 
+### Native plugin API (AG-30)
+
+AG-30 is partially delivered as the standalone headless crate
+`crates\plugin-api` (`flex-plugin-api`), depending only on `flex-physics`
+(ADR 0006). Plugins declare a namespaced name, contract version and
+deny-by-default capabilities; the host rejects invalid, duplicate and
+foreign-version manifests with stable codes and drives register → init →
+per-fixed-step hook → shutdown. Hooks only read a capability-filtered view
+and queue bounded commands that the host applies after all hooks, before
+the fixed step, through the validated `Simulation` API. Hook errors and
+panics fault only that plugin and discard its tick commands. Eight headless
+tests and strict clippy pass. It is not a sandbox (AG-31), has no dynamic
+loading, and is not yet integrated into the application or flex-mcp.
+
 ## 3. Alternatives
 
 - **ALT-001**: Bevy instead of a custom engine. Reject for the foundation due to a broader ECS/game-runtime commitment; revisit if its renderer, physics, and tooling reduce integration cost enough to justify the tradeoff.

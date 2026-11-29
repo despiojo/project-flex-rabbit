@@ -68,7 +68,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api` | ⏳ |
+| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api` (`flex-plugin-api`), [ADR 0006](adr/0006-plugins-nativos.md); host headless, sin integrar en la aplicación ni en `flex-mcp` | 🚧 |
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | host WASM | ⏳ |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | API de controladores | ⏳ |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` | ⏳ |
@@ -129,6 +129,22 @@ Las uniones sobre cajas con el bloqueo Z por
 defecto divergen (documentado, no rechazado). Pasos posteriores: recurso o
 herramienta MCP en `crates/agent`, `--scene` en la aplicación y AG-21.
 Detalles en [`crates/scene/README.md`](../crates/scene/README.md).
+
+### Plugins nativos (AG-30)
+
+`crates/plugin-api` define el trait `Plugin`, un manifiesto con nombre
+con espacio de nombres, versión del contrato y capacidades denegadas por
+defecto, y `PluginHost`, que rechaza nombres inválidos, duplicados y
+versiones ajenas con códigos estables. Ciclo de vida: registro → `init` →
+`on_step` por paso fijo → `shutdown` en orden inverso. Los hooks solo leen
+mediante una vista filtrada por capacidades y encolan comandos acotados
+(64 por paso) que el host aplica tras todos los hooks, en la frontera previa
+al paso, a través de la API validada de `Simulation`. Errores y pánicos
+marcan el plugin como `Faulted` y descartan sus comandos del tick. No es un
+sandbox (AG-31), no hay carga dinámica ni herramientas MCP de plugins
+(AG-34), y falta integrarlo en la aplicación y en `flex-mcp`, por lo que
+sigue 🚧. Tests, ejemplo `box_rain` y medidas en
+[`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
 
 ### Control live disponible (AG-10/11)
 

@@ -20,6 +20,7 @@ documentación se escribe en español; el plan en `plan\` está en inglés.
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\physics\Cargo.toml
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\tools\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\plugin-api\Cargo.toml
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked
 ```
 

@@ -21,6 +21,10 @@ Las escenas declarativas (`*.scene.json`) se validan y convierten en física
 con [`crates/scene`](crates/scene/README.md), según el esquema publicado en
 [`schemas/scene.schema.json`](schemas/scene.schema.json).
 
+Los plugins nativos con capacidades declaradas se definen en
+[`crates/plugin-api`](crates/plugin-api/README.md), aún sin integrar en la
+aplicación.
+
 ## Física
 
 El arnés independiente de `friction-harness` prueba una corrección local

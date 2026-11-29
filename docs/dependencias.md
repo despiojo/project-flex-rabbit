@@ -18,6 +18,9 @@ preparado con el parche versionado, no desde crates.io.
 | `serde`, `serde_json` en `crates/scene` | `=1.0.229`, `=1.0.154` | Parser del formato de escena. | MSRV transitivo no validado. |
 | `jsonschema` (desarrollo, `crates/scene`) | `=0.63.2`, sin features predeterminadas | Solo pruebas: valida ejemplos y casos inválidos contra el esquema publicado; sin resolución HTTP ni de archivos. | 1.85. |
 
+`crates/plugin-api` no añade dependencias externas: solo `flex-physics` por
+ruta; su lockfile parte del de `crates/physics` y fija la misma resolución.
+
 `jsonschema` activa `float_roundtrip` en `serde_json` dentro de las pruebas.
 El parser lee los números como f64 y los reduce a f32 para que su resultado
 no dependa de esa unificación de features.
