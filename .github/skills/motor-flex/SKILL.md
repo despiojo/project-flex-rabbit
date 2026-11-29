@@ -26,10 +26,19 @@ description: Preparar, validar y experimentar con el motor project-flex-rabbit. 
 
 ## 3. Experimentar con el servidor MCP `flex-motor`
 
-Herramientas: `sim_create`, `sim_reset`, `sim_step`, `sim_state`,
-`sim_add_box`, `sim_configure`, `sim_set_box_properties`, `sim_contacts`.
+Herramientas: `sim_create`, `sim_load_scene`, `sim_reset`, `sim_step`,
+`sim_state`, `sim_add_box`, `sim_configure`, `sim_set_box_properties`,
+`sim_contacts`, `sim_record`, `sim_replay`. `sim_load_scene` acepta
+`{"example":"two-link-chain"}` o `{"scene": <flex-scene v1>}` (esquema en el
+recurso `flex://schemas/scene`, ejemplos en `flex://scenes/examples/{id}`) y
+devuelve `invalid_scene` con `data.errors` (código y puntero JSON); es solo
+headless.
 
-Flujo recomendado:
+Para comparar variantes de parámetros usa `sim_evaluate` (solo headless):
+hasta 16 candidatos (`scenario`, `scene` o `example`), `steps` ≤ 3.600 y
+`objective: {metric, goal}`; devuelve métricas, `score` y `ranking`
+deterministas sin tocar el mundo ni la grabación. Tú propones la siguiente
+iteración: la herramienta no optimiza.
 
 1. `sim_create` con el escenario completo (semilla, gravedad, suelo, cajas).
 2. `sim_step` con los pasos necesarios (60 pasos = 1 s). Lee
@@ -62,7 +71,13 @@ pasos; máximo 64 cajas). Las llamadas operan sobre el mundo de la ventana:
 una pipe ausente devuelve error, nunca éxito headless.
 
 Tras reset/create, vuelve a leer los índices de cajas. Record/replay y el
-prompt de experimento siguen siendo headless; recursos/prompts son estáticos.
+prompt de experimento siguen siendo headless; los recursos `flex://` y los prompts son estáticos. En live,
+`resources/read` de `measurements://live/pacing` lee contadores F2 y el
+último informe en memoria (no inicia F2); `measurements://live/memory` mide
+working set/peak/commit privado del proceso gráfico Windows, en bytes.
+Solo live los anuncia; headless devuelve `live_required`. No son ficheros
+ni memoria GPU; snapshots máximo 64 KiB. Las lecturas no avanzan física ni
+reinician clocks.
 Ante `invalid_state`, recupera con reset/create. Tras timeout, observa el
 estado antes de repetir una mutación: el resultado puede ser desconocido.
 Para validar visualmente usa `frame_capture` (solo live; `max_side` 16–256,

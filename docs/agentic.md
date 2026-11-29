@@ -47,7 +47,7 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 | AG-10 | Puente IPC local (named pipe en Windows) entre `flex-mcp` y la aplicación en ejecución, reutilizando el mismo protocolo; desactivado por defecto como `--tools`. | `--agent-pipe NOMBRE` en ambos procesos | ✅ |
 | AG-11 | Aplicar comandos del agente en la misma frontera segura que los del inspector, con rechazo y revalidación contra el mundo vivo. | eventos acotados del `EventLoop`, ejecución en `PhysicalScene` | ✅ |
 | AG-12 | Captura de frame (color y profundidad) como recurso MCP para validación visual automatizada. | herramienta `frame_capture` | ✅ |
-| AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ⏳ |
+| AG-13 | Exponer mediciones de pacing y memoria como recursos MCP en lugar de solo ficheros. | recursos `measurements://` | ✅ |
 | AG-14 | Replay determinista: grabar la secuencia de comandos y comprobar un hash del estado final. | `sim_record`/`sim_replay` en `flex-mcp`; mismo toolchain/plataforma/engine version | ✅ |
 
 ### Etapa 2 — Escena y contenido editables por agentes
@@ -56,11 +56,11 @@ Requiere un formato de escena más allá de cajas (DEP-008 del plan).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); aún no publicado en MCP ni cargable desde la aplicación | ✅ |
-| AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | watcher opcional | ⏳ |
-| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`; faltan escenarios guardados y esquema de escena | 🚧 |
-| AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
-| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | herramientas por subsistema | ⏳ |
+| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); galería y `--scene` en la aplicación, recurso MCP y `sim_load_scene` headless | ✅ |
+| AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | `--scene PATH`, `--watch-scene` opcional, debounce y sustitución transaccional en EventLoop; JSON en stderr/inspector | ✅ |
+| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`, con `flex://schemas/scene` y los seis ejemplos `flex://scenes/examples/*` | ✅ |
+| AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `flex-scene-authoring`, `flex-experiment-authoring`, `flex-experiment-results` | ✅ |
+| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | `sim_load_scene` headless (escena con uniones revolute/spherical, record/replay); faltan live, ragdoll y deformables | 🚧 |
 
 ### Etapa 3 — Extensibilidad: plugins y comportamiento
 
@@ -68,10 +68,10 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api` | ⏳ |
+| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api` (`flex-plugin-api`), [ADR 0006](adr/0006-plugins-nativos.md); host headless, sin integrar en la aplicación ni en `flex-mcp` | 🚧 |
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | host WASM | ⏳ |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | API de controladores | ⏳ |
-| AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` | ⏳ |
+| AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
 | AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | `tools/list_changed` | ⏳ |
 
 ### Transversal
@@ -93,18 +93,20 @@ Ver [`crates/agent/README.md`](../crates/agent/README.md) y la skill
 
 El servidor publica los `inputSchema` existentes de `tools/list`, los cinco
 ADR, el escenario predeterminado de `flex-physics` como argumentos de
-`sim_create` y los README de ragdoll/deformables. Dos prompts de solo lectura
+`sim_create`, el esquema de escena AG-20 (`flex://schemas/scene`), los seis
+ejemplos declarativos de la galería (`flex://scenes/examples/{id}`) y los
+README de ragdoll/deformables. Dos prompts de solo lectura
 proporcionan una plantilla textual de experimento headless y una revisión de
 ADR. Los activos se incorporan al compilar: no se exploran directorios ni se
 leen rutas arbitrarias, y ninguna lectura modifica la simulación o grabación.
 Las listas son finitas, sin paginación, suscripciones ni avisos de cambios;
 `resources/templates/list` devuelve una lista vacía.
 
-El alcance no incluye escenarios guardados: no hay activos versionados de
-ese tipo disponibles. Las configuraciones locales `ScenarioFile` del
+Los escenarios guardados versionados son esos seis ejemplos `flex-scene`,
+incorporados al compilar; los id se comparan literalmente con la lista
+cerrada. Las configuraciones locales `ScenarioFile` del
 inspector son distintas de `sim_create` y `sim_record`, y no se importan
-implícitamente. El esquema de escena AG-20 existe, pero el catálogo MCP aún
-no lo publica.
+implícitamente.
 Los experimentos aislados no tienen un formato declarativo publicado ni son
 ejecutables mediante las herramientas de cajas. Los URI, argumentos, errores
 y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
@@ -126,9 +128,101 @@ validan con el esquema y se simulan 600 pasos headless; medidas y límites
 en `crates/scene/README.md` (el rebote supera 5 mm de solape transitorio;
 no es evidencia de TEST-004 ni de rendimiento GPU).
 Las uniones sobre cajas con el bloqueo Z por
-defecto divergen (documentado, no rechazado). Pasos posteriores: recurso o
-herramienta MCP en `crates/agent`, `--scene` en la aplicación y AG-21.
+defecto divergen (documentado, no rechazado). Publicado como recursos MCP
+(AG-22), cargable headless con `sim_load_scene` (AG-24) y desde archivo
+con `--scene` y `--watch-scene` (AG-21).
 Detalles en [`crates/scene/README.md`](../crates/scene/README.md).
+
+### Plugins nativos (AG-30)
+
+`crates/plugin-api` define el trait `Plugin`, un manifiesto con nombre
+con espacio de nombres, versión del contrato y capacidades denegadas por
+defecto, y `PluginHost`, que rechaza nombres inválidos, duplicados y
+versiones ajenas con códigos estables. Ciclo de vida: registro → `init` →
+`on_step` por paso fijo → `shutdown` en orden inverso. Los hooks solo leen
+mediante una vista filtrada por capacidades y encolan comandos acotados
+(64 por paso) que el host aplica tras todos los hooks, en la frontera previa
+al paso, a través de la API validada de `Simulation`. Errores y pánicos
+marcan el plugin como `Faulted` y descartan sus comandos del tick. No es un
+sandbox (AG-31), no hay carga dinámica ni herramientas MCP de plugins
+(AG-34), y falta integrarlo en la aplicación y en `flex-mcp`, por lo que
+sigue 🚧. Tests, ejemplo `box_rain` y medidas en
+[`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
+
+### Evaluación de candidatos (AG-33)
+
+`sim_evaluate` (solo headless) recibe de 1 a 16 candidatos (`scenario` de
+`sim_create`, `scene` flex-scene v1 o `example`), un número común de pasos
+(máx. 3.600) y un objetivo explícito `{metric, goal}`. Cada candidato se
+simula en una `Simulation` propia: el mundo del servidor y la grabación
+activa no cambian ni registran la llamada. Antes de simular se valida y
+construye todo; entradas no finitas, campos desconocidos, objetivos no
+admitidos y límites (256 cuerpos por candidato, Σ cuerpos×pasos ≤ 1.000.000)
+rechazan la llamada completa con `candidate_index`. La puntuación es el
+valor de una métrica existente; la clasificación es determinista (empates por
+índice, candidatos con fallo al final). No hay optimizador: el agente propone
+los candidatos y decide la siguiente iteración. Live responde
+`unsupported_live_tool`. Contrato y medidas en
+[`crates/agent/README.md`](../crates/agent/README.md).
+
+### Recarga de archivos de escena (AG-21)
+
+La aplicación admite `--scene PATH` al inicio y `--watch-scene` opt-in,
+sin dependencias nuevas. Sondeo de contenido cada 250 ms y debounce de
+250 ms; también funciona en pausa y con la ventana oculta. La misma ruta
+explícita de sustitución que usa la galería construye/valida antes de cambiar
+el mundo en el límite de comandos del EventLoop, conservando pausa y renovando
+IDs. R reconstruye el último documento válido en memoria.
+Errores de lectura, validación, construcción o límite live de 64 cajas
+conservan el mundo actual; informe JSON `file`/`errors` con códigos estables,
+JSON Pointer y mensaje en stderr y los avisos del inspector. El mismo contenido
+no repite el rechazo y la siguiente carga válida limpia el informe.
+La lectura está acotada a 1 MiB más un byte, pero es síncrona: no se garantiza
+latencia máxima de recarga en disco lento.
+
+Validado el 2026-11-29: 31 pruebas unitarias raíz pasan y clippy
+`--all-targets -- -D warnings` sin warnings. La prueba live Vulkan comprueba
+arranque, recarga pausada, rechazo sin mutación, recuperación y ausencia de
+recarga sin watcher; cierra ambos procesos. Comandos y límites medidos en
+`crates/scene/README.md`. No se afirma rendimiento GPU ni estabilidad prolongada.
+
+### Autoría y resultados (AG-23)
+
+Las tres skills de `.github\skills\` guían la validación y simulación
+headless de una escena propia, la creación de un crate aislado y el registro
+de resultados reproducibles sin sobrescribir evidencia. La simulación de
+archivos arbitrarios usa una prueba explícita con la API de `flex-scene`;
+el validador no avanza física. `sim_load_scene` acepta el documento JSON
+validado, no rutas arbitrarias del sistema de archivos. Los ejemplos
+no cambian el arranque ni integran los experimentos en el motor.
+
+#### Verificación AG-23 — 2026-11-29
+
+En Windows 11 Pro 10.0.26300, Ryzen 9 5950X y
+`+1.99.1-x86_64-pc-windows-msvc`, se usó el código base
+`51584efe9aa1a972d86ddf10c1f14d4dcdb4feb5`, sin cambios del motor; el fork
+Rapier estaba en `3406750a38286a0d3c7d0f4be2f9d53153e81d90`, con diff
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06`. El JSON y la prueba de la
+skill se crearon en una copia aislada de la sesión, no en el árbol del proyecto.
+Con perfiles predeterminados dev/test, sin GPU:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\scene\Cargo.toml -- validate schemas\examples\autorada.scene.json
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml --test escena_autorada escena_headless -- --nocapture
+```
+
+La validación aceptó una caja y ninguna unión. Con semilla 0, 600 pasos de
+1/60 s y una muestra, no hubo fallo; el máximo solape AABB con Y=0 fue
+0,000042886 m, el máximo `|z|` 0 m y la velocidad lineal máxima
+5,395512 m/s. La prueba no verifica umbrales de aceptación ni mide juntas,
+rendimiento o estabilidad prolongada. También se comprobaron los códigos de
+salida 1 y 2 para una escena inválida y un archivo ausente; `--locked`
+rechazó un crate nuevo sin crear su lockfile. La prueba de galería existente
+pasó para sus seis ejemplos; las pruebas de ragdoll y deformables pasaron 10
+y 11 casos, respectivamente, y el arnés del parche pasó 12.
+El cliente MCP de esta sesión seguía informando un fallo de arranque por el
+fork antes ausente; la alternativa stdio de `motor-flex` completó 600 pasos
+del escenario predeterminado sin fallo, no de un archivo arbitrario.
 
 ### Control live disponible (AG-10/11)
 
@@ -201,7 +295,8 @@ readback visual ni resistencia prolongada.
 
 `sim_record` reinicia al escenario base vigente y captura solo llamadas de
 mutación exitosas a `sim_create`, `sim_reset`, `sim_step`, `sim_add_box`,
-`sim_configure` y `sim_set_box_properties` (máximo 10.000). `sim_replay`
+`sim_configure`, `sim_set_box_properties` y `sim_load_scene` (máximo 10.000);
+tras cargar una escena la base grabada es `initial_scene`. `sim_replay`
 valida la versión y el esquema, ejecuta en una simulación aislada y solo
 reemplaza el estado del servidor si toda la secuencia termina correctamente.
 Las grabaciones se limitan a 8 MiB y quedan invalidadas al fallar cualquier
@@ -271,9 +366,56 @@ compositor; exige pausa y, pausada, bloquea el hilo de la aplicación hasta
 2 s; no detecta ventanas tapadas por otras. No se midió con GPU
 integrada ni con capturas prolongadas.
 
-AG-13 sigue pendiente:
-el reporte de pacing solo se genera al terminar la medición y se guarda como
-archivo; no existe medición de memoria ni endpoint MCP del proceso gráfico.
+AG-13 implementado: `measurements://live/pacing` y
+`measurements://live/memory` son recursos finitos, solo con `--agent-pipe`,
+resueltos en EventLoop sin herramientas, avance físico, reset de clocks ni
+redraw. Headless no los anuncia y devuelve -32003 `live_required`; no lee
+ficheros ni fabrica medidas. El catálogo cerrado también incorpora ADR 0006
+de plugins y permite `review-architecture` con `adr: "0006"`.
+
+Pacing expone los contadores del F2 activo (`null` antes de iniciarlo) y el
+último reporte completado/interrumpido retenido en memoria, no un historial
+de archivos. Leer no inicia F2, vacía muestras ni termina el probe; las
+duraciones del snapshot se proyectan al instante de lectura con límite de
+300 s. Los percentiles solo están en el reporte terminado. Memoria usa
+`K32GetProcessMemoryInfo/PROCESS_MEMORY_COUNTERS_EX`: working set, peak
+working set desde el arranque y commit privado, todos en bytes y del proceso
+gráfico entero, no del proxy ni de la GPU. Fallos OS o de inicialización se
+devuelven explícitamente como -32003 `memory_unavailable`/`live_unavailable`;
+texto de recurso máximo 64 KiB, error `measurement_limit_exceeded`.
+Contrato detallado en [`crates/agent/README.md`](../crates/agent/README.md#mediciones-live-ag-13).
+
+Validación 2026-11-29, base `daed9c434a10b3e5dcc9b79b5fe2210497eb3348`
+más los cambios AG-13 de esta revisión, toolchain
+`1.99.1-x86_64-pc-windows-msvc`, siempre `--locked`:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --manifest-path crates\agent\Cargo.toml --all-targets -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --all-targets -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture live_measurements_read_actual_memory_without_starting_pacing_or_stepping -- --ignored --nocapture
+```
+
+Pasaron 30 tests de agent y 32 de raíz, clippy estricto de ambos y el test
+live selectivo (1,77 s). En Windows/Vulkan, RTX 4090, driver NVIDIA 621.40,
+escena predeterminada pausada: tres lecturas de cada recurso mantuvieron el
+estado físico completo idéntico y F2 en `not_started`. Cada snapshot de
+memoria devolvió working set y peak 149.475.328 bytes, commit privado
+377.405.440 bytes; PID coincidió con el proceso gráfico. Son tres muestras
+de una ejecución, no límites de consumo ni prueba de estabilidad temporal.
+El test unitario del probe comprueba lecturas repetidas sin alterar clocks,
+muestras ni el reporte posterior, con ventana sintética hasta 300 s.
+No se repitió una medición F2 live de 300 s, no se midió GPU ni impacto de
+lecturas sostenidas, ni una segunda GPU; la app del test se cerró.
+
+Repetición final tras separar también `resources/list` y
+`resources/templates/list` del bloque mutable: mismo resultado funcional,
+1,62 s. Las tres muestras devolvieron working set 139.726.848,
+139.730.944 y 139.730.944 bytes; peak 145.592.320 y commit privado
+372.133.888 bytes en las tres. Ambas listas y las seis lecturas conservaron
+el estado físico pausado. Se repitieron tests y clippy de ambos targets
+con los mismos resultados anteriores.
 
 El experimento aislado de deformables (TASK-022) incluye una medición de 30 s
 con contacto de suelo y control Z, documentada en
@@ -284,6 +426,16 @@ deformables en la escena ni cambia el estado pendiente de AG-24.
 revolute y spherical entre cajas o un marco fijo de mundo, reconstruidos por
 `reset` mediante `Simulation::with_articulation`; las medidas y el límite con
 el bloqueo de traslación Z están en
-[`crates/physics/README.md`](../crates/physics/README.md#articulaciones). No
-se expone todavía en la escena ni en el protocolo MCP, así que AG-24 sigue
-pendiente.
+[`crates/physics/README.md`](../crates/physics/README.md#articulaciones).
+
+AG-24 está en curso. La parte de protocolo headless existe: `sim_load_scene`
+acepta un documento `flex-scene` v1 o un ejemplo incorporado, lo valida con
+`crates/scene` (errores acumulados `invalid_scene` con puntero JSON y códigos
+estables; límites 1 MiB, 1.000 cuerpos y 1.000 uniones) y sustituye la
+simulación por su `Scenario` y sus uniones revolute/spherical; `sim_reset`
+las reconstruye. Se integra con record/replay mediante `initial_scene` y
+argumentos normalizados `{"scene": documento}`. Live lo rechaza con
+`unsupported_live_tool` porque la aplicación aún no renueva los IDs del
+inspector para escenas recibidas por MCP. Faltan la carga live, ragdoll y
+deformables en la escena. Contrato y medición de los seis ejemplos (600 pasos,
+sin fallo) en [`crates/agent/README.md`](../crates/agent/README.md).

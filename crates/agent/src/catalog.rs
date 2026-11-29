@@ -7,10 +7,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{JSONRPC_INVALID_PARAMS, MAX_STEPS_PER_CALL, scenario_json, tool_definitions};
+use crate::{ToolError, measurements};
 
 type RpcResult = Result<Value, (i64, String)>;
 const RESOURCE_NOT_FOUND: i64 = -32002;
 const MAX_PROMPT_ARGUMENT_BYTES: usize = 128;
+const SCENE_SCHEMA_URI: &str = "flex://schemas/scene";
+const SCENE_EXAMPLE_PREFIX: &str = "flex://scenes/examples/";
 
 struct Document {
     uri: &'static str,
@@ -45,6 +48,11 @@ const DOCUMENTS: &[Document] = &[
         text: include_str!("../../../docs/adr/0005-interfaz-agentic.md"),
     },
     Document {
+        uri: "flex://adr/0006",
+        name: "ADR 0006: Plugins nativos",
+        text: include_str!("../../../docs/adr/0006-plugins-nativos.md"),
+    },
+    Document {
         uri: "flex://experiments/ragdoll",
         name: "Guia del experimento ragdoll (no ejecutable por MCP)",
         text: include_str!("../../ragdoll/README.md"),
@@ -58,15 +66,22 @@ const DOCUMENTS: &[Document] = &[
         uri: "flex://catalog/availability",
         name: "Disponibilidad y limites del catalogo",
         text: "Catalogo cerrado incorporado al compilar, sin E/S de ficheros ni red. \
-Los esquemas publicados son los inputSchema de tools/list; no existe \
-schemas/scene.schema.json (AG-20). flex://scenarios/default es el escenario \
-predeterminado de flex-physics, no un fichero guardado ni el estado vivo. \
-No hay escenarios guardados versionados disponibles. Las grabaciones locales \
-del inspector (ScenarioFile version 1: name, seed, parameters) no son argumentos \
-de sim_create ni grabaciones sim_record; este servidor no las descubre ni convierte. \
-Las guias ragdoll y deformables describen experimentos Rust aislados, no formatos \
-de escena MCP. El prompt headless-experiment es una plantilla de instrucciones, \
+flex://schemas/tool-inputs contiene los inputSchema de tools/list. \
+flex://schemas/scene es el JSON Schema 2020-12 del formato flex-scene v1 (AG-20) y \
+flex://scenes/examples/<id> son los seis ejemplos declarativos incorporados (default, \
+stack, bounce, friction, two-link-chain, box-rain), los mismos de la galeria F1. Leerlos \
+no modifica la simulacion; sim_load_scene los carga en headless (scene o example). \
+flex://scenarios/default es el escenario predeterminado de flex-physics en formato \
+sim_create, no un fichero guardado ni el estado vivo. \
+No hay escenas de usuario ni rutas arbitrarias: el servidor no descubre ficheros. \
+Las grabaciones locales del inspector (ScenarioFile version 1: name, seed, parameters) \
+no son argumentos de sim_create ni grabaciones sim_record; este servidor no las descubre \
+ni convierte. Las guias ragdoll y deformables describen experimentos Rust aislados, no \
+formatos de escena MCP. El prompt headless-experiment es una plantilla de instrucciones, \
 no ejecuta comandos ni aporta un formato nuevo de experimento. \
+En live, measurements://live/pacing y measurements://live/memory son snapshots \
+del proceso grafico (F2 y contadores Windows), no ficheros; headless no los anuncia \
+ni proporciona sustitutos. Las lecturas no inician mediciones ni avanzan fisica. \
 No hay suscripciones, notificaciones de cambios, cursores ni plantillas de URI. \
 Para incorporar nuevos activos se requiere modificar este catalogo y recompilar.",
     },
@@ -118,7 +133,7 @@ fn descriptor(uri: &str, name: &str, mime: &str) -> Value {
     json!({ "uri": uri, "name": name, "mimeType": mime })
 }
 
-pub(super) fn list_resources(value: Value) -> RpcResult {
+pub(super) fn list_resources(value: Value, live: bool) -> RpcResult {
     validate_list(value)?;
     let mut resources = vec![
         descriptor(
@@ -131,12 +146,40 @@ pub(super) fn list_resources(value: Value) -> RpcResult {
             "Built-in headless scenario: sim_create arguments",
             "application/json",
         ),
+        descriptor(
+            SCENE_SCHEMA_URI,
+            "flex-scene v1 JSON Schema (sim_load_scene documents)",
+            "application/schema+json",
+        ),
     ];
+    resources.extend(flex_scene::EXAMPLES.iter().map(|e| {
+        let mut d = descriptor(
+            &format!("{SCENE_EXAMPLE_PREFIX}{}", e.id),
+            &format!("Scene example: {}", e.label),
+            "application/json",
+        );
+        d["description"] = json!(e.description);
+        d
+    }));
     resources.extend(
         DOCUMENTS
             .iter()
             .map(|d| descriptor(d.uri, d.name, "text/markdown")),
     );
+    if live {
+        resources.extend([
+            descriptor(
+                measurements::PACING_URI,
+                "Live F2 pacing snapshot and last report",
+                "application/json",
+            ),
+            descriptor(
+                measurements::MEMORY_URI,
+                "Live Windows process memory counters (bytes)",
+                "application/json",
+            ),
+        ]);
+    }
     Ok(json!({ "resources": resources }))
 }
 
@@ -145,9 +188,32 @@ pub(super) fn list_templates(value: Value) -> RpcResult {
     Ok(json!({ "resourceTemplates": [] }))
 }
 
-pub(super) fn read_resource(value: Value) -> RpcResult {
+pub(super) fn read_resource(
+    value: Value,
+    live: bool,
+    mut measure: impl FnMut(&str) -> Result<Value, ToolError>,
+) -> RpcResult {
     let input: ReadParams = params(value)?;
     let (mime, text) = match input.uri.as_str() {
+        measurements::PACING_URI | measurements::MEMORY_URI => {
+            if !live {
+                return Err((
+                    -32003,
+                    "live_required: measurements require --agent-pipe; no headless substitute"
+                        .into(),
+                ));
+            }
+            let snapshot =
+                measure(&input.uri).map_err(|e| (-32003, format!("{}: {}", e.code, e.message)))?;
+            let text = snapshot.to_string();
+            if text.len() > measurements::MAX_RESOURCE_BYTES {
+                return Err((
+                    -32003,
+                    "measurement_limit_exceeded: resource exceeds 64 KiB".into(),
+                ));
+            }
+            ("application/json", text)
+        }
         "flex://schemas/tool-inputs" => {
             let schemas: BTreeMap<String, Value> = tool_definitions()
                 .as_array()
@@ -166,6 +232,13 @@ pub(super) fn read_resource(value: Value) -> RpcResult {
             "application/json",
             scenario_json(&flex_physics::Scenario::default()).to_string(),
         ),
+        SCENE_SCHEMA_URI => ("application/schema+json", flex_scene::SCHEMA.to_owned()),
+        uri if let Some(example) = uri
+            .strip_prefix(SCENE_EXAMPLE_PREFIX)
+            .and_then(|id| flex_scene::EXAMPLES.iter().find(|e| e.id == id)) =>
+        {
+            ("application/json", example.source.to_owned())
+        }
         uri => {
             let document = DOCUMENTS.iter().find(|d| d.uri == uri).ok_or((
                 RESOURCE_NOT_FOUND,
@@ -198,7 +271,7 @@ pub(super) fn list_prompts(value: Value) -> RpcResult {
             "description": "Review one bundled ADR against a proposed engine change; does not mutate simulation.",
             "arguments": [{
                 "name": "adr",
-                "description": "Exact ADR identifier: 0001, 0002, 0003, 0004 or 0005.",
+                "description": "Exact ADR identifier: 0001, 0002, 0003, 0004, 0005 or 0006.",
                 "required": true
             }]
         }
@@ -261,12 +334,12 @@ no son herramientas de esta simulacion."
             only_argument(&input.arguments, "adr")?;
             let adr = input.arguments.get("adr").ok_or((
                 JSONRPC_INVALID_PARAMS,
-                "missing required argument adr; use 0001..0005".to_owned(),
+                "missing required argument adr; use 0001..0006".to_owned(),
             ))?;
             let uri = format!("flex://adr/{adr}");
             let document = DOCUMENTS.iter().find(|d| d.uri == uri).ok_or((
                 JSONRPC_INVALID_PARAMS,
-                "adr must be one of 0001, 0002, 0003, 0004, 0005".to_owned(),
+                "adr must be one of 0001, 0002, 0003, 0004, 0005, 0006".to_owned(),
             ))?;
             format!(
                 "Revisa el cambio propuesto frente a esta ADR. Distingue decisiones \

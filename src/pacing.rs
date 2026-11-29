@@ -105,6 +105,43 @@ impl PacingProbe {
         self.deadline
     }
 
+    /// Project elapsed durations without consuming samples or moving any clock.
+    pub fn snapshot(&self, now: Instant) -> Value {
+        let end = now.min(self.deadline).max(self.state_since);
+        let pending = end.duration_since(self.state_since).as_secs_f64();
+        json!({
+            "status": "measuring",
+            "requested_seconds": MEASUREMENT_DURATION.as_secs_f64(),
+            "measured_wall_seconds": end.duration_since(self.start).as_secs_f64(),
+            "started_unix_ms": self.started_unix_ms,
+            "visibility": {
+                "visible_seconds": self.visible_seconds + if self.state.visible { pending } else { 0.0 },
+                "hidden_seconds": self.hidden_seconds + if self.state.visible { 0.0 } else { pending },
+                "occluded_seconds": self.occluded_seconds + if self.state.occluded { pending } else { 0.0 },
+                "paused_seconds": self.paused_seconds + if self.state.paused { pending } else { 0.0 },
+                "tools_enabled_seconds": self.tools_seconds + if self.state.tools_enabled { pending } else { 0.0 },
+                "durations_may_overlap": true,
+            },
+            "frames": {
+                "present_calls": self.presented,
+                "running_visible_unoccluded": self.presented_running,
+                "paused": self.presented_paused,
+                "retry_events": self.retries,
+                "interval_samples": self.frame_intervals.len(),
+                "mean_interval_seconds": mean(&self.frame_intervals),
+            },
+            "physics": {
+                "steps": self.physics_steps,
+                "manual_steps": self.manual_steps,
+                "timed_invocations": self.physics_means.len(),
+                "mean_cpu_seconds_per_step": (self.physics_steps > 0).then(|| self.physics_cpu_seconds / self.physics_steps as f64),
+                "discarded_seconds": self.discarded_seconds,
+            },
+            "scenario_change_commands": self.scenario_changes,
+            "sampling": "Only already collected F2 samples; durations projected to the read time, capped at the deadline. Percentiles are available only in the finished report. CPU timing, not GPU/display timing.",
+        })
+    }
+
     fn account_until(&mut self, now: Instant) {
         let now = now.min(self.deadline).max(self.state_since);
         let seconds = now.duration_since(self.state_since).as_secs_f64();
@@ -346,6 +383,39 @@ mod tests {
             paused: false,
             tools_enabled: false,
         }
+    }
+
+    #[test]
+    fn snapshots_preserve_clocks_samples_and_the_finished_report() {
+        let t = Instant::now();
+        let mut probe = PacingProbe::new(t, state(), "Vulkan".into(), [1280, 720]);
+        probe.presented(t + Duration::from_secs(1));
+        probe.presented(t + Duration::from_secs(2));
+        probe.physics(PhysicsSample {
+            completed_at: t + Duration::from_secs(2),
+            steps: 2,
+            cpu_seconds: 0.004,
+            discarded_seconds: 0.01,
+            manual: false,
+        });
+        let snapshot = probe.snapshot(t + Duration::from_secs(3));
+        assert_eq!(snapshot["frames"]["interval_samples"], 1);
+        assert_eq!(snapshot["physics"]["steps"], 2);
+        assert_eq!(snapshot["visibility"]["visible_seconds"], 3.0);
+        assert_eq!(probe.state_since, t);
+        assert_eq!(probe.last_present, Some(t + Duration::from_secs(2)));
+        assert_eq!(probe.frame_intervals, vec![1.0]);
+        assert_eq!(snapshot, probe.snapshot(t + Duration::from_secs(3)));
+        assert_eq!(
+            probe.snapshot(t + Duration::from_secs(400))["measured_wall_seconds"],
+            300.0
+        );
+        probe.presented(t + Duration::from_secs(4));
+        let report = probe.finish(t + Duration::from_secs(5), "cancelled");
+        assert_eq!(report["frames"]["interval_samples"], 2);
+        assert_eq!(report["frames"]["mean_interval_seconds"], 1.5);
+        assert_eq!(report["visibility"]["visible_seconds"], 5.0);
+        assert_eq!(report["physics"]["steps"], 2);
     }
 
     #[test]

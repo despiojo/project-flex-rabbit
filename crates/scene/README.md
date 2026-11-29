@@ -11,6 +11,8 @@ cuenta, no recarga en caliente y no requiere GPU.
 - Galería incorporada: `flex_scene::EXAMPLES`, con id, etiqueta, descripción y
   JSON fuente en [`schemas/examples`](../../schemas/examples). La aplicación
   la expone en el inspector F1, mediante **Declarative scenes → Load example**.
+  La aplicación también acepta `--scene PATH` y `--watch-scene` (AG-21);
+  el crate conserva su contrato sin I/O ni watcher.
 
 ## Ejemplos visuales
 
@@ -35,8 +37,44 @@ El suelo sin fricción/restitución evita aplicar el mismo coeficiente a todas
 las cajas de las comparaciones. Rapier combina ambos materiales mediante
 promedio: los valores indicados son los de cada caja, no el coeficiente
 efectivo de contacto. La caja sin fricción sale de cámara: reinicia para
-repetir la comparación. No hay aleatoriedad, autoencuadre ni recarga;
-los JSON se incorporan al compilar.
+repetir la comparación. No hay aleatoriedad ni autoencuadre;
+los JSON de la galería se incorporan al compilar. La recarga opcional de
+archivos externos no modifica la galería incorporada.
+
+### Carga y recarga en la aplicación (AG-21)
+
+`cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene PATH --watch-scene --tools`
+carga la ruta explícita y observa su contenido cada 250 ms con debounce de
+250 ms. Sin `--watch-scene` solo se carga al arrancar. La aplicación limita
+las escenas a 64 cajas, mantiene la pausa y conserva el último mundo válido
+ante errores; R reconstruye el último documento válido en memoria.
+Los informes JSON de stderr y los avisos del inspector contienen `file`,
+`errors[].code`, `errors[].path` y `errors[].message`. Además de los códigos
+del crate, `io_error` indica fallo de lectura con el puntero raíz `""`;
+`limit_exceeded` en `/bodies` indica el límite del host o IDs agotados.
+No se repite un rechazo sin cambios de contenido; la siguiente carga válida
+limpia el informe. No hay dependencia nueva ni garantía de latencia en disco
+lento: el sondeo es síncrono y lee como máximo 1 MiB más un byte.
+
+Validación del 2026-11-29, sobre la implementación AG-21 y la base
+`51584efe9aa1a972d86ddf10c1f14d4dcdb4feb5`, toolchain
+`+1.99.1-x86_64-pc-windows-msvc` y fork parcheado indicado arriba:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --all-targets -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture scene_file_startup_and_paused_hot_reload_are_transactional -- --ignored --nocapture
+```
+
+31 pruebas unitarias de la aplicación pasan, incluidas cuatro nuevas sin GPU:
+argumentos opt-in, debounce/recuperación/errores únicos, lectura acotada y
+sustitución transaccional con reinicio de geometría/uniones y pausa.
+La regresión live Vulkan pasa: carga inicial de dos cajas, recarga a tres
+en pausa, versión inválida rechazada una vez con `/version` sin cambiar el
+estado, recuperación a cuatro cajas y cero pasos tras las recargas pausadas.
+Una segunda ejecución sin watcher conserva cuatro cajas aunque el archivo
+pase a cinco. Ambos procesos se cierran al finalizar. Clippy no informa
+warnings. No se midió rendimiento GPU ni latencia máxima de recarga.
 
 ### Medidas headless — 2026-11-29
 
@@ -145,6 +183,8 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\
 lectura sale con 2. Las pruebas validan los ejemplos con el esquema
 (`jsonschema` fijado como dependencia de desarrollo) y el parser.
 
-Pendiente: publicar el esquema en el catálogo MCP o añadir una herramienta de
-carga en `crates/agent`, una opción `--scene` para archivos arbitrarios en la
-aplicación y la recarga de AG-21. La galería del inspector es finita y explícita.
+El esquema y los ejemplos se publican como recursos MCP
+(`flex://schemas/scene`, `flex://scenes/examples/{id}`) y `sim_load_scene`
+carga escenas headless en `crates/agent`. Pendiente: una opción `--scene`
+para archivos arbitrarios en la aplicación, la carga live por MCP y la
+recarga de AG-21. La galería del inspector es finita y explícita.

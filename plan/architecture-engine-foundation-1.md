@@ -2,7 +2,7 @@
 goal: Define the foundation plan for project-flex-rabbit
 version: 1.0
 date_created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-11-29
 owner: project-flex-rabbit
 status: 'In Progress'
 tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
@@ -108,19 +108,25 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 
 ### Agentic catalog (AG-22)
 
-AG-22 is partially implemented for currently available assets: read-only MCP resource
+AG-22 is implemented: read-only MCP resource
 list/read and prompt list/get, bundled ADRs and experiment READMEs, published
-tool input schemas, and the built-in headless scenario. Prompts supply bounded
-experiment instructions and ADR review, not executable scene formats.
-The catalog performs no runtime filesystem access or simulation mutation.
-No versioned saved scenarios are available, and the AG-20 scene schema is not
-yet published in the catalog; inspector
-ScenarioFile configurations are not implicitly imported or converted.
+tool input schemas, the built-in headless scenario, the AG-20 scene schema
+(`flex://schemas/scene`) and the six built-in declarative scene examples
+(`flex://scenes/examples/{id}`) as the versioned saved scenes. Prompts supply
+bounded experiment instructions and ADR review.
+The catalog performs no runtime filesystem access or simulation mutation;
+inspector ScenarioFile configurations are not implicitly imported or converted.
 URI templates, subscriptions and change notifications are not supported.
-AG-22 remains in progress until saved scenes and the AG-20 scene schema are
-published through it.
 Headless protocol tests cover discovery, error contracts, stdio and
 state/recording preservation.
+
+AG-24 is in progress: the headless `sim_load_scene` tool validates a
+flex-scene v1 document (or built-in example id) with `crates\scene`, reports
+accumulated JSON-Pointer errors as `invalid_scene`, and replaces the
+simulation with the scene's `Scenario` and revolute/spherical `Articulation`.
+Recordings store an `initial_scene` baseline and normalized scene documents;
+live mode rejects the tool with `unsupported_live_tool`. Live loading, ragdoll
+and deformables remain pending.
 
 ### Declarative scene format (AG-20)
 
@@ -147,9 +153,34 @@ measurements are in `crates\scene\README.md`. Bounce transient floor overlap
 is 52.56 mm even with CCD: a visual demo, not TEST-004 acceptance evidence.
 No GPU performance or long-run stability claim is made.
 Joints on boxes with the default Z translation lock
-are documented as divergent, not rejected. Later dependent steps: an MCP
-resource or tool in `crates\agent`, a `--scene` application option, and
-AG-21 hot reload.
+are documented as divergent, not rejected. Later dependent step: an MCP
+resource or tool in `crates\agent`.
+
+### Scene file loading and hot reload (AG-21)
+
+AG-21 is implemented (2026-11-29): opt-in `--scene PATH` startup loading
+and `--watch-scene` content polling (250 ms) with 250 ms debounce, without
+new dependencies. Both use the gallery's explicit transactional replacement
+at the EventLoop command boundary, preserving pause, renewing inspector IDs,
+and rebuilding geometry, materials, locks and joints. R restarts the last
+valid in-memory document. Invalid input leaves the world unchanged and emits
+JSON errors with stable codes and JSON Pointer paths to stderr and inspector
+warnings. The host retains its 64-box cap. Polling continues while paused or
+hidden, but bounded synchronous reads can delay the event loop on slow files.
+Root tests pass (31 unit tests), and all-target clippy passes with warnings
+denied. A Vulkan integration regression verifies startup loading, paused
+reload, unchanged state after rejection, recovery, and no reload without
+the watcher; both application processes are closed. Commands and measured
+limits are recorded in `crates\scene\README.md`. No maximum reload latency
+or GPU performance claim is made.
+
+### Authoring skills (AG-23)
+
+Three project skills cover declarative scene authoring, isolated experiment
+crates, and reproducible result recording. They retain the existing opt-in
+boundaries and preserve earlier measurements. Arbitrary scene simulation uses
+an explicit headless test of the existing `flex-scene` API; the validation CLI
+does not step physics and MCP does not load scene files.
 
 ### Live engine control (AG-10/11)
 
@@ -164,7 +195,7 @@ shared dispatch without accessing live state or recordings.
 Agent tests (19), root tests (24), strict agent and root clippy, and a real
 Vulkan stdio-to-live run passed. Measured results, tested source revision and
 limits are recorded in docs\agentic.md. Long-duration IPC endurance, cross-user
-isolation remain unverified; AG-13 remains pending. AG-12 adds the live-only
+isolation remain unverified. AG-12 adds the live-only
 `frame_capture` tool: an on-demand offscreen render of the current scene,
 read back as an sRGB PNG (longest side ≤ 256 px) plus optional linear
 Depth32Float values, with a 2 s GPU wait and no physics stepping. It requires
@@ -174,6 +205,52 @@ through `content` for every negotiated MCP version. Headless calls return
 measurements are in docs\agentic.md; the ignored root test
 `tests\live_capture.rs` (`--test live_capture -- --ignored`) automates the
 paused color/depth capture against the real application.
+
+AG-13 is implemented: live-only `measurements://live/pacing` exposes immutable
+F2 counters and the latest finished/interrupted in-memory report;
+`measurements://live/memory` reads Windows current graphical-process working
+set, peak working set and private commit counters in bytes. Resource reads
+use a separate EventLoop callback, without stepping, resetting clocks,
+starting F2, flushing samples, requesting redraws or reading files. Headless
+does not advertise these resources and rejects explicit reads. Measurement
+text is capped at 64 KiB with explicit unavailable/size errors. ADR 0006 is
+also bundled in the closed catalog and review prompt.
+
+AG-13 validation: 30 agent and 32 root tests, strict clippy for both, plus
+the selective ignored Vulkan live measurement test passed. Three paused
+live reads left the complete physics state and unstarted F2 unchanged and
+returned actual Windows memory counters for the graphical PID. Commands,
+source baseline and measured values are in docs\agentic.md. Active probe
+read invariants are covered by deterministic unit tests, not a new 300 s
+live run; sustained IPC overhead and GPU memory remain unmeasured.
+
+### Native plugin API (AG-30)
+
+AG-30 is partially delivered as the standalone headless crate
+`crates\plugin-api` (`flex-plugin-api`), depending only on `flex-physics`
+(ADR 0006). Plugins declare a namespaced name, contract version and
+deny-by-default capabilities; the host rejects invalid, duplicate and
+foreign-version manifests with stable codes and drives register → init →
+per-fixed-step hook → shutdown. Hooks only read a capability-filtered view
+and queue bounded commands that the host applies after all hooks, before
+the fixed step, through the validated `Simulation` API. Hook errors and
+panics fault only that plugin and discard its tick commands. Eight headless
+tests and strict clippy pass. It is not a sandbox (AG-31), has no dynamic
+loading, and is not yet integrated into the application or flex-mcp.
+
+### Headless candidate evaluation (AG-33)
+
+`flex-mcp` exposes the headless-only `sim_evaluate` tool
+(`crates\agent\src\evaluate.rs`). It runs 1–16 agent-proposed candidates
+(sim_create scenario, flex-scene v1 document or built-in example) for the
+same fixed step count (≤ 3600) in isolated simulations, never touching the
+server world or an active recording, and reports the existing `sim_step`
+metrics plus final speed and height per candidate. The score is one
+caller-selected metric with an explicit goal; ranking is deterministic.
+Requests are fully validated before any work (≤ 256 bodies per candidate,
+total bodies×steps ≤ 1,000,000). Live mode rejects it. No automatic search
+or optimiser is provided; limits and measurements are in
+`crates\agent\README.md`.
 
 ## 3. Alternatives
 
@@ -225,7 +302,7 @@ paused color/depth capture against the real application.
 - **TEST-009**: Verify soft-body tearing/cutting isolates pieces, updates deformable meshes, and does not corrupt fixed-step state.
 - **TEST-010**: Document why fluid and general destruction remain external or future experiments if Rapier core APIs do not provide the required behavior.
 - **TEST-005/008/009/010 evidence**: Isolated experiment results and their limitations are documented in `crates\ragdoll\README.md` and `crates\deformables\README.md`. The deformable floor-contact experiment measures contact skin separately from geometric clearance. These do not establish renderer or integrated-engine acceptance.
-- **Core joint API evidence (REQ-006)**: `flex-physics` now creates and removes validated revolute (explicit per-body axes) and spherical impulse joints between boxes or a fixed world frame, with atomic rejection, stale-id errors, and reset reconstruction of a construction-time `Articulation`. Headless tests in `crates\physics\tests\joints.rs` measured maximum anchor separation of 0.0416 mm (revolute, 600 steps), 0.0435 mm (spherical, 600 steps, 0.4387 m out-of-plane swing), and 0.2786 mm (two-link revolute chain, 1,200 steps), plus bit-identical traces after reset. Exposed declaratively through the AG-20 scene format (`crates\scene`), not through MCP; this does not complete AG-24 or any ragdoll task.
+- **Core joint API evidence (REQ-006)**: `flex-physics` now creates and removes validated revolute (explicit per-body axes) and spherical impulse joints between boxes or a fixed world frame, with atomic rejection, stale-id errors, and reset reconstruction of a construction-time `Articulation`. Headless tests in `crates\physics\tests\joints.rs` measured maximum anchor separation of 0.0416 mm (revolute, 600 steps), 0.0435 mm (spherical, 600 steps, 0.4387 m out-of-plane swing), and 0.2786 mm (two-link revolute chain, 1,200 steps), plus bit-identical traces after reset. Exposed declaratively through the AG-20 scene format (`crates\scene`) and loadable headless over MCP with `sim_load_scene`; this advances AG-24 but does not complete it or any ragdoll task.
 
 ## 7. Risks & Assumptions
 

@@ -3,6 +3,120 @@ use flex_physics::{Scenario, Simulation};
 use serde_json::{Value, json};
 
 #[test]
+fn live_resources_are_closed_validated_bounded_and_separate_from_tools() {
+    use flex_agent::{ToolError, handle_request_with_resources, measurements};
+    let request = |params: Value, live, result: Result<Value, ToolError>| {
+        handle_request_with_resources(
+            json!({"id": 9, "method": "resources/read", "params": params}),
+            live,
+            |_, _| panic!("resources must never execute tools"),
+            |uri| {
+                assert_eq!(uri, measurements::PACING_URI);
+                result.clone()
+            },
+        )
+        .unwrap()
+    };
+    let value = json!({"source": "live", "status": "not_started", "active": null});
+    let reply = request(
+        json!({"uri": measurements::PACING_URI}),
+        true,
+        Ok(value.clone()),
+    );
+    let content = &reply["result"]["contents"][0];
+    assert_eq!(content["uri"], measurements::PACING_URI);
+    assert_eq!(content["mimeType"], "application/json");
+    assert_eq!(
+        serde_json::from_str::<Value>(content["text"].as_str().unwrap()).unwrap(),
+        value
+    );
+    for params in [
+        json!({"uri": measurements::PACING_URI, "path": "secret"}),
+        json!({"uri": 1}),
+        json!({"uri": "measurements://live/pacing/../memory"}),
+    ] {
+        let reply = handle_request_with_resources(
+            json!({"id": 9, "method": "resources/read", "params": params}),
+            true,
+            |_, _| panic!("not a tool"),
+            |_| panic!("invalid or unknown URI must not call the host"),
+        )
+        .unwrap();
+        assert!(reply["error"]["code"].is_i64());
+    }
+    let unavailable = request(
+        json!({"uri": measurements::PACING_URI}),
+        true,
+        Err(ToolError::new("live_unavailable", "not initialized")),
+    );
+    assert_eq!(unavailable["error"]["code"], -32003);
+    assert!(
+        unavailable["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("live_unavailable:")
+    );
+    let oversized = request(
+        json!({"uri": measurements::PACING_URI}),
+        true,
+        Ok(json!({"data": "x".repeat(measurements::MAX_RESOURCE_BYTES)})),
+    );
+    assert!(
+        oversized["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("measurement_limit_exceeded:")
+    );
+    for uri in [measurements::PACING_URI, measurements::MEMORY_URI] {
+        let headless = handle_request_with_resources(
+            json!({"id": 9, "method": "resources/read", "params": {"uri": uri}}),
+            false,
+            |_, _| panic!("not a tool"),
+            |_| panic!("headless must not fabricate live data"),
+        )
+        .unwrap();
+        assert!(
+            headless["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("live_required:")
+        );
+    }
+    let listed = handle_request(
+        json!({"id": 1, "method": "resources/list"}),
+        true,
+        |_, _| panic!("discovery is immutable"),
+    )
+    .unwrap();
+    let resources = listed["result"]["resources"].as_array().unwrap();
+    assert_eq!(
+        resources
+            .iter()
+            .filter(|r| r["uri"].as_str().unwrap().starts_with("measurements://"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn memory_resource_propagates_host_errors_without_a_success_payload() {
+    let reply = flex_agent::handle_request_with_resources(
+        json!({"id": 2, "method": "resources/read", "params": {"uri": flex_agent::measurements::MEMORY_URI}}),
+        true,
+        |_, _| panic!("not a tool"),
+        |_| Err(flex_agent::ToolError::new("memory_unavailable", "OS counter read failed")),
+    ).unwrap();
+    assert!(reply.get("result").is_none());
+    assert_eq!(reply["error"]["code"], -32003);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("memory_unavailable")
+    );
+}
+
+#[test]
 fn live_commands_revalidate_and_preserve_the_world_on_rejection() {
     let mut sim = Simulation::new(Scenario::default()).unwrap();
     assert_eq!(
@@ -88,11 +202,33 @@ fn live_discovery_does_not_advertise_headless_recording() {
     .unwrap();
     let tools = result["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "sim_pause"));
-    assert!(
-        !tools
-            .iter()
-            .any(|t| t["name"] == "sim_record" || t["name"] == "sim_replay")
+    assert!(!tools.iter().any(|t| t["name"] == "sim_record"
+        || t["name"] == "sim_replay"
+        || t["name"] == "sim_load_scene"
+        || t["name"] == "sim_evaluate"));
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    let before = sim.diagnostics();
+    assert_eq!(
+        call_live_tool(
+            &mut sim,
+            "sim_evaluate",
+            json!({
+                "candidates": [{ "scenario": {} }],
+                "objective": { "metric": "max_speed_mps", "goal": "minimize" }
+            })
+        )
+        .unwrap_err()
+        .code,
+        "unsupported_live_tool"
     );
+    assert_eq!(sim.diagnostics(), before);
+    assert_eq!(
+        call_live_tool(&mut sim, "sim_load_scene", json!({"example": "default"}))
+            .unwrap_err()
+            .code,
+        "unsupported_live_tool"
+    );
+    assert_eq!(sim.diagnostics(), before);
     assert_eq!(
         tools.iter().find(|t| t["name"] == "sim_step").unwrap()["inputSchema"]["properties"]["steps"]
             ["maximum"],
@@ -193,7 +329,6 @@ fn native_pipe_routes_stdio_to_the_authoritative_world_and_reconnects() {
 fn live_catalog_uses_static_resources_and_never_invokes_the_simulation() {
     let mut headless = flex_agent::Server::new();
     for (method, params) in [
-        ("resources/list", json!({})),
         ("resources/templates/list", json!({})),
         ("resources/read", json!({"uri": "flex://scenarios/default"})),
         (

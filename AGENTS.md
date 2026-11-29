@@ -20,6 +20,7 @@ documentación se escribe en español; el plan en `plan\` está en inglés.
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\physics\Cargo.toml
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\tools\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\plugin-api\Cargo.toml
 cargo +1.99.1-x86_64-pc-windows-msvc test --locked
 ```
 
@@ -30,7 +31,9 @@ Ejecuta solo los crates afectados. Los tests de `crates\tools` con
 
 - Servidor MCP `flex-motor` (`.mcp.json`, crate `crates\agent`): simulación
   headless sin GPU. Úsalo para experimentar y validar física.
-- Skill `motor-flex` en `.github\skills\motor-flex`.
+- Skills en `.github\skills\`: `motor-flex` para preparar y validar el motor;
+  `flex-scene-authoring` para escenas declarativas; `flex-experiment-authoring`
+  para experimentos aislados; `flex-experiment-results` para registrar evidencia.
 - Necesidades y etapas agentic: `docs\agentic.md`.
 
 ## Reglas
