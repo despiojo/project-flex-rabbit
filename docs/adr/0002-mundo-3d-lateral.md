@@ -13,7 +13,12 @@ El diseño busca una sensación divertida y física reactiva con modelos 3D, per
 
 **Convención inicial de trabajo:** plano X/Y, origen y reglas temporales definidos abajo. El límite de pasos por frame es una decisión técnica de coordinación, no una confirmación directa del usuario.
 
-**Pendiente:** proyección ortográfica o perspectiva, reglas de profundidad visual, grados de libertad específicos por personaje y plataformas futuras.
+**Implementación actual:** la cámara lateral del renderer usa proyección
+ortográfica (`src\render.rs`). Esto describe la cámara inicial, no fija todas
+las cámaras ni las futuras reglas de profundidad visual.
+
+**Pendiente:** reglas de profundidad visual, grados de libertad específicos
+por personaje y plataformas futuras.
 
 ## Decisión o propuesta
 
@@ -35,7 +40,8 @@ Ningún módulo de físicas debe asumir 2D.
   X/Y. La deriva se mide respecto a la Z inicial del cuerpo, no mediante su
   proyección visual. Colliders y modelos conservan volumen y profundidad 3D.
 - Los ejes y límites de las articulaciones se declaran explícitamente. La
-  proyección y el uso visual de la profundidad se decidirán por separado.
+  cámara inicial es ortográfica; el uso visual de la profundidad se decidirá
+  por separado.
 
 El bloqueo simultáneo de estos grados de libertad tiene el riesgo de fricción
 del issue #1047 descrito en ADR-0003. La corrección del fork superó las

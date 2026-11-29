@@ -45,8 +45,9 @@ en un proceso hijo:
 powershell.exe -NoProfile -Command '$env:VK_LOADER_LAYERS_DISABLE = "VK_LAYER_reshade"; & vulkaninfo.exe --summary; exit $LASTEXITCODE'
 ```
 
-La enumeración no demuestra que funcionen la creación de un dispositivo o una
-surface mediante wgpu. Esas comprobaciones corresponden a TASK-006 y TEST-001.
+Esta observación de `vulkaninfo` por sí sola no demuestra que wgpu pueda crear
+un device o una surface. El plan registra TASK-006 —probe de wgpu Vulkan—
+como completada; la aceptación visual completa de TEST-002 sigue pendiente.
 No se desactivará la capa para el proyecto de forma permanente sin una decisión
 específica.
 

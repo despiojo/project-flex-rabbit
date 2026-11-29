@@ -4,9 +4,11 @@ Motor de juego propio en Rust, para Windows primero, con mundo y físicas 3D
 y cámara lateral. El objetivo es explorar una animación procedural elástica
 y reactiva.
 
-El proyecto está en sus primeras fases. El plan y las decisiones técnicas
-están en [`plan`](plan/architecture-engine-foundation-1.md) y
-[`docs`](docs/).
+La base de física rígida, el renderer inicial Vulkan y las herramientas agentic
+headless están implementados. El plan sigue en curso: quedan carga live de
+escenas por MCP, integración de plugins, capacidades avanzadas y aceptación
+visual completa. El estado medido y los límites están en
+[`plan`](plan/architecture-engine-foundation-1.md) y [`docs`](docs/).
 
 Los experimentos aislados de [ragdoll](crates/ragdoll/README.md) y
 [deformables](crates/deformables/README.md) documentan resultados y límites.

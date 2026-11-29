@@ -11,7 +11,15 @@ project-flex-rabbit necesita un motor propio con prioridad en físicas reactivas
 
 **Acordado:** usar Rust, bibliotecas especializadas y mantener el control del núcleo del motor. El objetivo inicial de Windows es `x86_64-pc-windows-msvc`; la base física es un fork de `rapier3d 0.36.1`.
 
-**Pendiente:** seleccionar versiones exactas y features del resto de dependencias, organización final de crates, estrategia de integración ECS/scene graph y políticas detalladas de async, assets y hot reload.
+**Estado actual:** la aplicación usa `winit`, `wgpu` sobre Vulkan y `egui`
+optativo; las versiones y features fijadas por los lockfiles se registran en
+`docs\dependencias.md`. Esta configuración es la implementación vigente, no
+una afirmación de que la arquitectura completa esté cerrada.
+
+**Pendiente:** decidir si se necesita ECS/scene graph, la organización final
+del motor y las políticas de async y assets. La carga y recarga optativa de
+escenas ya están implementadas (AG-20/21); su alcance y límites constan en
+`docs\agentic.md` y `crates\scene\README.md`.
 
 ## Decisión o propuesta
 
@@ -29,12 +37,12 @@ versiones candidatas, features y mínimos de Rust se registran en
 `docs\dependencias.md`; el entorno observado y sus excepciones, en
 `docs\toolchain.md`.
 
-Las propuestas iniciales son:
+La implementación actual usa:
 
 - `winit` para ventana, eventos y entrada;
-- `wgpu` para gráficos;
-- `egui` para herramientas;
-- tipos 3D compatibles con nalgebra y wgpu.
+- `wgpu` con Vulkan para gráficos;
+- `egui` optativo para herramientas;
+- `glam` en el renderer y arrays 3D/cuaterniones XYZW en la frontera con Rapier.
 
 No se adopta Bevy ni un framework completo de juego en esta fase. Tampoco se adopta una solución FFI o C++ para el núcleo inicial.
 

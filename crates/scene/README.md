@@ -185,6 +185,6 @@ lectura sale con 2. Las pruebas validan los ejemplos con el esquema
 
 El esquema y los ejemplos se publican como recursos MCP
 (`flex://schemas/scene`, `flex://scenes/examples/{id}`) y `sim_load_scene`
-carga escenas headless en `crates/agent`. Pendiente: una opción `--scene`
-para archivos arbitrarios en la aplicación, la carga live por MCP y la
-recarga de AG-21. La galería del inspector es finita y explícita.
+carga escenas headless en `crates/agent`. La aplicación admite `--scene PATH`
+y `--watch-scene` opt-in, con sustitución transaccional documentada arriba.
+Pendiente: carga live por MCP; la galería del inspector es finita y explícita.

@@ -52,7 +52,8 @@ Requiere la aplicación con ventana estable (fases 2–4 del plan).
 
 ### Etapa 2 — Escena y contenido editables por agentes
 
-Requiere un formato de escena más allá de cajas (DEP-008 del plan).
+El formato actual amplía los escenarios de una caja con ids y articulaciones
+revolute/spherical; todavía no admite mallas ni otros tipos de cuerpo.
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
@@ -91,7 +92,7 @@ Ver [`crates/agent/README.md`](../crates/agent/README.md) y la skill
 
 ### Alcance disponible de AG-22
 
-El servidor publica los `inputSchema` existentes de `tools/list`, los cinco
+El servidor publica los `inputSchema` existentes de `tools/list`, los seis
 ADR, el escenario predeterminado de `flex-physics` como argumentos de
 `sim_create`, el esquema de escena AG-20 (`flex://schemas/scene`), los seis
 ejemplos declarativos de la galería (`flex://scenes/examples/{id}`) y los
