@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/despiojo/project-flex-rabbit/schemas/scene.schema.json",
+  "title": "flex-scene v1",
+  "description": "Declarative initial scene for flex-physics: world parameters, static floor, dynamic boxes and impulse joints. Units are metres, kilograms, seconds and radians. The flex-scene parser additionally rejects duplicate ids, unknown or self-referencing joint bodies, revolute axes shorter than 1e-6, numbers that overflow f32 and files over 1 MiB.",
+  "type": "object",
+  "required": ["format", "version"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "flex-scene" },
+    "version": { "const": 1, "description": "Breaking changes use a new version." },
+    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "seed": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615, "default": 0, "description": "Opaque scenario identifier; no randomness is applied." },
+    "world": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gravity": { "$ref": "#/$defs/vec3", "default": [0, -9.81, 0] },
+        "solver_iterations": { "type": "integer", "minimum": 1, "maximum": 128, "default": 8 }
+      }
+    },
+    "floor": {
+      "type": "object",
+      "description": "Static floor whose top surface stays at Y=0.",
+      "additionalProperties": false,
+      "properties": {
+        "half_extents": { "$ref": "#/$defs/positiveVec3", "default": [20, 0.5, 20] },
+        "friction": { "type": "number", "minimum": 0, "default": 0.5 },
+        "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 }
+      }
+    },
+    "bodies": {
+      "type": "array",
+      "description": "Dynamic bodies in construction order; omitted means none.",
+      "maxItems": 1000,
+      "default": [],
+      "items": { "$ref": "#/$defs/body" }
+    },
+    "joints": {
+      "type": "array",
+      "description": "Impulse joints inserted in order after body locks.",
+      "maxItems": 1000,
+      "default": [],
+      "items": { "$ref": "#/$defs/joint" }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "positiveVec3": {
+      "type": "array",
+      "items": { "type": "number", "exclusiveMinimum": 0 },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "bool3": {
+      "type": "array",
+      "items": { "type": "boolean" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "body": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "allOf": [{ "$ref": "#/$defs/id" }, { "not": { "const": "world" } }],
+          "description": "Unique among bodies and joints; \"world\" is reserved."
+        },
+        "shape": {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "default": { "type": "box", "half_extents": [0.5, 0.5, 0.5] },
+          "properties": {
+            "type": { "const": "box" },
+            "half_extents": { "$ref": "#/$defs/positiveVec3", "default": [0.5, 0.5, 0.5] }
+          }
+        },
+        "center": { "$ref": "#/$defs/vec3", "default": [0, 2, 0] },
+        "angle_z": { "type": "number", "default": 0 },
+        "linear_velocity": {
+          "type": "array",
+          "description": "Initial velocity in m/s; Z must be 0.",
+          "prefixItems": [{ "type": "number" }, { "type": "number" }, { "const": 0 }],
+          "items": false,
+          "minItems": 3,
+          "default": [0, 0, 0]
+        },
+        "angular_velocity_z": { "type": "number", "default": 0 },
+        "mass": { "type": "number", "exclusiveMinimum": 0, "default": 1 },
+        "friction": { "type": "number", "minimum": 0, "default": 0.5 },
+        "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+        "linear_damping": { "type": "number", "minimum": 0, "default": 0 },
+        "angular_damping": { "type": "number", "minimum": 0, "default": 0 },
+        "ccd": { "type": "boolean", "default": false },
+        "locks": {
+          "type": "object",
+          "description": "World-axis locks; true locks the axis. Omitted fields keep the physics default (translation Z, rotation X/Y).",
+          "additionalProperties": false,
+          "properties": {
+            "translation": { "$ref": "#/$defs/bool3", "default": [false, false, true] },
+            "rotation": { "$ref": "#/$defs/bool3", "default": [true, true, false] }
+          }
+        }
+      }
+    },
+    "joint": {
+      "type": "object",
+      "required": ["kind", "body1", "body2"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "allOf": [{ "$ref": "#/$defs/id" }, { "not": { "const": "world" } }]
+        },
+        "kind": { "enum": ["revolute", "spherical"] },
+        "body1": { "$ref": "#/$defs/id", "description": "Body id or \"world\" (fixed frame at the origin, identity rotation)." },
+        "body2": { "$ref": "#/$defs/id" },
+        "anchor1": { "$ref": "#/$defs/vec3", "default": [0, 0, 0], "description": "Anchor in body1's local frame." },
+        "anchor2": { "$ref": "#/$defs/vec3", "default": [0, 0, 0], "description": "Anchor in body2's local frame." },
+        "axis1": { "$ref": "#/$defs/vec3", "description": "Revolute only: rotation axis in body1's frame." },
+        "axis2": { "$ref": "#/$defs/vec3", "description": "Revolute only: rotation axis in body2's frame." },
+        "contacts_enabled": { "type": "boolean", "default": true, "description": "Whether the two joined bodies may still collide." }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "revolute" } } },
+          "then": { "required": ["axis1", "axis2"] }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "spherical" } } },
+          "then": { "not": { "anyOf": [{ "required": ["axis1"] }, { "required": ["axis2"] }] } }
+        }
+      ]
+    }
+  }
+}

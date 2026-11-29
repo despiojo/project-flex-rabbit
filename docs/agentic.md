@@ -56,7 +56,7 @@ Requiere un formato de escena más allá de cajas (DEP-008 del plan).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json` | ⏳ |
+| AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); aún no publicado en MCP ni cargable desde la aplicación | ✅ |
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | watcher opcional | ⏳ |
 | AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`; faltan escenarios guardados y esquema de escena | 🚧 |
 | AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `.github/skills/*` | ⏳ |
@@ -103,10 +103,24 @@ Las listas son finitas, sin paginación, suscripciones ni avisos de cambios;
 El alcance no incluye escenarios guardados: no hay activos versionados de
 ese tipo disponibles. Las configuraciones locales `ScenarioFile` del
 inspector son distintas de `sim_create` y `sim_record`, y no se importan
-implícitamente. AG-20 sigue pendiente: no existe un esquema general de escena.
+implícitamente. El esquema de escena AG-20 existe, pero el catálogo MCP aún
+no lo publica.
 Los experimentos aislados no tienen un formato declarativo publicado ni son
 ejecutables mediante las herramientas de cajas. Los URI, argumentos, errores
 y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
+
+### Formato de escena (AG-20)
+
+`schemas/scene.schema.json` (v1, `"format": "flex-scene"`) describe mundo,
+suelo, cajas con id estable y uniones `revolute`/`spherical` entre cajas o
+`world`. `crates/scene` lo valida sin GPU, acumula errores con JSON Pointer y
+convierte explícitamente la escena en `Scenario` y `Articulation`; el CLI
+`flex-scene validate` imprime un informe JSON. Solo hay cajas; no hay paso de
+tiempo, mallas ni extensiones. No cambia `sim_create`, las grabaciones, el
+inspector ni el arranque. Las uniones sobre cajas con el bloqueo Z por
+defecto divergen (documentado, no rechazado). Pasos posteriores: recurso o
+herramienta MCP en `crates/agent`, `--scene` en la aplicación y AG-21.
+Detalles en [`crates/scene/README.md`](../crates/scene/README.md).
 
 ### Control live disponible (AG-10/11)
 

@@ -15,6 +15,12 @@ preparado con el parche versionado, no desde crates.io.
 | `egui`, `egui-wgpu`, `egui-winit` | `0.37.0` | Integrados; interfaz desactivada por defecto. | 1.95 en los tres paquetes. |
 | `parry3d` | `0.31.1` | Requisito `^0.31.1`; resolución fijada por cada lockfile. | MSRV transitivo no validado. |
 | Tipos matemáticos | `glam 0.30.9` en renderer | La frontera con física usa arrays 3D y cuaterniones XYZW. | MSRV transitivo no validado. |
+| `serde`, `serde_json` en `crates/scene` | `=1.0.229`, `=1.0.154` | Parser del formato de escena. | MSRV transitivo no validado. |
+| `jsonschema` (desarrollo, `crates/scene`) | `=0.63.2`, sin features predeterminadas | Solo pruebas: valida ejemplos y casos inválidos contra el esquema publicado; sin resolución HTTP ni de archivos. | 1.85. |
+
+`jsonschema` activa `float_roundtrip` en `serde_json` dentro de las pruebas.
+El parser lee los números como f64 y los reduce a f32 para que su resultado
+no dependa de esa unificación de features.
 
 Los metadatos de `egui-wgpu 0.37.0` requieren `wgpu ^30.0`, y los de
 `egui-winit 0.37.0` requieren `winit ^0.30.13`. Esto hace compatibles las

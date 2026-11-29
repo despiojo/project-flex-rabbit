@@ -113,12 +113,34 @@ list/read and prompt list/get, bundled ADRs and experiment READMEs, published
 tool input schemas, and the built-in headless scenario. Prompts supply bounded
 experiment instructions and ADR review, not executable scene formats.
 The catalog performs no runtime filesystem access or simulation mutation.
-No versioned saved scenarios or general scene schema are available; inspector
+No versioned saved scenarios are available, and the AG-20 scene schema is not
+yet published in the catalog; inspector
 ScenarioFile configurations are not implicitly imported or converted.
 URI templates, subscriptions and change notifications are not supported.
-AG-22 remains in progress until saved scenes and the AG-20 scene schema exist.
+AG-22 remains in progress until saved scenes and the AG-20 scene schema are
+published through it.
 Headless protocol tests cover discovery, error contracts, stdio and
 state/recording preservation.
+
+### Declarative scene format (AG-20)
+
+AG-20 is implemented as a separate boundary: `schemas\scene.schema.json`
+(JSON Schema 2020-12, `"format": "flex-scene"`, version 1) and the
+`crates\scene` (`flex-scene`) crate, which parses and validates scene files
+without a GPU and explicitly converts them into `Scenario` plus
+`Articulation`. Bodies are boxes with stable string ids mapped to array
+order; joints are revolute or spherical between bodies or `world`. Omitted
+fields use physics defaults; semantic errors are collected with JSON Pointer
+paths; size and count limits are 1 MiB and 1,000 bodies/joints. A
+`flex-scene validate` CLI reports JSON. Seven headless tests check the
+examples against the schema and the physics types, and schema/parser
+agreement on invalid documents; the chain example runs 60 steps without
+fault. There is no timestep, mesh or plugin support. `sim_create`,
+recordings, the inspector and default startup are unchanged; the file is
+never read implicitly. Joints on boxes with the default Z translation lock
+are documented as divergent, not rejected. Later dependent steps: an MCP
+resource or tool in `crates\agent`, a `--scene` application option, and
+AG-21 hot reload.
 
 ### Live engine control (AG-10/11)
 
@@ -194,7 +216,7 @@ paused color/depth capture against the real application.
 - **TEST-009**: Verify soft-body tearing/cutting isolates pieces, updates deformable meshes, and does not corrupt fixed-step state.
 - **TEST-010**: Document why fluid and general destruction remain external or future experiments if Rapier core APIs do not provide the required behavior.
 - **TEST-005/008/009/010 evidence**: Isolated experiment results and their limitations are documented in `crates\ragdoll\README.md` and `crates\deformables\README.md`. The deformable floor-contact experiment measures contact skin separately from geometric clearance. These do not establish renderer or integrated-engine acceptance.
-- **Core joint API evidence (REQ-006)**: `flex-physics` now creates and removes validated revolute (explicit per-body axes) and spherical impulse joints between boxes or a fixed world frame, with atomic rejection, stale-id errors, and reset reconstruction of a construction-time `Articulation`. Headless tests in `crates\physics\tests\joints.rs` measured maximum anchor separation of 0.0416 mm (revolute, 600 steps), 0.0435 mm (spherical, 600 steps, 0.4387 m out-of-plane swing), and 0.2786 mm (two-link revolute chain, 1,200 steps), plus bit-identical traces after reset. Not exposed through the scene or MCP; this does not complete AG-24 or any ragdoll task.
+- **Core joint API evidence (REQ-006)**: `flex-physics` now creates and removes validated revolute (explicit per-body axes) and spherical impulse joints between boxes or a fixed world frame, with atomic rejection, stale-id errors, and reset reconstruction of a construction-time `Articulation`. Headless tests in `crates\physics\tests\joints.rs` measured maximum anchor separation of 0.0416 mm (revolute, 600 steps), 0.0435 mm (spherical, 600 steps, 0.4387 m out-of-plane swing), and 0.2786 mm (two-link revolute chain, 1,200 steps), plus bit-identical traces after reset. Exposed declaratively through the AG-20 scene format (`crates\scene`), not through MCP; this does not complete AG-24 or any ragdoll task.
 
 ## 7. Risks & Assumptions
 

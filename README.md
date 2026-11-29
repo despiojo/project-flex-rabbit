@@ -17,6 +17,10 @@ etapa están en [`docs/agentic.md`](docs/agentic.md); el servidor MCP headless
 está en [`crates/agent`](crates/agent/README.md) y las instrucciones para
 agentes en [`AGENTS.md`](AGENTS.md).
 
+Las escenas declarativas (`*.scene.json`) se validan y convierten en física
+con [`crates/scene`](crates/scene/README.md), según el esquema publicado en
+[`schemas/scene.schema.json`](schemas/scene.schema.json).
+
 ## Física
 
 El arnés independiente de `friction-harness` prueba una corrección local

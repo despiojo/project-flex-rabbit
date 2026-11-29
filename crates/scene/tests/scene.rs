@@ -1,0 +1,248 @@
+use flex_physics::{
+    Articulation, AxisLocks, BoxId, BoxSpec, JointBody, JointKind, JointSpec, Scenario,
+};
+use flex_scene::{ErrorCode, MAX_SCENE_BYTES, SCHEMA, parse};
+use serde_json::{Value, json};
+
+const DEFAULT: &str = include_str!("../../../schemas/examples/default.scene.json");
+const CHAIN: &str = include_str!("../../../schemas/examples/two-link-chain.scene.json");
+
+fn schema_accepts(doc: &Value) -> bool {
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    jsonschema::validator_for(&schema).unwrap().is_valid(doc)
+}
+
+fn scene(extra: Value) -> Value {
+    let mut doc = json!({ "format": "flex-scene", "version": 1 });
+    doc.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    doc
+}
+
+fn errors(doc: &Value) -> Vec<(ErrorCode, String)> {
+    parse(doc.to_string().as_bytes())
+        .unwrap_err()
+        .into_iter()
+        .map(|e| (e.code, e.path))
+        .collect()
+}
+
+#[test]
+fn default_example_is_the_physics_default() {
+    let doc: Value = serde_json::from_str(DEFAULT).unwrap();
+    assert!(schema_accepts(&doc));
+    let scene = parse(DEFAULT.as_bytes()).unwrap();
+    assert_eq!(
+        scene.to_physics(),
+        (Scenario::default(), Articulation::default())
+    );
+    assert_eq!(scene.name(), Some("default"));
+    scene.build().unwrap();
+}
+
+#[test]
+fn omitted_fields_use_physics_defaults() {
+    let doc = scene(json!({ "bodies": [{ "id": "a" }] }));
+    assert!(schema_accepts(&doc));
+    let s = parse(doc.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        s.to_physics(),
+        (Scenario::default(), Articulation::default())
+    );
+
+    let empty = parse(scene(json!({})).to_string().as_bytes()).unwrap();
+    assert!(empty.scenario().boxes.is_empty());
+}
+
+#[test]
+fn chain_example_converts_ids_locks_and_joints_in_order() {
+    let doc: Value = serde_json::from_str(CHAIN).unwrap();
+    assert!(schema_accepts(&doc));
+    let scene = parse(CHAIN.as_bytes()).unwrap();
+    let (a, b) = (BoxId::from_index(0), BoxId::from_index(1));
+    assert_eq!(scene.box_id("link_a"), Some(a));
+    assert_eq!(scene.box_id("link_b"), Some(b));
+    assert_eq!(scene.box_id("world"), None);
+    let planar = AxisLocks {
+        translation: [false; 3],
+        rotation: [true, true, false],
+    };
+    let link = |x| BoxSpec {
+        center: [x, 4.0, 0.0],
+        half_extents: [0.5, 0.1, 0.1],
+        ..BoxSpec::default()
+    };
+    let hinge = |body1, body2, a1, a2| JointSpec {
+        body1,
+        body2,
+        local_anchor1: a1,
+        local_anchor2: a2,
+        kind: JointKind::Revolute {
+            local_axis1: [0.0, 0.0, 1.0],
+            local_axis2: [0.0, 0.0, 1.0],
+        },
+        contacts_enabled: false,
+    };
+    assert_eq!(
+        scene.to_physics(),
+        (
+            Scenario {
+                boxes: vec![link(0.5), link(1.5)],
+                ..Scenario::default()
+            },
+            Articulation {
+                box_locks: vec![(a, planar), (b, planar)],
+                joints: vec![
+                    hinge(
+                        JointBody::World,
+                        JointBody::Box(a),
+                        [0.0, 4.0, 0.0],
+                        [-0.5, 0.0, 0.0]
+                    ),
+                    hinge(
+                        JointBody::Box(a),
+                        JointBody::Box(b),
+                        [0.5, 0.0, 0.0],
+                        [-0.5, 0.0, 0.0]
+                    ),
+                ],
+            },
+        )
+    );
+    let mut sim = scene.build().unwrap();
+    assert_eq!(sim.joint_ids().count(), 2);
+    sim.advance_steps(60).unwrap();
+    assert!(sim.diagnostics().fault.is_none());
+}
+
+#[test]
+fn schema_and_parser_reject_structural_and_range_errors() {
+    let cases = [
+        (json!({ "extra": 1 }), ErrorCode::InvalidJson, ""),
+        (
+            json!({ "bodies": [{}] }),
+            ErrorCode::InvalidId,
+            "/bodies/0/id",
+        ),
+        (
+            json!({ "bodies": [{ "id": "Bad" }] }),
+            ErrorCode::InvalidId,
+            "/bodies/0/id",
+        ),
+        (
+            json!({ "bodies": [{ "id": "world" }] }),
+            ErrorCode::ReservedId,
+            "/bodies/0/id",
+        ),
+        (
+            json!({ "bodies": [{ "id": "a", "restitution": 1.5 }] }),
+            ErrorCode::InvalidValue,
+            "/bodies/0/restitution",
+        ),
+        (
+            json!({ "bodies": [{ "id": "a", "linear_velocity": [0, 0, 1] }] }),
+            ErrorCode::InvalidValue,
+            "/bodies/0/linear_velocity/2",
+        ),
+        (
+            json!({ "bodies": [{ "id": "a", "mass": 0 }] }),
+            ErrorCode::InvalidValue,
+            "/bodies/0/mass",
+        ),
+        (
+            json!({ "bodies": [{ "id": "a", "shape": { "type": "sphere" } }] }),
+            ErrorCode::InvalidJson,
+            "",
+        ),
+        (
+            json!({ "floor": { "half_extents": [1, 0, 1] } }),
+            ErrorCode::InvalidValue,
+            "/floor/half_extents",
+        ),
+        (
+            json!({ "world": { "solver_iterations": 0 } }),
+            ErrorCode::InvalidValue,
+            "/world/solver_iterations",
+        ),
+        (
+            json!({ "bodies": [{ "id": "a" }], "joints": [{ "kind": "revolute", "body1": "world", "body2": "a" }] }),
+            ErrorCode::InvalidValue,
+            "/joints/0/axis1",
+        ),
+        (
+            json!({ "bodies": [{ "id": "a" }], "joints": [{ "kind": "spherical", "body1": "world", "body2": "a", "axis1": [0, 0, 1] }] }),
+            ErrorCode::InvalidValue,
+            "/joints/0/axis1",
+        ),
+        (
+            json!({ "bodies": [{ "id": "a" }], "joints": [{ "body1": "world", "body2": "a" }] }),
+            ErrorCode::InvalidValue,
+            "/joints/0/kind",
+        ),
+    ];
+    for (extra, code, path) in cases {
+        let doc = scene(extra);
+        assert!(!schema_accepts(&doc), "schema accepted {doc}");
+        let found = errors(&doc);
+        assert_eq!(found[0], (code, path.to_string()), "{doc}");
+    }
+}
+
+#[test]
+fn format_and_version_are_checked_before_fields() {
+    for (doc, code) in [
+        (json!({ "version": 1 }), ErrorCode::UnsupportedFormat),
+        (
+            json!({ "format": "flex-scene", "version": 2, "future": true }),
+            ErrorCode::UnsupportedVersion,
+        ),
+        (
+            json!({ "format": "flex-scene" }),
+            ErrorCode::UnsupportedVersion,
+        ),
+    ] {
+        assert!(!schema_accepts(&doc));
+        assert_eq!(errors(&doc)[0].0, code);
+    }
+    assert_eq!(parse(b"[1").unwrap_err()[0].code, ErrorCode::InvalidJson);
+}
+
+#[test]
+fn parser_reports_every_semantic_error_with_paths() {
+    let doc = scene(json!({
+        "bodies": [{ "id": "a" }, { "id": "a", "mass": 1e39 }],
+        "joints": [
+            { "id": "a", "kind": "spherical", "body1": "a", "body2": "a" },
+            { "kind": "revolute", "body1": "ghost", "body2": "world", "axis1": [0, 0, 1e-7], "axis2": [0, 0, 1] }
+        ]
+    }));
+    // Duplicate, unknown and self references and f32 overflow are parser-only.
+    assert!(schema_accepts(&doc));
+    assert_eq!(
+        errors(&doc),
+        [
+            (ErrorCode::DuplicateId, "/bodies/1/id".into()),
+            (ErrorCode::InvalidValue, "/bodies/1/mass".into()),
+            (ErrorCode::DuplicateId, "/joints/0/id".into()),
+            (ErrorCode::SelfJoint, "/joints/0/body2".into()),
+            (ErrorCode::UnknownBody, "/joints/1/body1".into()),
+            (ErrorCode::InvalidValue, "/joints/1/axis1".into()),
+        ]
+    );
+}
+
+#[test]
+fn size_and_count_limits_are_enforced() {
+    let big = vec![b' '; MAX_SCENE_BYTES + 1];
+    assert_eq!(parse(&big).unwrap_err()[0].code, ErrorCode::TooLarge);
+    let bodies: Vec<Value> = (0..1001)
+        .map(|i| json!({ "id": format!("b{i}") }))
+        .collect();
+    let doc = scene(json!({ "bodies": bodies }));
+    assert!(!schema_accepts(&doc));
+    assert_eq!(
+        errors(&doc),
+        [(ErrorCode::LimitExceeded, "/bodies".to_string())]
+    );
+}

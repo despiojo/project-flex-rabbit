@@ -1,0 +1,43 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "two-link-chain",
+  "bodies": [
+    {
+      "id": "link_a",
+      "shape": { "type": "box", "half_extents": [0.5, 0.1, 0.1] },
+      "center": [0.5, 4, 0],
+      "locks": { "translation": [false, false, false], "rotation": [true, true, false] }
+    },
+    {
+      "id": "link_b",
+      "shape": { "type": "box", "half_extents": [0.5, 0.1, 0.1] },
+      "center": [1.5, 4, 0],
+      "locks": { "translation": [false, false, false], "rotation": [true, true, false] }
+    }
+  ],
+  "joints": [
+    {
+      "id": "shoulder",
+      "kind": "revolute",
+      "body1": "world",
+      "body2": "link_a",
+      "anchor1": [0, 4, 0],
+      "anchor2": [-0.5, 0, 0],
+      "axis1": [0, 0, 1],
+      "axis2": [0, 0, 1],
+      "contacts_enabled": false
+    },
+    {
+      "id": "elbow",
+      "kind": "revolute",
+      "body1": "link_a",
+      "body2": "link_b",
+      "anchor1": [0.5, 0, 0],
+      "anchor2": [-0.5, 0, 0],
+      "axis1": [0, 0, 1],
+      "axis2": [0, 0, 1],
+      "contacts_enabled": false
+    }
+  ]
+}
