@@ -78,6 +78,48 @@ fn jump_fires_once_per_press_and_only_from_ground() {
 }
 
 #[test]
+fn releasing_and_pressing_immediately_after_jump_does_not_double_jump() {
+    let mut sim = Simulation::new(player_scenario(Vec::new(), Vec::new())).unwrap();
+    sim.advance_steps(10).unwrap();
+    let press = ControlInput {
+        move_x: 0.0,
+        jump: true,
+    };
+    sim.set_control_input(press).unwrap();
+    sim.advance_steps(1).unwrap();
+    sim.set_control_input(ControlInput::default()).unwrap();
+    sim.advance_steps(1).unwrap();
+    sim.set_control_input(press).unwrap();
+    sim.advance_steps(1).unwrap();
+    assert_eq!(sim.controller_state().unwrap().jumps, 1);
+}
+
+#[test]
+fn controller_runs_per_fixed_step_not_per_frame_and_respects_pause() {
+    let scenario = player_scenario(Vec::new(), Vec::new());
+    let mut stepped = Simulation::new(scenario.clone()).unwrap();
+    let mut framed = Simulation::new(scenario).unwrap();
+    let input = ControlInput {
+        move_x: 1.0,
+        jump: false,
+    };
+    stepped.set_control_input(input).unwrap();
+    framed.set_control_input(input).unwrap();
+    framed.set_paused(true);
+    assert_eq!(framed.advance_frame(1.0).unwrap().steps, 0);
+    assert_eq!(framed.diagnostics().steps, 0);
+    framed.set_paused(false);
+    stepped.advance_steps(120).unwrap();
+    for _ in 0..30 {
+        assert_eq!(framed.advance_frame(STEP_SECONDS * 4.0).unwrap().steps, 4);
+    }
+    let a = player(&stepped);
+    let b = player(&framed);
+    assert_eq!(a.pose, b.pose);
+    assert_eq!(a.linear_velocity, b.linear_velocity);
+}
+
+#[test]
 fn platforms_support_the_player_and_reset_restores_neutral_input() {
     let platform = PlatformSpec {
         center: [3.0, 1.0, 0.0],
@@ -104,7 +146,10 @@ fn platforms_support_the_player_and_reset_restores_neutral_input() {
     assert_eq!(sim.controller_state().unwrap().jumps, 1);
     sim.reset();
     let c = sim.controller_state().unwrap();
-    assert_eq!((c.input, c.jumps, c.grounded), (ControlInput::default(), 0, false));
+    assert_eq!(
+        (c.input, c.jumps, c.grounded),
+        (ControlInput::default(), 0, false)
+    );
     assert_eq!(player(&sim).pose.translation, [3.0, 3.0, 0.0]);
 }
 
@@ -155,13 +200,15 @@ fn invalid_controller_and_platform_are_rejected() {
 }
 
 #[test]
-fn non_finite_move_is_neutralized() {
+fn non_finite_move_is_rejected_without_changing_input() {
     let mut sim = Simulation::new(player_scenario(Vec::new(), Vec::new())).unwrap();
-    sim.set_control_input(ControlInput {
-        move_x: f32::NAN,
-        jump: false,
-    })
-    .unwrap();
+    assert_eq!(
+        sim.set_control_input(ControlInput {
+            move_x: f32::NAN,
+            jump: false,
+        }),
+        Err(PhysicsError::InvalidConfiguration)
+    );
     assert_eq!(sim.controller_state().unwrap().input.move_x, 0.0);
     sim.set_control_input(ControlInput {
         move_x: 7.0,

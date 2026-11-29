@@ -164,7 +164,7 @@ impl Default for ControllerSpec {
 /// Runtime input for the controller; reset restores the neutral input.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ControlInput {
-    /// Clamped to [-1, 1]; non-finite values count as 0.
+    /// Clamped to [-1, 1]; non-finite values are rejected.
     pub move_x: f32,
     /// Held state; a jump fires on the press edge only.
     pub jump: bool,
@@ -500,9 +500,14 @@ fn valid_platform(p: &PlatformSpec) -> bool {
 
 fn valid_controller(c: &ControllerSpec, boxes: usize) -> bool {
     c.body.0 < boxes
-        && [c.max_speed, c.acceleration, c.air_acceleration, c.jump_speed]
-            .iter()
-            .all(|x| x.is_finite() && *x >= 0.0)
+        && [
+            c.max_speed,
+            c.acceleration,
+            c.air_acceleration,
+            c.jump_speed,
+        ]
+        .iter()
+        .all(|x| x.is_finite() && *x >= 0.0)
         && c.ground_normal_min_y.is_finite()
         && (0.0..=1.0).contains(&c.ground_normal_min_y)
 }
@@ -622,15 +627,17 @@ impl Simulation {
     /// Stores the input applied at every subsequent fixed step. Without a
     /// controller returns `InvalidConfiguration`.
     pub fn set_control_input(&mut self, input: ControlInput) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        if !input.move_x.is_finite() {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
         let c = self
             .controller
             .as_mut()
             .ok_or(PhysicsError::InvalidConfiguration)?;
-        let move_x = if input.move_x.is_finite() {
-            input.move_x.clamp(-1.0, 1.0)
-        } else {
-            0.0
-        };
+        let move_x = input.move_x.clamp(-1.0, 1.0);
         c.input = ControlInput { move_x, ..input };
         Ok(())
     }
@@ -638,11 +645,14 @@ impl Simulation {
     fn is_grounded(&self, spec: &ControllerSpec) -> bool {
         let collider = self.boxes[spec.body.0].collider;
         self.world.contact_pairs_with(collider).any(|pair| {
-            let sign = if pair.collider1 == collider { -1.0 } else { 1.0 };
+            let sign = if pair.collider1 == collider {
+                -1.0
+            } else {
+                1.0
+            };
             pair.manifolds().iter().any(|m| {
                 sign * m.data.normal.y >= spec.ground_normal_min_y
-                    && m
-                        .contacts()
+                    && m.contacts()
                         .iter()
                         .any(|c| c.dist <= GROUND_CONTACT_TOLERANCE)
             })
