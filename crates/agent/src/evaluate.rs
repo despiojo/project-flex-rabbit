@@ -37,7 +37,8 @@ pub const METRICS: [&str; 5] = [
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EvaluateInput {
-    candidates: Vec<CandidateInput>,
+    /// Parsed per candidate so malformed fields report `candidate_index`.
+    candidates: Vec<Value>,
     #[serde(default = "default_steps")]
     steps: u32,
     objective: ObjectiveInput,
@@ -175,7 +176,8 @@ pub(crate) fn evaluate(input: EvaluateInput) -> Result<Value, ToolError> {
     let steps = input.steps;
     let mut work = 0u64;
     let mut prepared = Vec::with_capacity(input.candidates.len());
-    for (index, mut candidate) in input.candidates.into_iter().enumerate() {
+    for (index, candidate) in input.candidates.into_iter().enumerate() {
+        let mut candidate: CandidateInput = parse(candidate).map_err(|e| rejected(index, e))?;
         let label = candidate.label.take();
         if label
             .as_ref()

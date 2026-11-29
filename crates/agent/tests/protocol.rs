@@ -984,6 +984,21 @@ fn evaluate_rejects_unsupported_or_oversized_input_before_simulating() {
             Some(0),
         ),
         (
+            json!({ "candidates": [{ "scenario": {} }, { "example": 7 }], "objective": objective }),
+            "invalid_arguments",
+            Some(1),
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }, { "scenario": {}, "extra": true }], "objective": objective }),
+            "invalid_arguments",
+            Some(1),
+        ),
+        (
+            json!({ "candidates": [{ "scenario": {} }, 3], "objective": objective }),
+            "invalid_arguments",
+            Some(1),
+        ),
+        (
             json!({ "candidates": [{ "scene": { "format": "flex-scene", "version": 9 } }], "objective": objective }),
             "invalid_scene",
             Some(0),
