@@ -302,7 +302,7 @@ fn resource_catalog_is_closed_bounded_and_uses_published_contracts() {
     let listed = request(&mut server, 1, "resources/list", json!({ "_meta": {} }));
     assert!(listed["result"].get("nextCursor").is_none());
     let resources = listed["result"]["resources"].as_array().unwrap();
-    assert_eq!(resources.len(), 18);
+    assert_eq!(resources.len(), 19);
     let mut uris = std::collections::BTreeSet::new();
     for resource in resources {
         let uri = resource["uri"].as_str().unwrap();
@@ -579,7 +579,7 @@ fn stdio_binary_speaks_newline_delimited_json_rpc() {
     );
     assert_eq!(
         lines[2]["result"]["resources"].as_array().unwrap().len(),
-        18
+        19
     );
     assert_eq!(
         lines[3]["result"]["contents"][0]["mimeType"],
@@ -603,7 +603,7 @@ fn scene_resources_publish_the_schema_and_every_gallery_example() {
     let schema = read(&mut server, "flex://schemas/scene");
     assert_eq!(schema["mimeType"], "application/schema+json");
     assert_eq!(schema["text"], flex_scene::SCHEMA);
-    assert_eq!(flex_scene::EXAMPLES.len(), 6);
+    assert_eq!(flex_scene::EXAMPLES.len(), 7);
     let before = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
     for example in flex_scene::EXAMPLES {
         let content = read(
@@ -1078,6 +1078,65 @@ fn player_scenario() -> Value {
         "platforms": [{ "center": [8, 1, 0] }],
         "controller": { "body": 0 }
     })
+}
+
+#[test]
+fn prototype_level_can_be_played_and_replayed_through_mcp() {
+    let mut server = Server::new();
+    let loaded = call(
+        &mut server,
+        "sim_load_scene",
+        json!({"example": "prototype-level"}),
+    );
+    assert_eq!(loaded["isError"], false, "{loaded}");
+    let started = call(&mut server, "sim_record", json!({"action": "start"}));
+    assert_eq!(started["isError"], false, "{started}");
+    let script = [
+        (0, 0, false),
+        (30, 1, false),
+        (48, 1, true),
+        (49, 1, false),
+        (78, 0, false),
+        (110, 1, false),
+        (115, 1, true),
+        (116, 1, false),
+        (155, 0, false),
+        (180, 1, false),
+        (185, 1, true),
+        (186, 1, false),
+        (230, 1, false),
+    ];
+    for pair in script.windows(2) {
+        let (step, move_x, jump) = pair[0];
+        let control = call(
+            &mut server,
+            "sim_control",
+            json!({"move_x": move_x, "jump": jump}),
+        );
+        assert_eq!(control["isError"], false, "{control}");
+        let advanced = call(&mut server, "sim_step", json!({"steps": pair[1].0 - step}));
+        assert_eq!(advanced["isError"], false, "{advanced}");
+    }
+    let final_state = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(final_state["controller"]["jumps"], 3);
+    let example = flex_scene::EXAMPLES
+        .iter()
+        .find(|e| e.id == "prototype-level")
+        .unwrap();
+    let scene = flex_scene::parse(example.source.as_bytes()).unwrap();
+    let goal = scene.gameplay().unwrap().goal;
+    let center = final_state["boxes"][0]["pose"]["translation"]
+        .as_array()
+        .unwrap();
+    for (i, coordinate) in center.iter().enumerate() {
+        let value = coordinate.as_f64().unwrap();
+        assert!((value - f64::from(goal.center[i])).abs() <= f64::from(goal.half_extents[i]));
+    }
+    let recording =
+        call(&mut server, "sim_record", json!({"action": "stop"}))["structuredContent"].clone();
+    let replay = call(&mut server, "sim_replay", json!({"recording": recording}));
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(replay["structuredContent"]["final_state"], final_state);
 }
 
 #[test]

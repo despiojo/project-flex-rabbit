@@ -11,18 +11,21 @@ pub struct HeldKeys {
 }
 
 impl HeldKeys {
-    pub fn update(&mut self, key: PhysicalKey, pressed: bool, consumed: bool) {
+    pub fn update(&mut self, key: PhysicalKey, pressed: bool, consumed: bool) -> bool {
         let held = match key {
             PhysicalKey::Code(KeyCode::KeyA) => &mut self.a,
             PhysicalKey::Code(KeyCode::KeyD) => &mut self.d,
             PhysicalKey::Code(KeyCode::ArrowLeft) => &mut self.left,
             PhysicalKey::Code(KeyCode::ArrowRight) => &mut self.right,
             PhysicalKey::Code(KeyCode::Space) => &mut self.space,
-            _ => return,
+            _ => return false,
         };
         // Releases must reach gameplay even when the inspector consumes them.
         if !pressed || !consumed {
             *held = pressed;
+            true
+        } else {
+            false
         }
     }
 

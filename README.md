@@ -82,6 +82,20 @@ borra la entrada. P, S, R y N conservan sus funciones de depuración. La entrada
 se aplica por paso físico, también en paso único; no por frame de render.
 El jugador se dibuja amarillo y las plataformas estáticas moradas.
 
+Para probar la porción jugable provisional:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\prototype-level.scene.json
+```
+
+La meta se marca con un contorno verde; el resultado aparece en el título de
+la ventana. R reinicia el nivel. La victoria o la caída quedan registradas
+hasta reiniciar, aunque la física sigue avanzando. La meta se comprueba al
+terminar cada lote de pasos de un frame; regiones muy estrechas podrían
+atravesarse entre comprobaciones. En control live, `sim_reset` conserva la
+escena declarativa; la última entrada del teclado o de `sim_control` queda
+activa hasta que otra la sustituya o se reinicie la simulación.
+
 Con `--agent-pipe NAME` en la aplicación y en `flex-mcp`, `resources/read`
 expone `measurements://live/pacing` (snapshot F2 y último informe terminado,
 solo en memoria) y `measurements://live/memory` (working set y commit privado
@@ -95,7 +109,7 @@ física ni reinicia clocks. Headless no anuncia estas URI y devuelve
 Ejecuta `cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --tools`
 (o pulsa F1). En **Declarative scenes**, elige un ejemplo y pulsa
 **Load example**: caja base, torre de ocho cajas, rebote, deslizamiento,
-cadena articulada o lluvia de 48 cajas. El selector no carga por sí solo.
+cadena articulada, lluvia de 48 cajas o nivel prototipo. El selector no carga por sí solo.
 La carga conserva la pausa; **Restart example** o R restaura el JSON
 original, con sus dimensiones, materiales, locks y uniones. F1 oculta el
 inspector para observar la escena; F2 permite comparar el coste CPU y pacing.

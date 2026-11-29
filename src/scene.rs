@@ -41,6 +41,7 @@ pub struct PhysicalScene {
     rendering_seconds: Option<f64>,
     active_scene_example: Option<String>,
     active_scene_document: Option<flex_scene::Scene>,
+    gameplay_outcome: Option<flex_scene::Outcome>,
     scene_error_report: Option<String>,
     declarative_floor: bool,
 }
@@ -84,6 +85,7 @@ impl PhysicalScene {
             rendering_seconds: None,
             active_scene_example: None,
             active_scene_document: None,
+            gameplay_outcome: None,
             scene_error_report: None,
             declarative_floor: false,
         })
@@ -112,6 +114,24 @@ impl PhysicalScene {
 
     pub fn uses_declarative_scene(&self) -> bool {
         self.declarative_floor
+    }
+
+    pub fn gameplay_outcome(&self) -> Option<flex_scene::Outcome> {
+        self.active_scene_document.as_ref()?.gameplay()?;
+        self.gameplay_outcome
+    }
+
+    fn update_gameplay(&mut self) {
+        if self.gameplay_outcome != Some(flex_scene::Outcome::Playing) {
+            return;
+        }
+        if let Some(gameplay) = self
+            .active_scene_document
+            .as_ref()
+            .and_then(flex_scene::Scene::gameplay)
+        {
+            self.gameplay_outcome = Some(gameplay.evaluate(&self.simulation));
+        }
     }
 
     pub fn resume_clock(&mut self, now: Instant) {
@@ -151,6 +171,9 @@ impl PhysicalScene {
             });
         }
         self.alpha = result.alpha;
+        if result.steps > 0 {
+            self.update_gameplay();
+        }
         if !self.is_paused() {
             self.last_tick = Some(now);
         }
@@ -234,6 +257,7 @@ impl PhysicalScene {
             .collect();
         simulation.set_paused(self.is_paused());
         self.simulation = simulation;
+        self.player_input = ControlInput::default();
         self.ids = ids;
         self.next_id = next_id;
         self.recorded = flex_tools::Scenario {
@@ -243,6 +267,9 @@ impl PhysicalScene {
         };
         self.parameters = parameters;
         self.active_scene_example = example;
+        self.gameplay_outcome = scene
+            .gameplay()
+            .map(|gameplay| gameplay.evaluate(&self.simulation));
         self.active_scene_document = Some(scene);
         self.scene_error_report = None;
         self.declarative_floor = true;
@@ -291,6 +318,7 @@ impl PhysicalScene {
         self.simulation
             .single_step()
             .map_err(|error| format!("Fallo al ejecutar un paso físico: {error:?}"))?;
+        self.update_gameplay();
         if let Some(started) = started {
             self.measurement_samples.push(PhysicsSample {
                 completed_at: Instant::now(),
@@ -477,6 +505,9 @@ impl PhysicalScene {
         let started = (self.measuring && name == "sim_step").then(Instant::now);
         let steps_before = self.simulation.diagnostics().steps;
         let result = flex_agent::call_live_tool(&mut self.simulation, name, arguments);
+        if result.is_ok() && name == "sim_step" {
+            self.update_gameplay();
+        }
         if let Some(started) = started {
             self.measurement_samples.push(PhysicsSample {
                 completed_at: Instant::now(),
@@ -487,6 +518,13 @@ impl PhysicalScene {
             });
         }
         if result.is_ok() {
+            if name == "sim_control" {
+                if let Some(controller) = self.simulation.controller_state() {
+                    self.player_input = controller.input;
+                }
+            } else if replacing {
+                self.player_input = ControlInput::default();
+            }
             if replacing {
                 self.ids.clear();
             }
@@ -502,9 +540,18 @@ impl PhysicalScene {
                 self.parameters.solver_iterations = self.simulation.solver_iterations() as u32;
             }
             if replacing {
-                self.active_scene_example = None;
-                self.active_scene_document = None;
-                self.declarative_floor = false;
+                if name == "sim_create" {
+                    self.active_scene_example = None;
+                    self.active_scene_document = None;
+                    self.gameplay_outcome = None;
+                    self.declarative_floor = false;
+                } else {
+                    self.gameplay_outcome = self
+                        .active_scene_document
+                        .as_ref()
+                        .and_then(flex_scene::Scene::gameplay)
+                        .map(|gameplay| gameplay.evaluate(&self.simulation));
+                }
                 let scenario = self.simulation.scenario();
                 self.parameters.friction = scenario.floor_friction;
                 self.parameters.restitution = scenario.floor_restitution;
@@ -623,6 +670,7 @@ impl PhysicalScene {
             ids.push((stable, id));
         }
         self.simulation = simulation;
+        self.player_input = ControlInput::default();
         self.ids = ids;
         self.parameters = scenario.parameters.clone();
         self.recorded = scenario;
@@ -636,6 +684,29 @@ impl PhysicalScene {
 
     pub fn debug_lines(&self) -> Result<Vec<DebugLine>, String> {
         let mut lines = Vec::new();
+        if let Some(gameplay) = self
+            .active_scene_document
+            .as_ref()
+            .and_then(flex_scene::Scene::gameplay)
+        {
+            let [x, y, z] = gameplay.goal.center;
+            let [hx, hy, hz] = gameplay.goal.half_extents;
+            let z = z + hz + 0.01;
+            let corners = [
+                Vec3::new(x - hx, y - hy, z),
+                Vec3::new(x + hx, y - hy, z),
+                Vec3::new(x + hx, y + hy, z),
+                Vec3::new(x - hx, y + hy, z),
+            ];
+            for i in 0..4 {
+                line(
+                    &mut lines,
+                    corners[i],
+                    corners[(i + 1) % 4],
+                    [0.2, 1.0, 0.3, 1.0],
+                );
+            }
+        }
         if !self.debug.colliders
             && !self.debug.joints
             && !self.debug.contacts
@@ -1086,6 +1157,101 @@ mod tests {
     }
 
     #[test]
+    fn live_control_survives_step_and_reset_clears_input() {
+        let now = Instant::now();
+        let mut scene = player_scene();
+        scene.set_paused(true, now);
+        scene
+            .apply_agent(
+                "sim_control",
+                serde_json::json!({"move_x": 1.0, "jump": false}),
+                now,
+            )
+            .unwrap();
+        assert!(
+            scene
+                .apply_agent(
+                    "sim_control",
+                    serde_json::json!({"move_x": 2.0, "jump": false}),
+                    now,
+                )
+                .is_err()
+        );
+        scene
+            .apply_agent("sim_step", serde_json::json!({"steps": 4}), now)
+            .unwrap();
+        assert!(
+            scene
+                .simulation
+                .box_state(BoxId::from_index(0))
+                .unwrap()
+                .linear_velocity[0]
+                > 0.0
+        );
+        scene
+            .apply_agent("sim_reset", serde_json::json!({}), now)
+            .unwrap();
+        assert_eq!(scene.player_input, ControlInput::default());
+        scene
+            .apply_agent("sim_step", serde_json::json!({"steps": 4}), now)
+            .unwrap();
+        assert_eq!(
+            scene
+                .simulation
+                .box_state(BoxId::from_index(0))
+                .unwrap()
+                .linear_velocity[0],
+            0.0
+        );
+    }
+
+    #[test]
+    fn prototype_outcomes_are_latched_and_reset_restarts() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.load_example("prototype-level", now).unwrap();
+        scene.set_paused(true, now);
+        assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Playing));
+        assert_eq!(scene.debug_lines().unwrap().len(), 4);
+        for step in 0..230 {
+            scene.set_player_input(ControlInput {
+                move_x: if (30..78).contains(&step) || (110..155).contains(&step) || step >= 180 {
+                    1.0
+                } else {
+                    0.0
+                },
+                jump: [48, 115, 185].contains(&step),
+            });
+            scene.single_step().unwrap();
+        }
+        assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Won));
+        scene.set_player_input(ControlInput {
+            move_x: -1.0,
+            jump: false,
+        });
+        for _ in 0..30 {
+            scene.single_step().unwrap();
+        }
+        assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Won));
+        scene.reset(now).unwrap();
+        assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Playing));
+        scene.set_player_input(ControlInput {
+            move_x: -1.0,
+            jump: false,
+        });
+        for _ in 0..100 {
+            scene.single_step().unwrap();
+        }
+        assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Lost));
+        scene
+            .apply_agent("sim_reset", serde_json::json!({}), now)
+            .unwrap();
+        assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Playing));
+        assert_eq!(scene.debug_lines().unwrap().len(), 4);
+        assert!(scene.uses_declarative_scene());
+    }
+
+    #[test]
     fn render_poses_include_static_platform_and_identify_player() {
         let scene = player_scene();
         let poses = scene.poses().unwrap();
@@ -1217,7 +1383,7 @@ mod tests {
         scene
             .apply_agent("sim_reset", serde_json::json!({}), now)
             .unwrap();
-        assert!(scene.active_scene_example.is_none());
+        assert_eq!(scene.active_scene_example.as_deref(), Some("box-rain"));
     }
 
     #[test]

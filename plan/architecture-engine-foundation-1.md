@@ -115,10 +115,10 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
 | TASK-027 | Add static platforms and a per-fixed-step player controller (move, jump on press edge from ground, rotation locked) to `flex-physics`; reset restores neutral input. | Yes: `PlatformSpec`, `ControllerSpec`, `ControlInput`, `controller_state`; nine controller tests. Ground steady speed is 4.918 m/s for 5 m/s target (friction μ 0.5). | 2026-11-29 |
-| TASK-028 | Extend flex-scene v1 (backward compatible) with `platforms`, `player` and gameplay `goal`/`kill_y`; add a gameplay outcome evaluation and a prototype level example. | No | |
-| TASK-029 | In the application, track held keys (A/D, arrows, Space), feed the controller every frame so it applies per fixed step, and render platforms and the player distinctly. Debug keys keep working. | No | |
-| TASK-030 | Close the loop: detect win (player in goal) and loss (below `kill_y`), show it on screen, and restart the level. | No | |
-| TASK-031 | Let agents playtest headlessly: MCP control input, platforms and controller state in `sim_state`/`sim_load_scene`, and a recorded run that completes the prototype level. | No | |
+| TASK-028 | Extend flex-scene v1 (backward compatible) with `platforms`, `player` and gameplay `goal`/`kill_y`; add a gameplay outcome evaluation and a prototype level example. | Yes: prototype-level reaches its goal in a 230-step headless script with three jumps; idle stays playing and walking left falls. | 2026-11-29 |
+| TASK-029 | In the application, track held keys (A/D, arrows, Space), feed the controller every frame so it applies per fixed step, and render platforms and the player distinctly. Debug keys keep working. | Yes: held input and distinct platform/player rendering; Vulkan startup and live control verified. | 2026-11-29 |
+| TASK-030 | Close the loop: detect win (player in goal) and loss (below `kill_y`), show it on screen, and restart the level. | Yes: goal outline and result in the window title, with reset. A live Vulkan run reached the goal in 230 fixed steps. Gameplay is sampled after each frame batch and may miss narrow regions. | 2026-11-29 |
+| TASK-031 | Let agents playtest headlessly: MCP control input, platforms and controller state in `sim_state`/`sim_load_scene`, and a recorded run that completes the prototype level. | Yes: `sim_control`, player/platform state, recorded inputs and `sim_evaluate` input scripts; a 230-step prototype-level run reaches the goal and replays exactly. | 2026-11-29 |
 | TASK-032 | Add one springy interaction (e.g. bounce pad or elastic joint) to the level once the base loop is playable. | No | |
 
 ### Agentic catalog (AG-22)

@@ -9,11 +9,15 @@ de arquitectura está en [`adr/0005-interfaz-agentic.md`](adr/0005-interfaz-agen
 ## Prioridad: primer prototipo
 
 La siguiente prioridad es una porción jugable pequeña, no ampliar la interfaz
-agentic por sí misma. La física ya dispone de plataformas fijas y un
-controlador dinámico aplicado en cada paso; la escena, los controles de la
-aplicación y el ciclo de meta y reinicio están en desarrollo. Las herramientas
-de agentes deben servir para ensayar ese ciclo sin GPU, manteniendo la física
-como autoridad. El diseño de juego aún no está decidido.
+agentic por sí misma. La física dispone de plataformas fijas y un controlador
+dinámico aplicado en cada paso; la aplicación admite movimiento y salto con
+teclas mantenidas. `sim_control` aplica entradas mantenidas y `sim_evaluate`
+admite secuencias de entrada para ensayos headless. `prototype-level` incluye
+plataformas, jugador y meta. Una secuencia de 230 pasos alcanza la meta y se
+reproduce de forma idéntica en headless; la misma secuencia también alcanza la
+meta en la aplicación Vulkan live. El resultado se muestra en el título y R
+reinicia. La física sigue siendo la autoridad y el diseño de juego aún no está
+decidido.
 
 ## Principios
 
