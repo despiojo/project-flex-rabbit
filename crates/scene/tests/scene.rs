@@ -530,7 +530,7 @@ fn prototype_level_script_wins_idle_plays_and_walking_falls() {
             } else {
                 0.0
             },
-            jump: [48, 115, 185].contains(&step),
+            jump: [48, 115, 180].contains(&step),
         })
         .unwrap();
         sim.advance_steps(1).unwrap();
@@ -572,4 +572,36 @@ fn prototype_level_script_wins_idle_plays_and_walking_falls() {
         }
     }
     panic!("script did not reach the goal");
+}
+
+#[test]
+fn prototype_bounce_pad_rebounds_the_player() {
+    let source = flex_scene::EXAMPLES
+        .iter()
+        .find(|example| example.id == "prototype-level")
+        .unwrap()
+        .source;
+    let mut document: Value = serde_json::from_str(source).unwrap();
+    document["bodies"][0]["center"] = json!([1.0, 5.0, 0.0]);
+    let scene = parse(document.to_string().as_bytes()).unwrap();
+    let pad = scene.scenario().platforms[2];
+    assert_eq!(pad.restitution, 0.7);
+
+    let mut simulation = scene.build().unwrap();
+    let player = scene.player().unwrap();
+    let mut max_upward_speed = 0.0_f32;
+    for _ in 0..120 {
+        simulation
+            .set_control_input(ControlInput::default())
+            .unwrap();
+        simulation.advance_steps(1).unwrap();
+        let state = simulation.box_state(player).unwrap();
+        max_upward_speed = max_upward_speed.max(state.linear_velocity[1]);
+        assert!(simulation.diagnostics().fault.is_none());
+    }
+    println!("bounce_pad_max_upward_speed_mps={max_upward_speed:.6}");
+    assert!(
+        max_upward_speed > 2.0,
+        "bounce pad should launch the player upward: {max_upward_speed}"
+    );
 }

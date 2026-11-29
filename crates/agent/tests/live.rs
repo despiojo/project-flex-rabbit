@@ -627,3 +627,94 @@ fn frame_capture_is_live_only_bounded_and_never_a_headless_success() {
     assert_eq!(error["error"]["code"], "simulation_running");
     assert!(capture::require_paused(true).is_ok());
 }
+
+#[test]
+fn media_tools_are_live_only_and_reject_unsafe_paths() {
+    let call = |name: &str, args: Value| json!({"id": 3, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let mut headless = flex_agent::Server::new();
+    let tools = headless
+        .handle(json!({"id": 1, "method": "tools/list"}))
+        .unwrap();
+    let live_tools = handle_request(
+        json!({"id": 1, "method": "tools/list"}),
+        true,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    for name in ["frame_screenshot", "frame_record"] {
+        assert!(
+            !tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name)
+        );
+        let reply = headless
+            .handle(call(name, json!({"path": "x.png", "action": "start"})))
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["code"],
+            "live_required"
+        );
+        assert_eq!(
+            call_live_tool(&mut sim, name, json!({})).unwrap_err().code,
+            "capture_unavailable"
+        );
+        assert!(
+            live_tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name)
+        );
+    }
+    let existing = "Cargo.toml.png";
+    std::fs::write(existing, b"keep").unwrap();
+    for (name, args, code) in [
+        (
+            "frame_screenshot",
+            json!({"path": "..\\x.png"}),
+            "invalid_arguments",
+        ),
+        (
+            "frame_screenshot",
+            json!({"path": "C:\\x.png"}),
+            "invalid_arguments",
+        ),
+        (
+            "frame_screenshot",
+            json!({"path": "x.gif"}),
+            "invalid_arguments",
+        ),
+        ("frame_screenshot", json!({"path": existing}), "file_exists"),
+        (
+            "frame_record",
+            json!({"action": "start"}),
+            "invalid_arguments",
+        ),
+        (
+            "frame_record",
+            json!({"action": "stop", "path": "x.png"}),
+            "invalid_arguments",
+        ),
+        (
+            "frame_record",
+            json!({"action": "start", "path": existing}),
+            "file_exists",
+        ),
+    ] {
+        let reply = handle_request(call(name, args), true, |tool, a| {
+            if tool == "frame_screenshot" {
+                flex_agent::media::parse_screenshot(a).map(|_| unreachable!())
+            } else {
+                flex_agent::media::parse_record(a).map(|_| unreachable!())
+            }
+        })
+        .unwrap();
+        assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code);
+    }
+    assert_eq!(std::fs::read(existing).unwrap(), b"keep");
+    std::fs::remove_file(existing).unwrap();
+}

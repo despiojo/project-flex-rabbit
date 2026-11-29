@@ -46,3 +46,19 @@ y el driver cuando afecten a la medición.
   no extrapoles estabilidad o rendimiento más allá del ensayo.
 - Si cambia el estado de una tarea, actualiza `docs\agentic.md` y
   `plan\architecture-engine-foundation-1.md`; el plan se escribe en inglés.
+
+## 3. Documentar el hito visualmente
+
+Cada hito completado lleva una entrada en el álbum `docs\album\` (ver su
+README): una **imagen** si el hito es un estado visual estático y un
+**vídeo** si es movimiento o comportamiento. Usa el nombre
+`AAAA-MM-DD-<tarea>-<slug>.<ext>`, nunca sobrescribas y añade la fila al
+índice con fecha, tarea, tipo, comando de captura y commit. Si no puedes
+capturar (sin Vulkan o ventana), registra la entrada como pendiente; no
+inventes la captura.
+
+Captura con el servidor live (`motor-flex`, sección 5), con la simulación
+pausada: `frame_screenshot({"path":"docs\\album\\….png"})` para la imagen y
+`frame_record` (`start` → `sim_step` → `stop`) para el vídeo, que es un APNG
+con extensión `.png`. Comprueba el resultado (`ffprobe`) antes de añadir la
+fila. Prueba primero con rutas en `target\` para no dejar ensayos en el álbum.

@@ -85,4 +85,8 @@ Para validar visualmente usa `frame_capture` (solo live; `max_side` 16–256,
 Pausa antes (`sim_pause(true)`); en marcha devuelve `simulation_running`. La
 profundidad está en el JSON de `content[1].text` (`depth.data`). Minimizada u
 oculta devuelve `window_not_visible`; una ventana tapada no se detecta.
+Para el álbum de hitos (`docs\album\`), `frame_screenshot({"path"})` guarda un
+PNG nuevo al tamaño de la ventana y `frame_record` (`start`, `status`, `stop`,
+`cancel`) filma en APNG los `sim_step` del agente (un fotograma cada
+`every_steps`); ambos exigen pausa y nunca sobrescriben (`file_exists`).
 Detalles del transporte y evidencia: `crates\agent\README.md`, `docs\agentic.md`.

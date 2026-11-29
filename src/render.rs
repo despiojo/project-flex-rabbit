@@ -8,6 +8,7 @@ use winit::{dpi::PhysicalSize, event_loop::EventLoopProxy, window::Window};
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const PLAYER_COLOR: [f32; 4] = [1.0, 0.8, 0.12, 1.0];
 pub const PLATFORM_COLOR: [f32; 4] = [0.4, 0.25, 0.65, 1.0];
+pub const BOUNCE_PAD_COLOR: [f32; 4] = [1.0, 0.3, 0.08, 1.0];
 
 /// World-space box pose in metres; rotation is a unit quaternion in x/y/z/w order.
 #[derive(Clone, Copy, Debug)]
@@ -44,8 +45,9 @@ pub enum RenderStatus {
     Occluded,
 }
 
-/// Longest capture side; matches the agent contract bound.
-pub const CAPTURE_MAX_SIDE: u32 = 256;
+/// Longest offscreen capture side: the `frame_screenshot` bound. `frame_capture` keeps
+/// its own 256 px contract; the device texture limit also applies.
+pub const CAPTURE_MAX_SIDE: u32 = flex_agent::media::MAX_SCREENSHOT_SIDE;
 const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Read-back of one offscreen capture: sRGB RGBA8 and Depth32Float, rows top-to-bottom.
@@ -733,9 +735,10 @@ impl Renderer {
         include_depth: bool,
     ) -> Result<CaptureOutput, CaptureError> {
         let failed = CaptureError::Failed;
-        if width == 0 || height == 0 || width > CAPTURE_MAX_SIDE || height > CAPTURE_MAX_SIDE {
+        let max_side = CAPTURE_MAX_SIDE.min(self.device.limits().max_texture_dimension_2d);
+        if width == 0 || height == 0 || width > max_side || height > max_side {
             return Err(failed(format!(
-                "dimensiones de captura {width}x{height} fuera de 1..={CAPTURE_MAX_SIDE}"
+                "dimensiones de captura {width}x{height} fuera de 1..={max_side}"
             )));
         }
         if self.size.width == 0 || self.size.height == 0 {
@@ -997,7 +1000,7 @@ mod tests {
         assert_eq!(padded_row(1), 256);
         assert_eq!(padded_row(64), 256);
         assert_eq!(padded_row(65), 512);
-        assert_eq!(padded_row(CAPTURE_MAX_SIDE), 1024);
+        assert_eq!(padded_row(256), 1024);
     }
 
     #[test]

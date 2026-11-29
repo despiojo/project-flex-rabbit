@@ -389,6 +389,10 @@ impl PhysicalScene {
         (d.steps, d.simulated_seconds)
     }
 
+    pub fn timestep_seconds(&self) -> f64 {
+        self.simulation.timestep_seconds()
+    }
+
     pub fn set_timings(&mut self, frame: Option<f64>, rendering: Option<f64>) {
         self.frame_seconds = frame;
         self.rendering_seconds = rendering;
@@ -829,11 +833,16 @@ impl PhysicalScene {
             self.simulation
                 .platform_states()
                 .into_iter()
-                .map(|state| BoxPose {
+                .zip(&self.simulation.scenario().platforms)
+                .map(|(state, spec)| BoxPose {
                     position: state.pose.translation,
                     rotation: state.pose.rotation,
                     half_extents: state.half_extents,
-                    color: Some(crate::render::PLATFORM_COLOR),
+                    color: Some(if spec.restitution > 0.0 {
+                        crate::render::BOUNCE_PAD_COLOR
+                    } else {
+                        crate::render::PLATFORM_COLOR
+                    }),
                 }),
         );
         Ok(poses)
@@ -1213,14 +1222,14 @@ mod tests {
         scene.set_paused(true, now);
         assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Playing));
         assert_eq!(scene.debug_lines().unwrap().len(), 4);
-        for step in 0..230 {
+        for step in 0..233 {
             scene.set_player_input(ControlInput {
                 move_x: if (30..78).contains(&step) || (110..155).contains(&step) || step >= 180 {
                     1.0
                 } else {
                     0.0
                 },
-                jump: [48, 115, 185].contains(&step),
+                jump: [48, 115, 180].contains(&step),
             });
             scene.single_step().unwrap();
         }
@@ -1265,6 +1274,24 @@ mod tests {
         assert_eq!(
             PhysicalScene::new().unwrap().poses().unwrap()[0].color,
             None
+        );
+    }
+
+    #[test]
+    fn prototype_bounce_pad_is_visually_distinct() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.load_example("prototype-level", now).unwrap();
+        let poses = scene.poses().unwrap();
+        let first_platform = scene.simulation.scenario().boxes.len();
+        let pad_index = first_platform + 2;
+        assert_eq!(
+            poses[pad_index].color,
+            Some(crate::render::BOUNCE_PAD_COLOR)
+        );
+        assert_eq!(
+            poses[first_platform].color,
+            Some(crate::render::PLATFORM_COLOR)
         );
     }
 
