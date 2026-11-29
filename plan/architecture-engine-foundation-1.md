@@ -136,8 +136,17 @@ paths; size and count limits are 1 MiB and 1,000 bodies/joints. A
 examples against the schema and the physics types, and schema/parser
 agreement on invalid documents; the chain example runs 60 steps without
 fault. There is no timestep, mesh or plugin support. `sim_create`,
-recordings, the inspector and default startup are unchanged; the file is
-never read implicitly. Joints on boxes with the default Z translation lock
+recordings and default startup are unchanged; files are never read implicitly.
+The developer inspector now exposes six bundled JSON examples (default,
+stack, bounce, friction, two-link chain and 48-box rain) through an explicit
+selector/load command. Loading and restarting preserve pause and rebuild the
+complete scene, including joints, at the host command boundary with fresh
+inspector IDs. Parameter-only recording/draft reset retain their old contract.
+Gallery tests validate the schema and sample 600 headless steps; limits and
+measurements are in `crates\scene\README.md`. Bounce transient floor overlap
+is 52.56 mm even with CCD: a visual demo, not TEST-004 acceptance evidence.
+No GPU performance or long-run stability claim is made.
+Joints on boxes with the default Z translation lock
 are documented as divergent, not rejected. Later dependent steps: an MCP
 resource or tool in `crates\agent`, a `--scene` application option, and
 AG-21 hot reload.

@@ -16,6 +16,54 @@ use std::fmt;
 
 /// Published JSON Schema (`schemas/scene.schema.json`).
 pub const SCHEMA: &str = include_str!("../../../schemas/scene.schema.json");
+
+/// Bundled, editable source examples. Hosts choose explicitly when to load them.
+pub struct Example {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub source: &'static str,
+}
+
+pub const EXAMPLES: &[Example] = &[
+    Example {
+        id: "default",
+        label: "Caja y suelo",
+        description: "Una caja en caida libre: referencia del comportamiento predeterminado.",
+        source: include_str!("../../../schemas/examples/default.scene.json"),
+    },
+    Example {
+        id: "stack",
+        label: "Torre de cajas",
+        description: "Ocho cajas: contactos, reposo y coste del solver. Activa colliders y sleeping.",
+        source: include_str!("../../../schemas/examples/stack.scene.json"),
+    },
+    Example {
+        id: "bounce",
+        label: "Rebote comparado",
+        description: "Restitucion 0, 0.5 y 0.9, de izquierda a derecha. Demo visual: solape transitorio de suelo hasta 53 mm.",
+        source: include_str!("../../../schemas/examples/bounce.scene.json"),
+    },
+    Example {
+        id: "friction",
+        label: "Deslizamiento comparado",
+        description: "Velocidad inicial 2 m/s: izquierda friccion 0.8, derecha 0. Activa velocities; reinicia al salir de camara.",
+        source: include_str!("../../../schemas/examples/friction.scene.json"),
+    },
+    Example {
+        id: "two-link-chain",
+        label: "Cadena articulada",
+        description: "Dos eslabones y dos bisagras. Activa joints; traslacion Z desbloqueada.",
+        source: include_str!("../../../schemas/examples/two-link-chain.scene.json"),
+    },
+    Example {
+        id: "box-rain",
+        label: "Lluvia de cajas (48)",
+        description: "48 cajas en una cuadricula: carga comparativa, no un benchmark. F2 mide CPU y pacing.",
+        source: include_str!("../../../schemas/examples/box-rain.scene.json"),
+    },
+];
+
 pub const FORMAT: &str = "flex-scene";
 pub const VERSION: u64 = 1;
 pub const MAX_SCENE_BYTES: usize = 1024 * 1024;

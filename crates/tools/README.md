@@ -77,6 +77,15 @@ drafts remain local to the inspector.
 
 ## Standalone capture
 
+El host puede proporcionar `scene_examples` y `active_scene_example` en el
+snapshot. **Declarative scenes** solo aparece con un catálogo no vacío:
+seleccionar no emite comandos; **Load example** emite `LoadSceneExample(id)`
+validado contra el catálogo. Con un ejemplo activo, **Restart example** emite
+el mismo comando; el host revalida el id y reconstruye el mundo completo,
+conservando pausa. No hay dependencia de física, rutas de archivo ni JSON en
+este crate. Record/Save/Reset to draft siguen siendo configuraciones, no
+exportaciones del mundo declarativo.
+
 At a host-controlled frame boundary:
 
 1. Construct an immutable `EngineSnapshot`, including a stable selected body

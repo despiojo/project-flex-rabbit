@@ -1,0 +1,11 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "bounce",
+  "floor": { "half_extents": [8, 0.5, 2], "friction": 0, "restitution": 0 },
+  "bodies": [
+    { "id": "inelastic", "center": [-2, 4, 0], "friction": 0, "restitution": 0, "ccd": true },
+    { "id": "medium", "center": [0, 4, 0], "friction": 0, "restitution": 0.5, "ccd": true },
+    { "id": "elastic", "center": [2, 4, 0], "friction": 0, "restitution": 0.9, "ccd": true }
+  ]
+}

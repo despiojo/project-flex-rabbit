@@ -164,8 +164,16 @@ pub struct Metrics {
     pub warnings: Vec<String>,
 }
 
-/// Immutable view supplied by the host. `scenario` is the recorded reset
-/// baseline, whereas `parameters` are the current effective defaults.
+/// Host-provided catalog entry; no path lookup or world access in the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SceneExample {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+}
+
+/// Immutable view supplied by the host. `scenario` is the recorded parameter
+/// baseline; an active example takes precedence for the restart action.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineSnapshot {
     pub paused: bool,
@@ -174,6 +182,8 @@ pub struct EngineSnapshot {
     pub selected_body: Option<SelectedBody>,
     pub debug_draw: DebugDraw,
     pub metrics: Metrics,
+    pub scene_examples: Vec<SceneExample>,
+    pub active_scene_example: Option<String>,
 }
 
 /// Raw UI intent. Name and seed remain text until validation, so partial edits
@@ -181,6 +191,7 @@ pub struct EngineSnapshot {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Reset,
+    LoadSceneExample(String),
     SetPaused(bool),
     Step,
     AddBody,
@@ -215,6 +226,7 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Reset(Scenario),
+    LoadSceneExample(String),
     SetPaused(bool),
     Step,
     AddBody,
@@ -260,10 +272,14 @@ pub fn commands_for(snapshot: &EngineSnapshot, actions: &[Action]) -> CommandBat
     let mut paused = snapshot.paused;
     for (action_index, action) in actions.iter().enumerate() {
         let result = match action {
+            Action::Reset if snapshot.active_scene_example.is_some() => {
+                example_command(snapshot, snapshot.active_scene_example.as_deref().unwrap())
+            }
             Action::Reset => snapshot
                 .scenario
                 .validate()
                 .map(|()| Command::Reset(snapshot.scenario.clone())),
+            Action::LoadSceneExample(id) => example_command(snapshot, id),
             Action::SetPaused(value) => {
                 paused = *value;
                 Ok(Command::SetPaused(*value))
@@ -319,6 +335,18 @@ pub fn commands_for(snapshot: &EngineSnapshot, actions: &[Action]) -> CommandBat
     batch
 }
 
+fn example_command(snapshot: &EngineSnapshot, id: &str) -> Result<Command, &'static str> {
+    if snapshot
+        .scene_examples
+        .iter()
+        .any(|example| example.id == id)
+    {
+        Ok(Command::LoadSceneExample(id.to_owned()))
+    } else {
+        Err("unknown scene example")
+    }
+}
+
 /// Local UI draft state only. It never contains or modifies engine objects.
 #[derive(Default)]
 pub struct ToolsUi {
@@ -326,6 +354,7 @@ pub struct ToolsUi {
     scenario_draft: Option<(String, String)>,
     last_scenario: Option<Scenario>,
     rejections: Vec<Rejection>,
+    example_draft: Option<String>,
 }
 
 impl ToolsUi {
@@ -375,7 +404,11 @@ impl ToolsUi {
                 );
             }
             ui.horizontal(|ui| {
-                if ui.button("Reset recorded").clicked() {
+                if ui.button(if snapshot.active_scene_example.is_some() {
+                    "Restart example"
+                } else {
+                    "Reset recorded"
+                }).clicked() {
                     actions.push(Action::Reset);
                 }
                 if ui
@@ -395,6 +428,36 @@ impl ToolsUi {
                 }
             });
 
+            if !snapshot.scene_examples.is_empty() {
+                ui.separator();
+                ui.heading("Declarative scenes");
+                let selected = self.example_draft.get_or_insert_with(|| {
+                    snapshot.active_scene_example.clone()
+                        .unwrap_or_else(|| snapshot.scene_examples[0].id.clone())
+                });
+                egui::ComboBox::from_id_salt("scene_example")
+                    .selected_text(
+                        snapshot.scene_examples.iter().find(|example| example.id == *selected)
+                            .map(|example| example.label.as_str()).unwrap_or("Select example")
+                    )
+                    .show_ui(ui, |ui| {
+                        for example in &snapshot.scene_examples {
+                            ui.selectable_value(selected, example.id.clone(), &example.label);
+                        }
+                    });
+                if let Some(example) = snapshot.scene_examples.iter().find(|example| example.id == *selected) {
+                    ui.label(&example.description);
+                    if ui.button("Load example").clicked() {
+                        actions.push(Action::LoadSceneExample(example.id.clone()));
+                    }
+                }
+                let active = snapshot.active_scene_example.as_ref()
+                    .and_then(|id| snapshot.scene_examples.iter().find(|example| &example.id == id))
+                    .map(|example| example.label.as_str()).unwrap_or("None");
+                ui.label(format!("Active example: {active}"));
+                ui.label("Load replaces the world and preserves pause. Restart restores the original JSON, including joints.");
+            }
+
             ui.separator();
             ui.heading("Scenario");
             ui.horizontal(|ui| {
@@ -406,6 +469,7 @@ impl ToolsUi {
                 ui.text_edit_singleline(&mut draft.1);
             });
             ui.label("Record is in memory. Save uses current parameters; existing names are never overwritten.");
+            ui.label("Record/Save store parameters, not the declarative world or its joints. Reset to draft uses the host's configuration factory.");
             ui.label("Load uses the exact name and resets the world, preserving pause. Files: recordings in the working directory.");
             ui.horizontal(|ui| {
                 if ui.button("Record").clicked() {
