@@ -24,7 +24,7 @@ cuenta, no recarga en caliente y no requiere GPU.
 | `friction.scene.json` | Izquierda rugosa, derecha sin fricción, ambas a 2 m/s; overlay velocities. |
 | `two-link-chain.scene.json` | Dos bisagras con anclajes reales; overlay joints. |
 | `box-rain.scene.json` | 48 cajas, carga comparativa de contactos/solver, dentro del límite live de 64. |
-| `prototype-level.scene.json` | Jugador, caja empujable y cuatro plataformas; tres saltos hasta la meta, con foso. |
+| `prototype-level.scene.json` | Jugador, caja empujable y cuatro plataformas; `step_two` tiene restitución 0.7 y sirve de plataforma rebotadora. |
 
 Los ejemplos no cambian el arranque. La carga se valida y construye antes
 de sustituir el mundo, fuera del render y los pasos físicos; conserva pausa
@@ -190,14 +190,19 @@ cargo +1.99.1-x86_64-pc-windows-msvc check --locked --all-targets
 
 `prototype-level` usa semilla 0, gravedad -9.81 m/s², pasos de 1/60 s,
 dos cajas y cuatro plataformas, con superficies a Y=0, 1, 2 y 3 m.
+La plataforma `step_two` tiene restitución 0.7 y se dibuja naranja; las
+demás plataformas conservan su color morado. La prueba headless comprueba
+un máximo de velocidad ascendente de 2.460685 m/s al dejar caer al jugador
+sobre ella.
 El suelo central solo cubre X=[-1, 1]; los huecos permiten caer bajo
 `kill_y=-3`. El inicio y la meta, incluidos los semiextensos del jugador,
 quedan dentro de la cámara fija de 1280×720: X≈[-7.11, 7.11], Y=[-2, 6].
 
 La secuencia usa índices de paso desde cero: `move_x=1` en [30, 78),
 [110, 155) y desde 180; cero en los demás. `jump=true` únicamente en
-48, 115 y 185. **Alcanza `Won` tras 230 pasos (3.8333 s), con tres
-saltos**, en el centro [5.6493297, 4.233248, 0] m. La meta se alcanza
+48, 115 y 180. **Alcanza `Won` tras 233 pasos (3.8833 s), con tres
+saltos**, en el centro [5.66347, 4.0204597, 0] m. El último salto se
+aplica al aterrizar en la plataforma rebotadora. La meta se alcanza
 en el aire: es una región, no exige aterrizar. Se comprueba el encuadre
 de la caja del jugador tras cada paso hasta ganar. La velocidad lineal
 máxima muestreada de ambas cajas es 7.444939 m/s (límite ≤50);
@@ -209,11 +214,37 @@ en los 600 pasos (10 s). El ensayo de galería mide un solape AABB
 respecto a Y=0 de 0.042826 mm y velocidad máxima 0.000071 m/s en ese
 reposo; no son mediciones de contactos de las plataformas. Caminar a
 la izquierda sin saltar produce `Lost` tras 66 pasos (1.1 s).
-Las 13 pruebas del crate pasan, incluidos esquema, compatibilidad,
+Las 14 pruebas del crate pasan, incluidos esquema, compatibilidad,
 referencias, límites y fronteras de gameplay. Una ejecución por ensayo;
 no se midieron precisión de contactos durante los saltos, coste CPU/GPU,
 facilidad de control humano, otras relaciones de aspecto ni estabilidad
 prolongada. Los tests de gameplay no sustituyen la validación visual del host.
+
+### Validación del rebote (TASK-032, 2026-11-29)
+
+Comando reproducible:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml --test scene prototype_bounce_pad_rebounds_the_player -- --nocapture
+```
+
+En una ejecución (`debug`, features por defecto), se construyó
+`prototype-level` con `step_two` a restitución 0.7; el jugador se colocó en
+[1, 5, 0] m, con control neutral, gravedad -9.81 m/s² y pasos de 1/60 s.
+Durante 120 pasos (2 s), la mayor componente vertical ascendente fue
+2.460685 m/s; el test también confirma que no apareció un fallo físico.
+La prueba de ruta usa saltos en los pasos 48, 115 y 180: alcanza `Won` tras
+233 pasos y el test MCP confirma replay exacto. Es una muestra por ensayo;
+no mide fuerza de contacto, latencia, ni rendimiento GPU, y el recorrido live
+Vulkan no se volvió a probar después de añadir el pad.
+
+Procedencia: base `ae904ab81236e2b6b60f95e1db63d2f819feba7b` más los cambios
+TASK-032 del árbol de trabajo; `rustc 1.99.1` (`58cf8f9c3`),
+`x86_64-pc-windows-msvc`. Windows 11 Pro 10.0.26300, AMD Ryzen 9 5950X,
+NVIDIA GeForce RTX 4090, driver 32.0.16.2140. Rapier está en
+`3406750a38286a0d3c7d0f4be2f9d53153e81d90`; la huella
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06` corresponde a
+`git diff --binary HEAD | git hash-object --stdin` del fork parcheado.
 
 ### Limitación de bloqueos y uniones
 

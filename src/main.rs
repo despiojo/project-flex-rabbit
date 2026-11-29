@@ -67,6 +67,8 @@ struct App {
     pacing: Option<PacingProbe>,
     #[cfg(windows)]
     last_pacing_report: Option<serde_json::Value>,
+    #[cfg(windows)]
+    recorder: Option<flex_agent::media::Recorder>,
     unsaved_reports: Vec<serde_json::Value>,
 }
 
@@ -237,14 +239,15 @@ impl App {
         self.sync_pacing_state(now);
     }
 
-    /// Read-only AG-12 capture of the current interpolated scene; never advances physics.
+    /// Offscreen render of the paused, visible window; `size` maps the window size to
+    /// the output size. Returns the read-back, its size and the window size.
     #[cfg(windows)]
-    fn capture_frame(
+    fn render_offscreen(
         &mut self,
-        arguments: serde_json::Value,
-    ) -> Result<serde_json::Value, flex_agent::ToolError> {
+        size: impl FnOnce([u32; 2]) -> Result<[u32; 2], flex_agent::ToolError>,
+        include_depth: bool,
+    ) -> Result<(render::CaptureOutput, [u32; 2], [u32; 2]), flex_agent::ToolError> {
         use flex_agent::{ToolError, capture};
-        let request = capture::parse_request(arguments)?;
         let unavailable =
             |what: &str| ToolError::new("live_unavailable", format!("{what} is not initialized"));
         let scene = self
@@ -264,9 +267,9 @@ impl App {
         {
             return Err(capture::window_not_visible());
         }
-        let size = window.inner_size();
-        let window_size = [size.width, size.height];
-        let [width, height] = capture::capture_size(window_size, request.max_side)?;
+        let inner = window.inner_size();
+        let window_size = [inner.width, inner.height];
+        let output_size = size(window_size)?;
         let renderer = self
             .renderer
             .as_mut()
@@ -276,19 +279,187 @@ impl App {
         let lines = scene.debug_lines().map_err(failed)?;
         let floor = Some(scene.floor_pose());
         let output = renderer
-            .capture(
-                &poses,
-                floor,
-                &lines,
-                [width, height],
-                request.include_depth,
-            )
+            .capture(&poses, floor, &lines, output_size, include_depth)
             .map_err(|error| match error {
                 render::CaptureError::Timeout(message) => {
                     ToolError::new("capture_timeout", message)
                 }
                 render::CaptureError::Failed(message) => ToolError::new("capture_failed", message),
             })?;
+        Ok((output, output_size, window_size))
+    }
+
+    #[cfg(windows)]
+    fn physics_json(&self) -> serde_json::Value {
+        let scene = self.scene.as_ref().expect("rendered scene");
+        let (steps, simulated_seconds) = scene.physics_clock();
+        serde_json::json!({
+            "steps": steps,
+            "simulated_seconds": simulated_seconds,
+            "paused": scene.is_paused(),
+        })
+    }
+
+    /// `frame_screenshot`: writes the paused window as a new PNG file; never advances physics.
+    #[cfg(windows)]
+    fn screenshot(
+        &mut self,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, flex_agent::ToolError> {
+        use flex_agent::media;
+        let request = media::parse_screenshot(arguments)?;
+        let (output, [width, height], window_size) =
+            self.render_offscreen(|window| media::fit_size(window, request.max_side), false)?;
+        let png = media::encode_png(width, height, &output.rgba);
+        media::write_new(&request.path, &png)?;
+        let path = request.path.display().to_string();
+        if let Some(scene) = &mut self.scene {
+            scene.set_notice(format!("Captura guardada: {path}"));
+        }
+        Ok(serde_json::json!({
+            "path": path,
+            "format": "png",
+            "mime_type": "image/png",
+            "width": width,
+            "height": height,
+            "bytes": png.len(),
+            "window_size": window_size,
+            "physics": self.physics_json(),
+        }))
+    }
+
+    /// `frame_record`: start/stop/status/cancel. Frames are captured inside agent
+    /// `sim_step` calls (see `recorded_step`), so physics only advances on request.
+    #[cfg(windows)]
+    fn record(
+        &mut self,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, flex_agent::ToolError> {
+        use flex_agent::media::{self, RecordRequest};
+        match media::parse_record(arguments)? {
+            RecordRequest::Start {
+                path,
+                max_side,
+                every_steps,
+            } => {
+                if self.recorder.is_some() {
+                    return Err(media::already_recording());
+                }
+                let (output, size, _) =
+                    self.render_offscreen(|window| media::fit_size(window, max_side), false)?;
+                let scene = self.scene.as_ref().expect("rendered scene");
+                let (steps, _) = scene.physics_clock();
+                let recorder = media::Recorder::new(
+                    path,
+                    size,
+                    every_steps,
+                    scene.timestep_seconds(),
+                    steps,
+                    &output.rgba,
+                )?;
+                let status = recorder.status();
+                self.recorder = Some(recorder);
+                if let Some(scene) = &mut self.scene {
+                    scene.set_notice("Grabación iniciada: avanza con sim_step");
+                }
+                Ok(status)
+            }
+            RecordRequest::Status => Ok(self
+                .recorder
+                .as_ref()
+                .map_or_else(|| serde_json::json!({ "recording": false }), |r| r.status())),
+            RecordRequest::Cancel => {
+                let recorder = self.recorder.take().ok_or_else(media::not_recording)?;
+                let mut status = recorder.status();
+                status["recording"] = false.into();
+                status["cancelled"] = true.into();
+                Ok(status)
+            }
+            RecordRequest::Stop => {
+                let recorder = self.recorder.take().ok_or_else(media::not_recording)?;
+                let (steps, _) = self.scene.as_ref().map_or((0, 0.0), |s| s.physics_clock());
+                let result = recorder.finish(steps)?;
+                if let Some(scene) = &mut self.scene {
+                    scene.set_notice(format!(
+                        "Grabación guardada: {}",
+                        result["path"].as_str().unwrap_or_default()
+                    ));
+                }
+                Ok(result)
+            }
+        }
+    }
+
+    /// Agent `sim_step` while recording: advances in chunks and captures one frame
+    /// every `every_steps`. Invalid step counts fall through to the normal error.
+    #[cfg(windows)]
+    fn recorded_step(
+        &mut self,
+        arguments: serde_json::Value,
+    ) -> Option<Result<serde_json::Value, flex_agent::ToolError>> {
+        let steps = arguments
+            .get("steps")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|s| (1..=60).contains(s))? as u32;
+        if arguments.as_object().is_some_and(|o| o.len() != 1) {
+            return None;
+        }
+        let recorder = self.recorder.as_ref()?;
+        if recorder.is_full() {
+            return Some(Err(flex_agent::media::recording_full()));
+        }
+        Some(self.step_and_film(steps))
+    }
+
+    #[cfg(windows)]
+    fn step_and_film(&mut self, steps: u32) -> Result<serde_json::Value, flex_agent::ToolError> {
+        let mut remaining = steps;
+        let mut last = None;
+        while remaining > 0 {
+            let recorder = self.recorder.as_ref().expect("active recorder");
+            let chunk = remaining.min(recorder.steps_until_frame());
+            let scene = self.scene.as_mut().ok_or_else(|| {
+                flex_agent::ToolError::new("live_unavailable", "physical scene is not initialized")
+            })?;
+            last = Some(scene.apply_agent(
+                "sim_step",
+                serde_json::json!({ "steps": chunk }),
+                Instant::now(),
+            )?);
+            remaining -= chunk;
+            let recorder = self.recorder.as_mut().expect("active recorder");
+            if recorder.advanced(chunk) && !recorder.is_full() {
+                let size = recorder.size();
+                let (output, _, _) = self.render_offscreen(|_| Ok(size), false)?;
+                self.recorder
+                    .as_mut()
+                    .expect("active recorder")
+                    .push(&output.rgba)?;
+            }
+        }
+        let mut result = last.expect("at least one step");
+        if let Some(object) = result.as_object_mut() {
+            object.insert(
+                "recording".into(),
+                self.recorder.as_ref().expect("active recorder").status(),
+            );
+        }
+        Ok(result)
+    }
+
+    /// Read-only AG-12 capture of the current interpolated scene; never advances physics.
+    #[cfg(windows)]
+    fn capture_frame(
+        &mut self,
+        arguments: serde_json::Value,
+    ) -> Result<serde_json::Value, flex_agent::ToolError> {
+        use flex_agent::capture;
+        let request = capture::parse_request(arguments)?;
+        let (output, [width, height], window_size) = self.render_offscreen(
+            |window| capture::capture_size(window, request.max_side),
+            request.include_depth,
+        )?;
+        let scene = self.scene.as_ref().expect("rendered scene");
         let (steps, simulated_seconds) = scene.physics_clock();
         capture::result(&capture::CapturedFrame {
             width,
@@ -675,13 +846,25 @@ impl ApplicationHandler<AppEvent> for App {
                         if name == flex_agent::capture::CAPTURE_TOOL {
                             return self.capture_frame(arguments);
                         }
+                        if name == flex_agent::media::SCREENSHOT_TOOL {
+                            return self.screenshot(arguments);
+                        }
+                        if name == flex_agent::media::RECORD_TOOL {
+                            return self.record(arguments);
+                        }
+                        let recorded = if name == "sim_step" {
+                            self.recorded_step(arguments.clone())
+                        } else {
+                            None
+                        };
                         let scene = self.scene.as_mut().ok_or_else(|| {
                             flex_agent::ToolError::new(
                                 "live_unavailable",
                                 "physical scene is not initialized",
                             )
                         })?;
-                        let result = scene.apply_agent(name, arguments, Instant::now());
+                        let result = recorded
+                            .unwrap_or_else(|| scene.apply_agent(name, arguments, Instant::now()));
                         if let Err(error) = &result {
                             scene.set_notice(format!(
                                 "Comando agente rechazado: {}: {}",
@@ -976,6 +1159,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pacing: None,
         #[cfg(windows)]
         last_pacing_report: None,
+        #[cfg(windows)]
+        recorder: None,
         unsaved_reports: Vec::new(),
     };
     let result = event_loop.run_app(&mut app);
