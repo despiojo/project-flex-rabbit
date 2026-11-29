@@ -1,0 +1,639 @@
+//! Declarative scene format v1 for `flex-physics` (AG-20).
+//!
+//! `parse` validates a scene document without building a physics world and
+//! returns every semantic error with a JSON Pointer. Conversion into the
+//! authoritative `Scenario`/`Articulation` is explicit; this crate performs no
+//! file I/O (the `flex-scene` binary reads only the path it is given).
+
+use flex_physics::{
+    Articulation, AxisLocks, BoxId, BoxSpec, JointBody, JointKind, JointSpec,
+    MAX_SOLVER_ITERATIONS, MIN_JOINT_AXIS_LENGTH, Scenario, Simulation,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fmt;
+
+/// Published JSON Schema (`schemas/scene.schema.json`).
+pub const SCHEMA: &str = include_str!("../../../schemas/scene.schema.json");
+pub const FORMAT: &str = "flex-scene";
+pub const VERSION: u64 = 1;
+pub const MAX_SCENE_BYTES: usize = 1024 * 1024;
+pub const MAX_BODIES: usize = 1_000;
+pub const MAX_JOINTS: usize = 1_000;
+pub const MAX_NAME_CHARS: usize = 128;
+pub const MAX_ID_CHARS: usize = 64;
+/// At most this many errors are reported; validation stops afterwards.
+pub const MAX_ERRORS: usize = 100;
+/// Reserved joint endpoint: the fixed world frame (`JointBody::World`).
+pub const WORLD: &str = "world";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    TooLarge,
+    /// Syntax, type, missing or unknown field; reported alone, with line/column.
+    InvalidJson,
+    UnsupportedFormat,
+    UnsupportedVersion,
+    InvalidValue,
+    InvalidId,
+    ReservedId,
+    DuplicateId,
+    UnknownBody,
+    SelfJoint,
+    LimitExceeded,
+    /// Physics rejected a scene that passed validation.
+    PhysicsRejected,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SceneError {
+    pub code: ErrorCode,
+    /// JSON Pointer (RFC 6901) to the offending value; empty for the document.
+    pub path: String,
+    pub message: String,
+}
+
+impl fmt::Display for SceneError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let code = serde_json::to_value(self.code).expect("code serializes");
+        let path = if self.path.is_empty() {
+            "/"
+        } else {
+            &self.path
+        };
+        write!(
+            f,
+            "{} at {path}: {}",
+            code.as_str().unwrap_or("error"),
+            self.message
+        )
+    }
+}
+
+impl std::error::Error for SceneError {}
+
+/// A validated scene. Bodies become `BoxId`s in array order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scene {
+    name: Option<String>,
+    body_ids: Vec<String>,
+    joint_ids: Vec<Option<String>>,
+    scenario: Scenario,
+    articulation: Articulation,
+}
+
+impl Scene {
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    /// Body ids in construction order; index `i` is `BoxId::from_index(i)`.
+    pub fn body_ids(&self) -> &[String] {
+        &self.body_ids
+    }
+    /// Scene-level joint names in insertion order (not physics `JointId`s).
+    pub fn joint_ids(&self) -> &[Option<String>] {
+        &self.joint_ids
+    }
+    pub fn box_id(&self, id: &str) -> Option<BoxId> {
+        self.body_ids
+            .iter()
+            .position(|b| b == id)
+            .map(BoxId::from_index)
+    }
+    pub fn scenario(&self) -> &Scenario {
+        &self.scenario
+    }
+    pub fn articulation(&self) -> &Articulation {
+        &self.articulation
+    }
+    pub fn to_physics(&self) -> (Scenario, Articulation) {
+        (self.scenario.clone(), self.articulation.clone())
+    }
+    /// Constructs the authoritative simulation; `reset` reproduces this scene.
+    pub fn build(&self) -> Result<Simulation, SceneError> {
+        Simulation::with_articulation(self.scenario.clone(), self.articulation.clone()).map_err(
+            |e| SceneError {
+                code: ErrorCode::PhysicsRejected,
+                path: String::new(),
+                message: format!("flex-physics rejected the scene: {e:?}"),
+            },
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct Header {
+    format: Option<Value>,
+    version: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SceneFile {
+    #[allow(dead_code)]
+    format: String,
+    #[allow(dead_code)]
+    version: u64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    seed: u64,
+    #[serde(default)]
+    world: WorldDef,
+    #[serde(default)]
+    floor: FloorDef,
+    #[serde(default)]
+    bodies: Vec<BodyDef>,
+    #[serde(default)]
+    joints: Vec<JointDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct WorldDef {
+    #[serde(deserialize_with = "lossy3")]
+    gravity: [f32; 3],
+    solver_iterations: usize,
+}
+
+impl Default for WorldDef {
+    fn default() -> Self {
+        let s = Scenario::default();
+        Self {
+            gravity: s.gravity,
+            solver_iterations: s.solver_iterations,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FloorDef {
+    #[serde(deserialize_with = "lossy3")]
+    half_extents: [f32; 3],
+    #[serde(deserialize_with = "lossy")]
+    friction: f32,
+    #[serde(deserialize_with = "lossy")]
+    restitution: f32,
+}
+
+impl Default for FloorDef {
+    fn default() -> Self {
+        let s = Scenario::default();
+        Self {
+            half_extents: s.floor_half_extents,
+            friction: s.floor_friction,
+            restitution: s.floor_restitution,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum ShapeDef {
+    Box {
+        #[serde(default = "default_half_extents")]
+        #[serde(deserialize_with = "lossy3")]
+        half_extents: [f32; 3],
+    },
+}
+
+fn default_half_extents() -> [f32; 3] {
+    BoxSpec::default().half_extents
+}
+
+impl Default for ShapeDef {
+    fn default() -> Self {
+        Self::Box {
+            half_extents: default_half_extents(),
+        }
+    }
+}
+
+// Numbers are read as f64 and narrowed, so out-of-range values become
+// non-finite and are reported by validation with their path. This does not
+// depend on serde_json features enabled by other crates.
+fn lossy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    f64::deserialize(d).map(|v| v as f32)
+}
+
+fn lossy3<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 3], D::Error> {
+    <[f64; 3]>::deserialize(d).map(|v| v.map(|x| x as f32))
+}
+
+fn lossy3_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[f32; 3]>, D::Error> {
+    <Option<[f64; 3]>>::deserialize(d).map(|v| v.map(|v| v.map(|x| x as f32)))
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LocksDef {
+    translation: [bool; 3],
+    rotation: [bool; 3],
+}
+
+impl Default for LocksDef {
+    fn default() -> Self {
+        let l = AxisLocks::default();
+        Self {
+            translation: l.translation,
+            rotation: l.rotation,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct BodyDef {
+    id: Option<String>,
+    shape: ShapeDef,
+    #[serde(deserialize_with = "lossy3")]
+    center: [f32; 3],
+    #[serde(deserialize_with = "lossy")]
+    angle_z: f32,
+    #[serde(deserialize_with = "lossy3")]
+    linear_velocity: [f32; 3],
+    #[serde(deserialize_with = "lossy")]
+    angular_velocity_z: f32,
+    #[serde(deserialize_with = "lossy")]
+    mass: f32,
+    #[serde(deserialize_with = "lossy")]
+    friction: f32,
+    #[serde(deserialize_with = "lossy")]
+    restitution: f32,
+    #[serde(deserialize_with = "lossy")]
+    linear_damping: f32,
+    #[serde(deserialize_with = "lossy")]
+    angular_damping: f32,
+    ccd: bool,
+    locks: Option<LocksDef>,
+}
+
+impl Default for BodyDef {
+    fn default() -> Self {
+        let b = BoxSpec::default();
+        Self {
+            id: None,
+            shape: ShapeDef::default(),
+            center: b.center,
+            angle_z: b.angle_z,
+            linear_velocity: b.linear_velocity,
+            angular_velocity_z: b.angular_velocity_z,
+            mass: b.mass,
+            friction: b.friction,
+            restitution: b.restitution,
+            linear_damping: b.linear_damping,
+            angular_damping: b.angular_damping,
+            ccd: b.ccd,
+            locks: None,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum JointKindDef {
+    Revolute,
+    Spherical,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct JointDef {
+    id: Option<String>,
+    kind: Option<JointKindDef>,
+    body1: Option<String>,
+    body2: Option<String>,
+    #[serde(deserialize_with = "lossy3")]
+    anchor1: [f32; 3],
+    #[serde(deserialize_with = "lossy3")]
+    anchor2: [f32; 3],
+    #[serde(deserialize_with = "lossy3_opt")]
+    axis1: Option<[f32; 3]>,
+    #[serde(deserialize_with = "lossy3_opt")]
+    axis2: Option<[f32; 3]>,
+    contacts_enabled: bool,
+}
+
+impl Default for JointDef {
+    fn default() -> Self {
+        Self {
+            id: None,
+            kind: None,
+            body1: None,
+            body2: None,
+            anchor1: [0.0; 3],
+            anchor2: [0.0; 3],
+            axis1: None,
+            axis2: None,
+            contacts_enabled: true,
+        }
+    }
+}
+
+struct Errors(Vec<SceneError>);
+
+impl Errors {
+    fn push(&mut self, code: ErrorCode, path: impl Into<String>, message: impl Into<String>) {
+        if self.0.len() < MAX_ERRORS {
+            self.0.push(SceneError {
+                code,
+                path: path.into(),
+                message: message.into(),
+            });
+        }
+    }
+    fn check(&mut self, ok: bool, path: impl Into<String>, message: &str) {
+        if !ok {
+            self.push(ErrorCode::InvalidValue, path, message);
+        }
+    }
+    fn finite(&mut self, values: &[f32], path: &str) -> bool {
+        let ok = values.iter().all(|v| v.is_finite());
+        self.check(ok, path, "must be finite and representable as f32");
+        ok
+    }
+    fn non_negative(&mut self, v: f32, path: String) {
+        if self.finite(&[v], &path) {
+            self.check(v >= 0.0, path, "must be >= 0");
+        }
+    }
+    fn unit_interval(&mut self, v: f32, path: String) {
+        if self.finite(&[v], &path) {
+            self.check((0.0..=1.0).contains(&v), path, "must be in [0, 1]");
+        }
+    }
+    fn positive3(&mut self, v: &[f32; 3], path: String) {
+        if self.finite(v, &path) {
+            self.check(v.iter().all(|x| *x > 0.0), path, "components must be > 0");
+        }
+    }
+}
+
+fn single(code: ErrorCode, path: &str, message: String) -> Vec<SceneError> {
+    vec![SceneError {
+        code,
+        path: path.into(),
+        message,
+    }]
+}
+
+fn valid_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    id.len() <= MAX_ID_CHARS
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// Parses and validates a version-1 scene. Size, JSON and version errors are
+/// reported alone; semantic errors are all collected (up to `MAX_ERRORS`).
+pub fn parse(bytes: &[u8]) -> Result<Scene, Vec<SceneError>> {
+    if bytes.len() > MAX_SCENE_BYTES {
+        return Err(single(
+            ErrorCode::TooLarge,
+            "",
+            format!("scene exceeds {MAX_SCENE_BYTES} bytes"),
+        ));
+    }
+    let invalid_json = |e: serde_json::Error| single(ErrorCode::InvalidJson, "", e.to_string());
+    let header: Header = serde_json::from_slice(bytes).map_err(invalid_json)?;
+    if header.format.as_ref().and_then(Value::as_str) != Some(FORMAT) {
+        return Err(single(
+            ErrorCode::UnsupportedFormat,
+            "/format",
+            format!("format must be \"{FORMAT}\""),
+        ));
+    }
+    if header.version.as_ref().and_then(Value::as_u64) != Some(VERSION) {
+        return Err(single(
+            ErrorCode::UnsupportedVersion,
+            "/version",
+            format!("only version {VERSION} is supported"),
+        ));
+    }
+    let file: SceneFile = serde_json::from_slice(bytes).map_err(invalid_json)?;
+    validate(file)
+}
+
+fn validate(file: SceneFile) -> Result<Scene, Vec<SceneError>> {
+    let mut e = Errors(Vec::new());
+    if let Some(name) = &file.name {
+        let n = name.chars().count();
+        e.check(
+            (1..=MAX_NAME_CHARS).contains(&n),
+            "/name",
+            "must have 1 to 128 characters",
+        );
+    }
+    e.finite(&file.world.gravity, "/world/gravity");
+    e.check(
+        (1..=MAX_SOLVER_ITERATIONS).contains(&file.world.solver_iterations),
+        "/world/solver_iterations",
+        "must be in [1, 128]",
+    );
+    e.positive3(&file.floor.half_extents, "/floor/half_extents".into());
+    e.non_negative(file.floor.friction, "/floor/friction".into());
+    e.unit_interval(file.floor.restitution, "/floor/restitution".into());
+
+    if file.bodies.len() > MAX_BODIES {
+        e.push(
+            ErrorCode::LimitExceeded,
+            "/bodies",
+            format!("at most {MAX_BODIES} bodies"),
+        );
+    }
+    if file.joints.len() > MAX_JOINTS {
+        e.push(
+            ErrorCode::LimitExceeded,
+            "/joints",
+            format!("at most {MAX_JOINTS} joints"),
+        );
+    }
+    if file.bodies.len() > MAX_BODIES || file.joints.len() > MAX_JOINTS {
+        return Err(e.0);
+    }
+
+    // First declaration owns an id; later ones are duplicates.
+    let mut ids: HashMap<String, String> = HashMap::new();
+    let mut declare = |e: &mut Errors, id: &Option<String>, path: String, required: bool| match id {
+        None if required => e.push(ErrorCode::InvalidId, path, "id is required"),
+        None => {}
+        Some(id) if id == WORLD => e.push(ErrorCode::ReservedId, path, "\"world\" is reserved"),
+        Some(id) if !valid_id(id) => e.push(
+            ErrorCode::InvalidId,
+            path,
+            "must match ^[a-z][a-z0-9_-]{0,63}$",
+        ),
+        Some(id) => {
+            if let Some(first) = ids.get(id) {
+                e.push(
+                    ErrorCode::DuplicateId,
+                    path,
+                    format!("id \"{id}\" already declared at {first}"),
+                );
+            } else {
+                ids.insert(id.clone(), path);
+            }
+        }
+    };
+
+    let mut boxes = Vec::with_capacity(file.bodies.len());
+    let mut box_locks = Vec::new();
+    let mut body_index: HashMap<String, usize> = HashMap::new();
+    let mut body_ids = Vec::with_capacity(file.bodies.len());
+    for (i, b) in file.bodies.iter().enumerate() {
+        let p = |field: &str| format!("/bodies/{i}/{field}");
+        declare(&mut e, &b.id, p("id"), true);
+        let id = b.id.clone().unwrap_or_default();
+        body_index.entry(id.clone()).or_insert(i);
+        body_ids.push(id);
+        let ShapeDef::Box { half_extents } = b.shape;
+        e.positive3(&half_extents, p("shape/half_extents"));
+        e.finite(&b.center, &p("center"));
+        e.finite(&[b.angle_z], &p("angle_z"));
+        if e.finite(&b.linear_velocity, &p("linear_velocity")) {
+            e.check(
+                b.linear_velocity[2] == 0.0,
+                p("linear_velocity/2"),
+                "Z velocity must be 0",
+            );
+        }
+        e.finite(&[b.angular_velocity_z], &p("angular_velocity_z"));
+        if e.finite(&[b.mass], &p("mass")) {
+            e.check(b.mass > 0.0, p("mass"), "must be > 0");
+        }
+        e.non_negative(b.friction, p("friction"));
+        e.unit_interval(b.restitution, p("restitution"));
+        e.non_negative(b.linear_damping, p("linear_damping"));
+        e.non_negative(b.angular_damping, p("angular_damping"));
+        boxes.push(BoxSpec {
+            center: b.center,
+            half_extents,
+            angle_z: b.angle_z,
+            linear_velocity: b.linear_velocity,
+            angular_velocity_z: b.angular_velocity_z,
+            mass: b.mass,
+            friction: b.friction,
+            restitution: b.restitution,
+            linear_damping: b.linear_damping,
+            angular_damping: b.angular_damping,
+            ccd: b.ccd,
+        });
+        if let Some(l) = &b.locks {
+            box_locks.push((
+                BoxId::from_index(i),
+                AxisLocks {
+                    translation: l.translation,
+                    rotation: l.rotation,
+                },
+            ));
+        }
+    }
+
+    let mut joints = Vec::with_capacity(file.joints.len());
+    let mut joint_ids = Vec::with_capacity(file.joints.len());
+    for (i, j) in file.joints.iter().enumerate() {
+        let p = |field: &str| format!("/joints/{i}/{field}");
+        declare(&mut e, &j.id, p("id"), false);
+        joint_ids.push(j.id.clone());
+        let endpoint = |e: &mut Errors, body: &Option<String>, field: &str| match body {
+            None => {
+                e.push(ErrorCode::InvalidId, p(field), "body is required");
+                None
+            }
+            Some(b) if b == WORLD => Some(JointBody::World),
+            Some(b) => match body_index.get(b) {
+                Some(&index) if valid_id(b) => Some(JointBody::Box(BoxId::from_index(index))),
+                _ => {
+                    e.push(
+                        ErrorCode::UnknownBody,
+                        p(field),
+                        format!("no body with id \"{b}\""),
+                    );
+                    None
+                }
+            },
+        };
+        let body1 = endpoint(&mut e, &j.body1, "body1");
+        let body2 = endpoint(&mut e, &j.body2, "body2");
+        if body1.is_some() && body1 == body2 {
+            e.push(
+                ErrorCode::SelfJoint,
+                p("body2"),
+                "a joint needs two distinct bodies",
+            );
+        }
+        e.finite(&j.anchor1, &p("anchor1"));
+        e.finite(&j.anchor2, &p("anchor2"));
+        let axis = |e: &mut Errors, a: Option<[f32; 3]>, field: &str| match a {
+            None => {
+                e.push(
+                    ErrorCode::InvalidValue,
+                    p(field),
+                    "revolute joints need an axis",
+                );
+                None
+            }
+            Some(a) => {
+                let length = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+                let ok = a.iter().all(|x| x.is_finite())
+                    && length.is_finite()
+                    && length >= MIN_JOINT_AXIS_LENGTH;
+                e.check(ok, p(field), "axis must be finite with length >= 1e-6");
+                ok.then_some(a)
+            }
+        };
+        let kind = match j.kind {
+            None => {
+                e.push(ErrorCode::InvalidValue, p("kind"), "kind is required");
+                None
+            }
+            Some(JointKindDef::Revolute) => {
+                let a1 = axis(&mut e, j.axis1, "axis1");
+                let a2 = axis(&mut e, j.axis2, "axis2");
+                a1.zip(a2)
+                    .map(|(local_axis1, local_axis2)| JointKind::Revolute {
+                        local_axis1,
+                        local_axis2,
+                    })
+            }
+            Some(JointKindDef::Spherical) => {
+                for (field, a) in [("axis1", j.axis1), ("axis2", j.axis2)] {
+                    e.check(a.is_none(), p(field), "spherical joints have no axis");
+                }
+                Some(JointKind::Spherical)
+            }
+        };
+        if let (Some(body1), Some(body2), Some(kind)) = (body1, body2, kind) {
+            joints.push(JointSpec {
+                body1,
+                body2,
+                local_anchor1: j.anchor1,
+                local_anchor2: j.anchor2,
+                kind,
+                contacts_enabled: j.contacts_enabled,
+            });
+        }
+    }
+
+    if !e.0.is_empty() {
+        return Err(e.0);
+    }
+    Ok(Scene {
+        name: file.name,
+        body_ids,
+        joint_ids,
+        scenario: Scenario {
+            seed: file.seed,
+            gravity: file.world.gravity,
+            floor_half_extents: file.floor.half_extents,
+            floor_friction: file.floor.friction,
+            floor_restitution: file.floor.restitution,
+            solver_iterations: file.world.solver_iterations,
+            boxes,
+        },
+        articulation: Articulation { box_locks, joints },
+    })
+}
