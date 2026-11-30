@@ -319,6 +319,16 @@ bytes, 377 fotogramas): `docs\album\2026-11-30-game-prototype-campaign.png`.
 Cierra TASK-020. No usa `--campaign` ni el teclado (Enter, R, pérdidas), así que
 TASK-019 sigue pendiente.
 
+### Campaña: prueba con teclado — 2026-12-01
+
+El jugador ejecutó `--campaign schemas\examples\campaign\campaign.json` en
+Vulkan y jugó los tres niveles con teclado. Informa de que todo se comporta
+como se espera con los valores de controlador actuales de los niveles:
+victoria en los tres, sin metas no detectadas ni atascos, y sin necesidad de
+ajustar coyote time, buffer o altura variable. No se anotaron los pasos de
+victoria de esa partida; los medidos siguen siendo 174, 292 y 196 (headless y
+grabación live). Cierra TASK-019 a partir de ese informe.
+
 ### Nivel jugable: medidas headless — 2026-11-29
 
 Base `d3f78b3c3b0a23c8b703f746c6228219941ae625` más los cambios

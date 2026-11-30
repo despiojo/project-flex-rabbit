@@ -34,6 +34,9 @@ el centro del jugador y no barre el trayecto entre pasos.
 - [x] TASK-010–018 añade una campaña de tres niveles, rutas headless con
   controles negativos y progresión/HUD en la aplicación. Resultados y límites
   medidos están en [`crates/scene/README.md`](../crates/scene/README.md#campaña-resultados-headless-2026-11-30).
+- [x] TASK-019: el 2026-12-01 el jugador informa de que la campaña con teclado
+  en Vulkan funciona en los tres niveles; el plan del prototipo queda
+  completado.
 - [x] Importación de modelos glTF de Blender y mallas para render y física
   (TASK-033); medidas y límites en
   [`crates/scene/README.md`](../crates/scene/README.md#modelos-de-blender-medidas--2026-11-29).
