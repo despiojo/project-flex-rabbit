@@ -561,6 +561,7 @@ name = "flex-plugin-api"
 version = "0.1.0"
 dependencies = [
  "flex-physics",
+ "serde_json",
 ]
 
 [[package]]

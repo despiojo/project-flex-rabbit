@@ -36,7 +36,8 @@ Ejecuta solo los crates afectados. Los tests de `crates\tools` con
 - Skills en `.github\skills\`: `motor-flex` para preparar y validar el motor;
   `flex-scene-authoring` para escenas declarativas; `flex-experiment-authoring`
   para experimentos aislados; `flex-experiment-results` para registrar evidencia;
-  `flex-polyhaven-import` para descargar y preparar modelos CC0 de Poly Haven.
+  `flex-polyhaven-import` para descargar y preparar modelos CC0 de Poly Haven;
+  `flex-plugin-tools` al añadir o depurar herramientas MCP de plugins.
 - Necesidades y etapas agentic: `docs\agentic.md`.
 
 ## Reglas

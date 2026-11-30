@@ -1,6 +1,6 @@
 # ADR 0006: Plugins nativos con capacidades declaradas
 
-- **Estado:** Aceptada para AG-30 (host integrado en `flex-mcp` headless; aplicación pendiente)
+- **Estado:** Aceptada para AG-30 y AG-34 (host integrado en `flex-mcp` headless; aplicación pendiente)
 - **Fecha:** 2026-11-29
 
 ## Contexto
@@ -16,8 +16,8 @@ segura, como ya hacen `flex-tools` y el servidor MCP del
 ## Decisión
 
 - Crear el crate independiente `crates/plugin-api` (`flex-plugin-api`), con
-  su propio workspace y lockfile, que depende solo de `flex-physics` y no de
-  la ventana, GPU, egui ni `flex-agent`.
+  su propio workspace y lockfile, que depende de `flex-physics` y `serde_json`
+  y no de la ventana, GPU, egui ni `flex-agent`.
 - **Registro:** un plugin implementa el trait `Plugin` y declara un
   `PluginManifest` con nombre, versión del contrato (`API_VERSION = 1`) y
   capacidades. Los nombres son segmentos `[a-z][a-z0-9-]*` separados por
@@ -42,9 +42,19 @@ segura, como ya hacen `flex-tools` y el servidor MCP del
   valida. Un rechazo se informa en `StepReport` y no cambia el mundo; un
   `InvalidState` de la física detiene la aplicación y se devuelve como error
   del host. `pre_step` no avanza el tiempo; `step` añade exactamente un paso.
-- **Aislamiento de fallos:** cada hook se ejecuta bajo `catch_unwind`. Si
-  devuelve error o entra en pánico, el plugin queda `Faulted`, sus comandos
-  de ese tick se descartan y no recibe más llamadas; el resto continúa.
+- **Aislamiento de fallos:** cada hook de ciclo de vida se ejecuta bajo
+  `catch_unwind`. Si devuelve error o entra en pánico, el plugin queda
+  `Faulted`, sus comandos de ese tick se descartan y no recibe más llamadas;
+  el resto continúa. Los errores recuperables de una herramienta no fallan
+  el plugin; `PluginError::Failed` y los pánicos sí.
+- **Herramientas MCP (AG-34):** `mcp_tools` declara herramientas locales
+  bajo `plugin.<nombre-del-plugin>.<nombre-local>`. Se consulta tras `init`
+  y cuando un hook o una llamada marca `tools_changed`; la validación es
+  transaccional por plugin. El host retira las herramientas de un plugin
+  fallido o detenido. `flex-mcp` anuncia `listChanged` y emite
+  `notifications/tools/list_changed` tras la inicialización del cliente
+  cuando cambia el catálogo. Las llamadas usan la misma vista y capacidades,
+  con hasta 64 comandos validados y sin paso implícito de física.
 
 ## Límites
 
@@ -57,14 +67,21 @@ segura, como ya hacen `flex-tools` y el servidor MCP del
   compilar. La ABI de Rust no es estable y no se promete compatibilidad
   binaria.
 - El servidor `flex-mcp` headless integra el host opt-in, con límite de cajas
-  y errores de hooks y comandos visibles en `sim_step`. El registro es
-  estático; la demostración se activa con `--plugin-demo-gravity`. Con
-  plugins, grabación y replay se rechazan porque no capturan su estado.
+  y errores de hooks y comandos visibles en `sim_step`. Los plugins siguen
+  siendo enlazados estáticamente; las herramientas pueden cambiar durante
+  la sesión. Las demostraciones se activan con `--plugin-demo-gravity` o
+  `--plugin-demo-tools`. Con plugins, grabación y replay se rechazan porque
+  no capturan su estado.
   Los resets y sustituciones de escena no reinician el ciclo de vida ni los
   ticks. `sim_evaluate` ejecuta simulaciones aisladas sin plugins.
-- No está integrado en la aplicación ni `flex-tools`; no existen
-  herramientas MCP de plugins (AG-34) ni impulsos/fuerzas, porque la física
-  aún no expone esos comandos.
+- El catálogo limita a 16 herramientas por plugin y 128 en total; también
+  acota nombres, descripciones, esquemas, argumentos y resultados. El host
+  comprueba que el esquema y el resultado sean objetos, pero el plugin debe
+  validar el contenido de los argumentos. Si un comando de una llamada se
+  rechaza, los comandos anteriores ya aplicados no se revierten y el error
+  informa de cuántos fueron; los posteriores no se ejecutan.
+- No está integrado en la aplicación ni `flex-tools`; no hay impulsos/fuerzas,
+  porque la física aún no expone esos comandos.
 - Los hooks corren en el hilo del host y su coste no está medido; tampoco hay
   presupuesto de tiempo por hook.
 

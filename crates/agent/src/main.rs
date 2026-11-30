@@ -5,8 +5,11 @@
 use std::io::{self, BufRead, Write};
 
 use flex_plugin_api::{
-    Capability, Plugin, PluginCommand, PluginError, PluginManifest, StepContext,
+    Capability, Plugin, PluginCommand, PluginError, PluginManifest, PluginTool, StepContext,
+    ToolContext,
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 struct DemoGravity;
 
@@ -20,17 +23,116 @@ impl Plugin for DemoGravity {
     }
 }
 
+#[derive(Default)]
+struct DemoTools {
+    read_enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToggleRead {
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetGravity {
+    gravity: [f32; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+fn demo_args<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, PluginError> {
+    serde_json::from_value(arguments)
+        .map_err(|error| PluginError::InvalidArguments(error.to_string()))
+}
+
+impl Plugin for DemoTools {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest::new(
+            "examples.tools",
+            &[Capability::ReadWorld, Capability::CommandWorld],
+        )
+    }
+
+    fn on_step(&mut self, _: &mut StepContext<'_>) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn mcp_tools(&self) -> Result<Vec<PluginTool>, PluginError> {
+        let mut tools = vec![
+            PluginTool::new(
+                "toggle-read",
+                "Enable or disable the example gravity reader.",
+                json!({
+                    "type": "object", "properties": {"enabled": {"type": "boolean"}},
+                    "required": ["enabled"], "additionalProperties": false
+                }),
+            ),
+            PluginTool::new(
+                "set-gravity",
+                "Set gravity through a validated plugin command.",
+                json!({
+                    "type": "object",
+                    "properties": {"gravity": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}},
+                    "required": ["gravity"], "additionalProperties": false
+                }),
+            ),
+        ];
+        if self.read_enabled {
+            tools.push(PluginTool::new(
+                "read-gravity",
+                "Read gravity through the plugin's declared capability.",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            ));
+        }
+        Ok(tools)
+    }
+
+    fn call_mcp_tool(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        ctx: &mut ToolContext<'_>,
+    ) -> Result<Value, PluginError> {
+        match name {
+            "toggle-read" => {
+                let input: ToggleRead = demo_args(arguments)?;
+                self.read_enabled = input.enabled;
+                ctx.tools_changed();
+                Ok(json!({"enabled": input.enabled}))
+            }
+            "set-gravity" => {
+                let input: SetGravity = demo_args(arguments)?;
+                ctx.submit(PluginCommand::SetGravity(input.gravity))?;
+                Ok(json!({"gravity": input.gravity}))
+            }
+            "read-gravity" => {
+                let _: Empty = demo_args(arguments)?;
+                Ok(json!({"gravity": ctx.world().gravity()?}))
+            }
+            _ => Err(PluginError::Failed(format!("unknown example tool: {name}"))),
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let (pipe, demo) = match args.next().as_deref() {
-        None => (None, false),
+    let (pipe, plugin): (Option<String>, Option<Box<dyn Plugin>>) = match args.next().as_deref() {
+        None => (None, None),
         Some("--agent-pipe") => (
             Some(args.next().ok_or("--agent-pipe requires a name")?),
-            false,
+            None,
         ),
-        Some("--plugin-demo-gravity") => (None, true),
+        Some("--plugin-demo-gravity") => (None, Some(Box::new(DemoGravity))),
+        Some("--plugin-demo-tools") => (None, Some(Box::new(DemoTools::default()))),
         Some(_) => {
-            return Err("usage: flex-mcp [--agent-pipe NAME | --plugin-demo-gravity]".into());
+            return Err(
+                "usage: flex-mcp [--agent-pipe NAME | --plugin-demo-gravity | --plugin-demo-tools]"
+                    .into(),
+            );
         }
     };
     if args.next().is_some() {
@@ -44,9 +146,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if pipe.is_some() {
         return Err("named-pipe live mode requires Windows".into());
     }
-    let mut server = if demo {
+    let mut server = if let Some(plugin) = plugin {
         Some(
-            flex_agent::Server::with_plugins(vec![Box::new(DemoGravity)])
+            flex_agent::Server::with_plugins(vec![plugin])
                 .map_err(|error| format!("{}: {}", error.code, error.message))?,
         )
     } else {
@@ -107,6 +209,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         if let Some(response) = response
             && writeln!(stdout, "{response}")
+                .and_then(|_| stdout.flush())
+                .is_err()
+        {
+            break;
+        }
+        if let Some(server) = &mut server
+            && let Some(notification) = server.take_notification()
+            && writeln!(stdout, "{notification}")
                 .and_then(|_| stdout.flush())
                 .is_err()
         {
