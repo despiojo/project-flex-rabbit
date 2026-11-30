@@ -60,6 +60,10 @@ el centro del jugador y no barre el trayecto entre pasos.
 - [ ] Completar carga de escenas live por MCP y exposición de ragdoll y
   deformables cuando se integren (AG-24); integrar el host de plugins en la
   aplicación y `flex-mcp` (AG-30).
+- [ ] Continuar el experimento aislado de fluidos TASK-024: el intercambio
+  manual de impulsos con Rapier se ha medido en 2D, pero el sólido sale del
+  recipiente y no hay integración de producción ni captura visual.
+  Detalles en [`crates/fluids/README.md`](../crates/fluids/README.md).
 - [x] `flex://catalog/availability` enumera los siete ejemplos; una prueba
   contrasta la lista con los recursos descubiertos.
 - [x] El flujo de CI headless incluye las pruebas propias de `crates/model`.
