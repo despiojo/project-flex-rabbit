@@ -110,6 +110,94 @@ fn decode_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
 
 #[test]
 #[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn live_plugin_is_opt_in_and_runs_during_recorded_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    for enabled in [false, true] {
+        let pipe = format!("flex-plugin-test-{}-{enabled}", std::process::id());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"));
+        command
+            .args(["--agent-pipe", &pipe])
+            .current_dir(dir.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if enabled {
+            command.arg("--plugin-demo-gravity");
+        }
+        let app = App(command.spawn().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while request(&pipe, "sim_state", json!({})).is_err() {
+            assert!(Instant::now() < deadline, "aplicación live no disponible");
+            thread::sleep(Duration::from_millis(100));
+        }
+        let call = |tool: &str, arguments: Value| {
+            let result = request(&pipe, tool, arguments).unwrap();
+            assert!(error_code(&result).is_none(), "{tool}: {result}");
+            text(&result, 0)
+        };
+        call("sim_pause", json!({"paused": true}));
+        call("sim_configure", json!({"gravity": [0.0, -7.0, 0.0]}));
+        let before = steps(&pipe);
+        let report = call("sim_step", json!({"steps": 2}));
+        assert_eq!(report["steps_completed"], 2);
+        assert_eq!(steps(&pipe), before + 2);
+        let state = call("sim_state", json!({}));
+        assert_eq!(
+            state["gravity"],
+            if enabled {
+                json!([0.0, -4.0, 0.0])
+            } else {
+                json!([0.0, -7.0, 0.0])
+            }
+        );
+        if enabled {
+            assert_eq!(report["plugin_events"], json!([]));
+            assert_eq!(report["plugin_events_omitted"], 0);
+
+            call("sim_reset", json!({}));
+            assert_eq!(steps(&pipe), 0);
+            call("sim_configure", json!({"gravity": [0.0, -7.0, 0.0]}));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let result = request(
+                    &pipe,
+                    "frame_record",
+                    json!({"action": "start", "path": "plugin-live.png", "every_steps": 2, "max_side": 128}),
+                )
+                .unwrap();
+                match error_code(&result).as_deref() {
+                    None => break,
+                    Some("window_not_visible") if Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    Some(code) => panic!("no se pudo iniciar la grabación: {code}: {result}"),
+                }
+            }
+            let before = steps(&pipe);
+            let recorded = call("sim_step", json!({"steps": 4}));
+            assert_eq!(steps(&pipe), before + 4);
+            assert_eq!(recorded["plugin_events"], json!([]));
+            assert_eq!(recorded["plugin_events_omitted"], 0);
+            assert_eq!(recorded["recording"]["frames"], 3);
+            assert_eq!(
+                call("sim_state", json!({}))["gravity"],
+                json!([0.0, -4.0, 0.0])
+            );
+            let finished = call("frame_record", json!({"action": "stop"}));
+            assert_eq!(finished["format"], "apng");
+            assert_eq!(finished["frames"], 3);
+            let bytes = std::fs::read(dir.path().join("plugin-live.png")).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(bytes.windows(4).any(|chunk| chunk == b"acTL"));
+        } else {
+            assert!(report.get("plugin_events").is_none());
+            assert!(report.get("plugin_events_omitted").is_none());
+        }
+        drop(app);
+    }
+}
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
 fn live_measurements_read_actual_memory_without_starting_pacing_or_stepping() {
     let pipe = format!("flex-measurements-test-{}", std::process::id());
     let app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))

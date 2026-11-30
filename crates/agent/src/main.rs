@@ -4,22 +4,6 @@
 
 use std::io::{self, BufRead, Write};
 
-use flex_plugin_api::{
-    Capability, Plugin, PluginCommand, PluginError, PluginManifest, StepContext,
-};
-
-struct DemoGravity;
-
-impl Plugin for DemoGravity {
-    fn manifest(&self) -> PluginManifest {
-        PluginManifest::new("examples.gravity", &[Capability::CommandWorld])
-    }
-
-    fn on_step(&mut self, ctx: &mut StepContext<'_>) -> Result<(), PluginError> {
-        ctx.submit(PluginCommand::SetGravity([0.0, -4.0, 0.0]))
-    }
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let (pipe, demo) = match args.next().as_deref() {
@@ -46,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut server = if demo {
         Some(
-            flex_agent::Server::with_plugins(vec![Box::new(DemoGravity)])
+            flex_agent::Server::with_plugins(vec![Box::new(flex_agent::DemoGravityPlugin)])
                 .map_err(|error| format!("{}: {}", error.code, error.message))?,
         )
     } else {

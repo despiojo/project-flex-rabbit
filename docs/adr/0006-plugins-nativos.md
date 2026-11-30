@@ -1,6 +1,6 @@
 # ADR 0006: Plugins nativos con capacidades declaradas
 
-- **Estado:** Aceptada para AG-30 (host integrado en `flex-mcp` headless; aplicación pendiente)
+- **Estado:** Aceptada para AG-30 (host opt-in en `flex-mcp` headless; integración gráfica pendiente de validación)
 - **Fecha:** 2026-11-29
 
 ## Contexto
@@ -62,9 +62,17 @@ segura, como ya hacen `flex-tools` y el servidor MCP del
   plugins, grabación y replay se rechazan porque no capturan su estado.
   Los resets y sustituciones de escena no reinician el ciclo de vida ni los
   ticks. `sim_evaluate` ejecuta simulaciones aisladas sin plugins.
-- No está integrado en la aplicación ni `flex-tools`; no existen
-  herramientas MCP de plugins (AG-34) ni impulsos/fuerzas, porque la física
-  aún no expone esos comandos.
+- La aplicación activa plugins enlazados solo de forma explícita. Los hooks
+  preceden cada paso de frame, manual o live, después de los comandos ya
+  recibidos; sus comandos se aplican antes del solver. La aplicación sincroniza
+  los IDs estables del inspector y la gravedad mostrada, limita a 64 cajas y
+  rechaza adiciones cuando no quedan IDs. Los eventos se muestran en stderr,
+  inspector y en la respuesta de `sim_step` live. Reset y cambios de escena
+  conservan el estado y ticks del host; el inspector solo guarda parámetros,
+  no estado de plugins.
+- No existen herramientas MCP de plugins (AG-34) ni impulsos/fuerzas, porque
+  la física aún no expone esos comandos. `flex-tools` solo emite comandos:
+  no hospeda plugins.
 - Los hooks corren en el hilo del host y su coste no está medido; tampoco hay
   presupuesto de tiempo por hook.
 
@@ -83,6 +91,6 @@ segura, como ya hacen `flex-tools` y el servidor MCP del
 - Los tests de `crates/plugin-api` fijan el contrato: denegación por
   defecto, orden de la frontera, aislamiento de pánicos y errores,
   presupuesto de comandos y fases del ciclo de vida.
-- Integrar el host en el bucle de la aplicación requiere una frontera previa
-  a cada paso fijo, también en `advance_frame`, y coordinarla con los
-  comandos del inspector y del agente.
+- La frontera `advance_frame_with_hooks` permite aplicar comandos validados
+  antes de cada paso sin cambiar el acumulador ni la observación posterior;
+  el llamador debe respetar sus restricciones sobre timestep, pausa y reset.

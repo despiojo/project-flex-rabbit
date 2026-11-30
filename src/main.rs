@@ -481,41 +481,55 @@ impl App {
     fn step_and_film(&mut self, steps: u32) -> Result<serde_json::Value, flex_agent::ToolError> {
         let before = self.scene.as_ref().map(|scene| scene.physics_clock().0);
         let mut last = None;
-        if let Err(cause) = self.film_steps(steps, &mut last) {
-            let applied = match (before, self.scene.as_ref()) {
-                (Some(before), Some(scene)) => scene.physics_clock().0.saturating_sub(before),
-                _ => 0,
-            };
-            let physics = if self.scene.is_some() {
-                self.physics_json()
-            } else {
-                serde_json::Value::Null
-            };
-            let recording = self
-                .recorder
-                .as_ref()
-                .map_or(serde_json::Value::Null, |r| r.status());
-            return Err(flex_agent::media::step_interrupted(
-                cause, steps, applied, physics, recording,
-            ));
+        let mut events = flex_agent::PluginEvents::default();
+        let mut plugin_reported = false;
+        let mut result = match self.film_steps(steps, &mut last, &mut events, &mut plugin_reported)
+        {
+            Err(cause) => {
+                let applied = match (before, self.scene.as_ref()) {
+                    (Some(before), Some(scene)) => scene.physics_clock().0.saturating_sub(before),
+                    _ => 0,
+                };
+                let physics = if self.scene.is_some() {
+                    self.physics_json()
+                } else {
+                    serde_json::Value::Null
+                };
+                let recording = self
+                    .recorder
+                    .as_ref()
+                    .map_or(serde_json::Value::Null, |r| r.status());
+                Err(flex_agent::media::step_interrupted(
+                    cause, steps, applied, physics, recording,
+                ))
+            }
+            Ok(()) => {
+                let mut report = last.expect("at least one step");
+                if let Some(object) = report.as_object_mut() {
+                    object.insert(
+                        "recording".into(),
+                        self.recorder.as_ref().expect("active recorder").status(),
+                    );
+                }
+                Ok(report)
+            }
+        };
+        if plugin_reported {
+            events.attach(&mut result);
         }
-        let mut result = last.expect("at least one step");
-        if let Some(object) = result.as_object_mut() {
-            object.insert(
-                "recording".into(),
-                self.recorder.as_ref().expect("active recorder").status(),
-            );
-        }
-        Ok(result)
+        result
     }
 
     /// Captures a frame left due by an earlier failed capture before advancing,
     /// so its steps stay in the video; then steps in chunks up to each frame.
+    /// Plugin events of every chunk, including a failed one, are aggregated.
     #[cfg(windows)]
     fn film_steps(
         &mut self,
         steps: u32,
         last: &mut Option<serde_json::Value>,
+        events: &mut flex_agent::PluginEvents,
+        plugin_reported: &mut bool,
     ) -> Result<(), flex_agent::ToolError> {
         let mut remaining = steps;
         loop {
@@ -540,12 +554,20 @@ impl App {
             let scene = self.scene.as_mut().ok_or_else(|| {
                 flex_agent::ToolError::new("live_unavailable", "physical scene is not initialized")
             })?;
-            *last = Some(recorded_scene_step(
+            let chunk_result = recorded_scene_step(
                 scene,
                 self.recorder.as_mut().expect("active recorder"),
                 chunk,
                 Instant::now(),
-            )?);
+            );
+            let report = match &chunk_result {
+                Ok(report) => Some(report),
+                Err(error) => error.data.as_ref(),
+            };
+            if let Some(report) = report {
+                *plugin_reported |= events.merge_report(report)?;
+            }
+            *last = Some(chunk_result?);
             remaining -= chunk;
         }
     }
@@ -1277,6 +1299,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    if options.plugin_demo_gravity {
+        scene
+            .as_mut()
+            .ok_or("--plugin-demo-gravity requiere física")?
+            .enable_plugins(vec![Box::new(flex_agent::DemoGravityPlugin)])?;
+        eprintln!("Plugin nativo activado: examples.gravity");
+    }
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     #[cfg(windows)]
