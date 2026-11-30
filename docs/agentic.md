@@ -62,9 +62,9 @@ el centro del jugador y no barre el trayecto entre pasos.
   persona que jugó observó victoria al llegar a la meta; quedan sin confirmar
   las caídas y reinicios en cada nivel, y falta el APNG. Detalles en
   [`crates/scene/README.md`](../crates/scene/README.md#campaña-observación-live--2026-11-30).
-- [ ] Exponer ragdoll y deformables cuando se integren (AG-24); integrar el
-  host de plugins en la aplicación gráfica (AG-30). En `flex-mcp` headless ya
-  existe de forma opt-in.
+- [ ] Exponer ragdoll y deformables cuando se integren (AG-24); el host de
+  plugins nativos (AG-30) ya funciona opt-in en `flex-mcp` headless y en la
+  aplicación gráfica.
 - [ ] Continuar el experimento aislado de fluidos TASK-024: el intercambio
   manual de impulsos con Rapier se ha medido en 2D, pero el sólido sale del
   recipiente y no hay integración de producción ni captura visual.
@@ -148,7 +148,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api`, [ADR 0006](adr/0006-plugins-nativos.md); host opt-in en `flex-mcp` headless, integración gráfica pendiente | 🚧 |
+| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api`, [ADR 0006](adr/0006-plugins-nativos.md); host opt-in en `flex-mcp` headless y en la aplicación gráfica (live y `frame_record`); sin carga dinámica | 🚧 |
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | Adaptador opt-in `crates/plugin-wasm` con pruebas adversariales; falta integración en aplicación/MCP | 🚧 |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api`; equilibrio activo y animación procedural pendientes | 🚧 |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
@@ -233,8 +233,12 @@ al paso, a través de la API validada de `Simulation`. Errores y pánicos
 marcan el plugin como `Faulted` y descartan sus comandos del tick. `flex-mcp`
 headless admite plugins nativos enlazados opt-in; mientras están activos
 rechaza grabación y replay. No es un sandbox (AG-31), no hay carga dinámica
-ni herramientas MCP de plugins (AG-34), y falta integrarlo en la aplicación
-gráfica, por lo que sigue 🚧. Tests, ejemplo `box_rain` y medidas en
+ni herramientas MCP de plugins (AG-34). La aplicación gráfica ejecuta el mismo
+host opt-in (`--plugin-demo-gravity`) antes de cada paso de frame, manual o
+live. Validado el 2026-11-30: physics 48, plugin-api 11, agent 56 y raíz 54
+pruebas ok (5 live ignoradas); las 5 pruebas Vulkan ignoradas pasan, incluida
+`live_plugin_is_opt_in_and_runs_during_recorded_steps`. Evidencia en el
+álbum (AG-30). Sigue 🚧 por la carga dinámica y AG-34. Tests, ejemplo `box_rain` y medidas en
 [`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
 
 `crates/plugin-wasm` adapta módulos WASM al mismo host de forma opt-in

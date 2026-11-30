@@ -27,7 +27,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] Headless scene loading, agent control, recording/replay and candidate evaluation; live capture and measurements are opt-in.
 - [x] TASK-039 combines imported glTF geometry, revolute joints, player control, a bounce platform and a goal in an opt-in showcase; headless tests pass and the live Vulkan route reaches the goal in 236 steps. A 119-frame APNG is retained in `docs\album`.
 - [ ] Complete visual acceptance and validate the updated prototype route live; recording shows the route, but the live outcome was not read.
-- [ ] Finish AG-24 exposure of ragdoll/deformables when integrated; live scene loading has been tested. Integrate the native plugin host into the graphical application (AG-30); opt-in headless MCP integration is available.
+- [ ] Finish AG-24 exposure of ragdoll/deformables when integrated; live scene loading has been tested. The native plugin host (AG-30) runs opt-in in headless MCP and in the graphical application, including live `sim_step` and frame recording.
 - [ ] Continue the partial ragdoll, deformable, destruction and fluid experiments (TASK-018, 020, 022–024); integrate the tested opt-in WASM adapter (AG-31) and add plugin-provided MCP tools (AG-34).
 - [x] An isolated WASM adapter enforces guest fuel, linear-memory and table limits with an explicit import allowlist; adversarial tests passed. This does not bound wall-clock time or total host-process memory; application/MCP integration remains pending.
 - [ ] Extend AG-32 beyond the evaluated opt-in semi-active damping example; active balance and procedural animation remain unimplemented.
@@ -333,7 +333,10 @@ the fixed step, through the validated `Simulation` API. Hook errors and
 panics fault only that plugin and discard its tick commands. `flex-mcp`
 can run statically linked plugins opt-in in headless mode; recording and
 replay are rejected while plugins are active. It is not a sandbox (AG-31),
-has no dynamic loading, and is not integrated into the graphical application.
+and has no dynamic loading. The graphical application runs the same host opt-in
+(`--plugin-demo-gravity`) before every frame, manual and live step; validated
+on 2026-11-30 by physics 48, plugin-api 11, agent 56 and root 54 tests and
+five Vulkan live tests, including `live_plugin_is_opt_in_and_runs_during_recorded_steps`.
 
 ### Headless candidate evaluation (AG-33)
 
