@@ -1466,6 +1466,15 @@ impl Simulation {
 
     /// Consumes elapsed wall time while running; drops excess complete steps only.
     pub fn advance_frame(&mut self, elapsed_seconds: f64) -> Result<FrameResult, PhysicsError> {
+        self.advance_frame_observed(elapsed_seconds, |_| {})
+    }
+
+    /// Advances a frame, observing the simulation immediately after each successful fixed step.
+    pub fn advance_frame_observed<F: FnMut(&Simulation)>(
+        &mut self,
+        elapsed_seconds: f64,
+        mut observe: F,
+    ) -> Result<FrameResult, PhysicsError> {
         if !elapsed_seconds.is_finite() || elapsed_seconds < 0.0 {
             return Err(PhysicsError::InvalidElapsed);
         }
@@ -1500,6 +1509,7 @@ impl Simulation {
         self.accumulator = total;
         for _ in 0..count {
             self.step_internal()?;
+            observe(self);
             self.accumulator -= dt;
         }
         self.accumulator = if rounded_boundary { 0.0 } else { total % dt };
@@ -1515,6 +1525,116 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observed_frames_match_unobserved_frames_and_each_fixed_step() {
+        let scenario = Scenario {
+            seed: 42,
+            ..Scenario::default()
+        };
+        let mut observed = Simulation::new(scenario.clone()).unwrap();
+        let mut unobserved = Simulation::new(scenario.clone()).unwrap();
+        let mut stepped = Simulation::new(scenario).unwrap();
+        let id = BoxId::from_index(0);
+
+        for (elapsed, expected_steps) in [
+            (0.0, 0),
+            (0.25 * STEP_SECONDS, 0),
+            (0.75 * STEP_SECONDS, 1),
+            (2.25 * STEP_SECONDS, 2),
+            (10.5 * STEP_SECONDS, MAX_FRAME_STEPS),
+            (0.30 * STEP_SECONDS, 1),
+        ] {
+            let initial_steps = observed.diagnostics().steps;
+            let mut accumulator_at_step = observed.diagnostics().accumulator_seconds + elapsed;
+            let mut snapshots = Vec::new();
+            let frame = observed
+                .advance_frame_observed(elapsed, |sim| {
+                    let diagnostics = sim.diagnostics();
+                    snapshots.push((
+                        diagnostics.steps,
+                        diagnostics.accumulator_seconds,
+                        sim.box_state(id).unwrap(),
+                    ));
+                })
+                .unwrap();
+            assert_eq!(
+                frame.steps, expected_steps,
+                "elapsed={elapsed:?}, frame={frame:?}"
+            );
+            assert_eq!(snapshots.len(), frame.steps as usize);
+            for (index, (step, accumulator, state)) in snapshots.into_iter().enumerate() {
+                stepped.advance_steps(1).unwrap();
+                assert_eq!(step, initial_steps + index as u64 + 1);
+                assert_eq!(accumulator, accumulator_at_step);
+                accumulator_at_step -= STEP_SECONDS;
+                assert_eq!(state, stepped.box_state(id).unwrap());
+            }
+            if elapsed == 10.5 * STEP_SECONDS {
+                assert!((frame.discarded_seconds - 2.0 * STEP_SECONDS).abs() < 1e-12);
+                assert!((frame.alpha - 0.75).abs() < 1e-5);
+            }
+            assert_eq!(frame, unobserved.advance_frame(elapsed).unwrap());
+            assert_eq!(observed.box_state(id), unobserved.box_state(id));
+            assert_eq!(observed.diagnostics(), unobserved.diagnostics());
+        }
+    }
+
+    #[test]
+    fn observed_frame_handles_pause_invalid_elapsed_and_remainder() {
+        let mut sim = Simulation::new(Scenario::default()).unwrap();
+        let mut calls = 0;
+        let first = sim
+            .advance_frame_observed(0.75 * STEP_SECONDS, |_| calls += 1)
+            .unwrap();
+        assert_eq!(first.steps, 0);
+        assert_eq!(calls, 0);
+        let before = sim.diagnostics();
+        sim.set_paused(true);
+        let paused = sim
+            .advance_frame_observed(2.0 * STEP_SECONDS, |_| calls += 1)
+            .unwrap();
+        assert_eq!(paused.steps, 0);
+        assert_eq!(paused.alpha, first.alpha);
+        assert_eq!(paused.discarded_seconds, 0.0);
+        assert_eq!(sim.diagnostics(), before);
+        for elapsed in [-1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                sim.advance_frame_observed(elapsed, |_| calls += 1),
+                Err(PhysicsError::InvalidElapsed)
+            );
+        }
+        sim.set_paused(false);
+        assert_eq!(
+            sim.advance_frame_observed(f64::MAX, |_| calls += 1),
+            Err(PhysicsError::InvalidElapsed)
+        );
+        assert_eq!(sim.diagnostics(), before);
+        assert_eq!(calls, 0);
+        let resumed = sim
+            .advance_frame_observed(0.25 * STEP_SECONDS, |_| calls += 1)
+            .unwrap();
+        assert_eq!(resumed.steps, 1);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn observed_frame_does_not_observe_a_failed_step_or_existing_fault() {
+        let mut sim = Simulation::new(Scenario::default()).unwrap();
+        let body = sim.boxes[0].body;
+        sim.world.bodies[body].set_linvel(Vector::new(f32::NAN, 0.0, 0.0), true);
+        let mut calls = 0;
+        let error = sim
+            .advance_frame_observed(STEP_SECONDS, |_| calls += 1)
+            .unwrap_err();
+        assert!(matches!(error, PhysicsError::InvalidState { step: 0, .. }));
+        assert_eq!(calls, 0);
+        assert_eq!(
+            sim.advance_frame_observed(STEP_SECONDS, |_| calls += 1),
+            Err(error)
+        );
+        assert_eq!(calls, 0);
+    }
 
     #[test]
     fn joint_debug_anchors_follow_both_joint_sets_and_body_rotations() {

@@ -4,13 +4,13 @@ version: 1.0
 date_created: 2026-11-30
 last_updated: 2026-11-30
 owner: project-flex-rabbit
-status: 'Planned'
+status: 'In progress'
 tags: [feature, gameplay, prototype, controller, levels, rust]
 ---
 
 # Introduction
 
-![Status: Planned](https://img.shields.io/badge/status-Planned-blue)
+![Status: In progress](https://img.shields.io/badge/status-In%20progress-yellow)
 
 The foundation plan (`plan\architecture-engine-foundation-1.md`, Phase 7)
 delivered a provisional single-screen slice: a dynamic-box player with
@@ -51,10 +51,10 @@ this plan; foundation-plan items are cited by phase name, never by ID.
 
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
-| TASK-001 | In `crates\physics\src\lib.rs`, add `pub fn advance_frame_observed<F: FnMut(&Simulation)>(&mut self, elapsed_seconds: f64, mut observe: F) -> Result<FrameResult, PhysicsError>` with the exact accumulator logic of `advance_frame`, calling `observe(self)` immediately after each successful `step_internal()`. Reimplement `advance_frame` as `self.advance_frame_observed(elapsed_seconds, \|_\| {})`. | | |
-| TASK-002 | In `src\scene.rs` `Scene::advance`, replace the call to `self.simulation.advance_frame(elapsed)` with `advance_frame_observed`; the observer evaluates `Gameplay::evaluate` on each step while the latched outcome is `Playing` and stores the first non-`Playing` result in a local `Option<Outcome>`. After the call, assign it to `self.gameplay_outcome`. Remove the post-batch `update_gameplay()` call in `advance`; keep `update_gameplay` for single-step (`S`) paths. | | |
-| TASK-003 | Add a unit test in `crates\physics\src\lib.rs` asserting that `advance_frame_observed` invokes the observer exactly `FrameResult::steps` times and yields the same `box_state` as `advance_frame` for the same scenario and elapsed sequence. | | |
-| TASK-004 | Add a test in `src\scene.rs` (existing `#[cfg(test)]` module near line 1298) with a goal of half-extents `[0.05, 0.05, 0.6]` placed on the player's path, advanced with one 0.25 s frame (15 steps); assert the outcome is `Won`. | | |
+| TASK-001 | In `crates\physics\src\lib.rs`, add `pub fn advance_frame_observed<F: FnMut(&Simulation)>(&mut self, elapsed_seconds: f64, mut observe: F) -> Result<FrameResult, PhysicsError>` with the exact accumulator logic of `advance_frame`, calling `observe(self)` immediately after each successful `step_internal()`. Reimplement `advance_frame` as `self.advance_frame_observed(elapsed_seconds, \|_\| {})`. | Yes | 2026-11-30 |
+| TASK-002 | In `src\scene.rs` `Scene::advance`, replace the call to `self.simulation.advance_frame(elapsed)` with `advance_frame_observed`; the observer evaluates `Gameplay::evaluate` on each step while the latched outcome is `Playing` and stores the first non-`Playing` result in a local `Option<Outcome>`. After the call, assign it to `self.gameplay_outcome`. Remove the post-batch `update_gameplay()` call in `advance`; keep `update_gameplay` for single-step (`S`) paths. | Yes | 2026-11-30 |
+| TASK-003 | Add a unit test in `crates\physics\src\lib.rs` asserting that `advance_frame_observed` invokes the observer exactly `FrameResult::steps` times and yields the same `box_state` as `advance_frame` for the same scenario and elapsed sequence. | Yes | 2026-11-30 |
+| TASK-004 | Add a test in `src\scene.rs` with a goal of half-extents `[0.05, 0.05, 0.6]` placed on the player's path, advanced with one 0.25 s frame; assert the outcome is `Won`. The existing frame limit executes 8 steps, not the originally estimated 15. | Yes | 2026-11-30 |
 
 ### Implementation Phase 2
 

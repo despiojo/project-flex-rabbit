@@ -109,9 +109,11 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\pr
 
 La meta se marca con un contorno verde; el resultado aparece en el título de
 la ventana. R reinicia el nivel. La victoria o la caída quedan registradas
-hasta reiniciar, aunque la física sigue avanzando. La meta se comprueba al
-terminar cada lote de pasos de un frame; regiones muy estrechas podrían
-atravesarse entre comprobaciones. En control live, `sim_reset` conserva la
+hasta reiniciar, aunque la física sigue avanzando. La meta y la caída se
+comprueban tras cada paso físico, no solo al terminar el lote de un frame.
+La comprobación usa el centro del jugador y no barre su recorrido entre pasos,
+por lo que una región suficientemente estrecha aún podría atravesarse sin
+detectarse. En control live, `sim_reset` conserva la
 escena declarativa; la última entrada del teclado o de `sim_control` queda
 activa hasta que otra la sustituya o se reinicie la simulación.
 
