@@ -84,7 +84,7 @@ la retira. `plugin.examples.tools.set-gravity` recibe
 `read-gravity` usa la capacidad de lectura declarada.
 
 Validación del 2026-11-30 (toolchain 1.99.1, `--locked -j 1`): `crates\plugin-api`
-18 pruebas ok y `crates\agent` 63 ok, tanto con `--test-threads=1` como en
+18 pruebas ok y `crates\agent` 65 ok, tanto con `--test-threads=1` como en
 paralelo. No se ha probado en la aplicación live.
 
 Las capacidades y límites, incluida la obligación del plugin de validar los
