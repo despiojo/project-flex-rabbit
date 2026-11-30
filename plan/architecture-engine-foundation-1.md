@@ -335,7 +335,7 @@ can run statically linked plugins opt-in in headless mode; recording and
 replay are rejected while plugins are active. It is not a sandbox (AG-31),
 and has no dynamic loading. The graphical application runs the same host opt-in
 (`--plugin-demo-gravity`) before every frame, manual and live step; validated
-on 2026-11-30 by physics 48, plugin-api 11, agent 56 and root 54 tests and
+on 2026-11-30 by physics 48, plugin-api 11, agent 58 and root 55 tests (after rebasing onto the partial-progress fix) and
 five Vulkan live tests, including `live_plugin_is_opt_in_and_runs_during_recorded_steps`.
 
 ### Headless candidate evaluation (AG-33)

@@ -235,7 +235,7 @@ headless admite plugins nativos enlazados opt-in; mientras están activos
 rechaza grabación y replay. No es un sandbox (AG-31), no hay carga dinámica
 ni herramientas MCP de plugins (AG-34). La aplicación gráfica ejecuta el mismo
 host opt-in (`--plugin-demo-gravity`) antes de cada paso de frame, manual o
-live. Validado el 2026-11-30: physics 48, plugin-api 11, agent 56 y raíz 54
+live. Validado el 2026-11-30: physics 48, plugin-api 11, agent 58 y raíz 55
 pruebas ok (5 live ignoradas); las 5 pruebas Vulkan ignoradas pasan, incluida
 `live_plugin_is_opt_in_and_runs_during_recorded_steps`. Evidencia en el
 álbum (AG-30). Sigue 🚧 por la carga dinámica y AG-34. Tests, ejemplo `box_rain` y medidas en
