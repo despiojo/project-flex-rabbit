@@ -18,6 +18,34 @@ secuencia validada alcanza la meta en 233 pasos y se reproduce de forma
 idéntica mediante MCP. El resultado se muestra en el título y R reinicia. La
 física sigue siendo la autoridad y el diseño de juego aún no está decidido.
 
+### Seguimiento — 2026-11-30
+
+- [x] `prototype-level` con plataforma rebotadora y ruta reproducible
+  headless (TASK-027–032); la grabación live muestra el recorrido, pero no se
+  leyó el resultado de victoria en live.
+- [x] Importación de modelos glTF de Blender y mallas para render y física
+  (TASK-033); medidas y límites en
+  [`crates/scene/README.md`](../crates/scene/README.md#modelos-de-blender-medidas--2026-11-29).
+- [x] Importador reutilizable de Poly Haven y escena opt-in con pato, caja y
+  tabla (TASK-034), con procedencia, texturas conservadas y captura Vulkan.
+- [ ] Resolver la penetración transitoria de estas mallas convexas antes de
+  usarlas como aceptación de precisión: 56,36 mm al caer, frente a los 5 mm
+  de TEST-004. Medidas y límites en `crates/scene/README.md`.
+- [ ] Materiales glTF y texturas base-color, normales, oclusión y
+  metallic-roughness; iluminación básica con una luz direccional y relleno
+  ambiente (TASK-035–038, fase 9 del plan). No implementado todavía.
+- [ ] Completar la aceptación visual y verificar el resultado del recorrido
+  actualizado en live.
+- [ ] Completar carga de escenas live por MCP y exposición de ragdoll y
+  deformables cuando se integren (AG-24); integrar el host de plugins en la
+  aplicación y `flex-mcp` (AG-30).
+- [ ] Corregir `flex://catalog/availability`: enumera seis ejemplos aunque
+  el catálogo descubre siete, incluido `prototype-level`.
+- [ ] Añadir las pruebas propias de `crates/model` al CI headless; el flujo
+  actual no ejecuta ese crate de forma independiente.
+- [ ] Captura conservada del hito de importación en el
+  [álbum](album/README.md).
+
 ## Principios
 
 - **Mismo contrato para personas y agentes.** Un agente no tiene acceso
@@ -73,8 +101,8 @@ como glTF 2.0 mediante `crates/model`); no admite otros tipos de cuerpo.
 |----|-----------|----------------------|--------|
 | AG-20 | Formato de escena declarativo con JSON Schema publicado, validable sin ejecutar el motor. | `schemas/scene.schema.json`, `crates/scene` (`flex-scene validate`); galería y `--scene` en la aplicación, recurso MCP y `sim_load_scene` headless | ✅ |
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | `--scene PATH`, `--watch-scene` opcional, debounce y sustitución transaccional en EventLoop; JSON en stderr/inspector | ✅ |
-| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`, con `flex://schemas/scene` y los seis ejemplos `flex://scenes/examples/*` | ✅ |
-| AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados en el README del experimento. | `flex-scene-authoring`, `flex-experiment-authoring`, `flex-experiment-results` | ✅ |
+| AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`, con `flex://schemas/scene` y los siete ejemplos `flex://scenes/examples/*` | ✅ |
+| AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados e importar assets de Poly Haven. | `flex-scene-authoring`, `flex-experiment-authoring`, `flex-experiment-results`, `flex-polyhaven-import` | ✅ |
 | AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | `sim_load_scene` headless (escena con uniones revolute/spherical, record/replay); faltan live, ragdoll y deformables | 🚧 |
 
 ### Etapa 3 — Extensibilidad: plugins y comportamiento
@@ -108,7 +136,7 @@ Ver [`crates/agent/README.md`](../crates/agent/README.md) y la skill
 
 El servidor publica los `inputSchema` existentes de `tools/list`, los seis
 ADR, el escenario predeterminado de `flex-physics` como argumentos de
-`sim_create`, el esquema de escena AG-20 (`flex://schemas/scene`), los seis
+`sim_create`, el esquema de escena AG-20 (`flex://schemas/scene`), los siete
 ejemplos declarativos de la galería (`flex://scenes/examples/{id}`) y los
 README de ragdoll/deformables. Dos prompts de solo lectura
 proporcionan una plantilla textual de experimento headless y una revisión de
@@ -117,11 +145,12 @@ leen rutas arbitrarias, y ninguna lectura modifica la simulación o grabación.
 Las listas son finitas, sin paginación, suscripciones ni avisos de cambios;
 `resources/templates/list` devuelve una lista vacía.
 
-Los escenarios guardados versionados son esos seis ejemplos `flex-scene`,
+Los escenarios guardados versionados son esos siete ejemplos `flex-scene`,
 incorporados al compilar; los id se comparan literalmente con la lista
-cerrada. Las configuraciones locales `ScenarioFile` del
-inspector son distintas de `sim_create` y `sim_record`, y no se importan
-implícitamente.
+cerrada. El texto de `flex://catalog/availability` aún enumera solo los seis
+originales, aunque el catálogo también expone `prototype-level`. Las
+configuraciones locales `ScenarioFile` del inspector son distintas de
+`sim_create` y `sim_record`, y no se importan implícitamente.
 Los experimentos aislados no tienen un formato declarativo publicado ni son
 ejecutables mediante las herramientas de cajas. Los URI, argumentos, errores
 y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
@@ -134,14 +163,16 @@ suelo, cajas con id estable y uniones `revolute`/`spherical` entre cajas o
 convierte explícitamente la escena en `Scenario` y `Articulation`; el CLI
 `flex-scene validate` imprime un informe JSON. Los cuerpos son cajas o mallas
 (envolvente convexa) y `meshes` añade geometría estática cóncava; ambas
-pueden venir de un `.glb` de Blender, que solo resuelven `--scene` y
-`flex-scene validate` (MCP, `sim_load_scene` y galería aceptan solo mallas en
-línea; `sim_state` no informa de las mallas estáticas). No hay paso de
+pueden venir de un `.glb` o `.gltf` de Blender, que solo resuelven `--scene` y
+`flex-scene validate`. MCP y `sim_load_scene` aceptan mallas en línea, no
+referencias a modelos; la galería es un conjunto cerrado de ejemplos.
+`sim_state` no informa de las mallas estáticas. No hay paso de
 tiempo ni extensiones. No cambia `sim_create`, las grabaciones ni el
-arranque. El inspector F1 ofrece seis ejemplos declarativos incorporados,
+arranque. El inspector F1 ofrece siete ejemplos declarativos incorporados,
 con selector y carga explícita: caída base, torre, rebote, fricción, cadena y
-48 cajas. Cargar/reiniciar conserva pausa y reconstruye geometría y uniones
-fuera del render; R reinicia el ejemplo activo, mientras Record/Save/Reset to
+48 cajas, además del nivel prototipo. Cargar/reiniciar conserva pausa y
+reconstruye geometría y uniones fuera del render; R reinicia el ejemplo
+activo, mientras Record/Save/Reset to
 draft mantienen su contrato de configuración de una caja. Los ejemplos se
 validan con el esquema y se simulan 600 pasos headless; medidas y límites
 en `crates/scene/README.md` (el rebote supera 5 mm de solape transitorio;
@@ -207,13 +238,29 @@ recarga sin watcher; cierra ambos procesos. Comandos y límites medidos en
 
 ### Autoría y resultados (AG-23)
 
-Las tres skills de `.github\skills\` guían la validación y simulación
+Las skills de `.github\skills\` guían la validación y simulación
 headless de una escena propia, la creación de un crate aislado y el registro
 de resultados reproducibles sin sobrescribir evidencia. La simulación de
-archivos arbitrarios usa una prueba explícita con la API de `flex-scene`;
-el validador no avanza física. `sim_load_scene` acepta el documento JSON
-validado, no rutas arbitrarias del sistema de archivos. Los ejemplos
+archivos arbitrarios puede usar una prueba explícita con la API de `flex-scene`
+o `sim_load_scene` con su documento sin referencias a modelos externos;
+el validador no avanza física. `sim_load_scene` no acepta rutas arbitrarias
+del sistema de archivos. Los ejemplos
 no cambian el arranque ni integran los experimentos en el motor.
+
+`flex-polyhaven-import` añade una descarga explícita mediante PowerShell 7
+desde la API/CDN oficiales: conserva glTF, buffers, materiales y texturas,
+verifica tamaño/MD5, registra SHA-256 y procedencia CC0 y prepara una variante
+centrada con dimensiones/orientación indicadas. No necesita Blender ni Python,
+no ejecuta contenido descargado y rechaza directorios existentes. La escena
+`schemas\examples\polyhaven.scene.json` se carga por archivo, no por la galería
+ni MCP. Conservar texturas no significa que el renderer ya las muestre.
+
+El soporte visual se planifica en TASK-035–038: materiales por primitiva,
+normales/UV/tangentes, carga PNG/JPEG y mapas PBR, y una luz direccional con
+relleno ambiente configurable. Se mantendrá la apariencia de escenas
+anteriores cuando no declaren iluminación. Sombras, HDRI/IBL, transparencia
+y múltiples luces quedan fuera del primer conjunto. Los cambios serán solo
+de render: no alterarán colisiones, control ni pasos físicos.
 
 #### Verificación AG-23 — 2026-11-29
 
@@ -314,7 +361,8 @@ readback visual ni resistencia prolongada.
 
 `sim_record` reinicia al escenario base vigente y captura solo llamadas de
 mutación exitosas a `sim_create`, `sim_reset`, `sim_step`, `sim_add_box`,
-`sim_configure`, `sim_set_box_properties` y `sim_load_scene` (máximo 10.000);
+`sim_configure`, `sim_set_box_properties`, `sim_load_scene` y `sim_control`
+(máximo 10.000);
 tras cargar una escena la base grabada es `initial_scene`. `sim_replay`
 valida la versión y el esquema, ejecuta en una simulación aislada y solo
 reemplaza el estado del servidor si toda la secuencia termina correctamente.

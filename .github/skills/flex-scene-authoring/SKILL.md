@@ -24,10 +24,10 @@ crea `schemas\examples\autorada.scene.json` si no existe:
 - Solo `format` y `version` son obligatorios; sin `bodies` no hay cajas.
   Los campos omitidos toman los valores de la física. `seed` es una etiqueta,
   no genera aleatoriedad.
-- Solo hay cajas dinámicas y suelo estático. Los identificadores declarados
-  son únicos; `world` está reservado. La velocidad lineal inicial en Z debe
-  ser cero. El formato v1 no permite fijar el paso de tiempo ni incluir
-  mallas o extensiones.
+- Los cuerpos dinámicos pueden ser cajas o mallas convexas; también hay
+  plataformas y mallas estáticas. Los identificadores declarados son únicos;
+  `world` está reservado. La velocidad lineal inicial en Z debe ser cero.
+  El formato v1 no permite fijar el paso de tiempo ni incluir extensiones.
 - Las uniones `revolute` requieren dos ejes locales de longitud al menos
   1e-6; las `spherical` no aceptan ejes. Referencia cuerpos existentes o
   `world`, nunca el mismo cuerpo dos veces. Máximo: 1 MiB, 1000 cuerpos y
