@@ -15,6 +15,11 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\physic
 `Scenario` describe la configuración inicial, semilla identificativa y cajas
 ordenadas; la semilla no genera números aleatorios. `Simulation::new`,
 `add_box`, `box_state` y `box_ids` exponen cuerpos sin exponer Rapier.
+`BoxSpec::soft_ccd_prediction` habilita contactos predictivos para ese cuerpo
+(metros, 0 por defecto); es independiente del CCD de barrido. Opcionalmente,
+`Scenario::static_contact_frequency_hz` ajusta la frecuencia de los contactos
+con cuerpos fijos; `None` conserva la configuración predeterminada. Ambos
+valores se restauran al reconstruir el escenario.
 `set_gravity`, `set_timestep`, `set_solver_iterations`, `set_box_properties`,
 `set_box_locks` y `set_floor_properties` modifican parámetros vivos; los getters
 correspondientes permiten reflejarlos en la UI. `AxisLocks` usa `true` para

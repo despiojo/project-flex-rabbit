@@ -16,7 +16,8 @@
       "additionalProperties": false,
       "properties": {
         "gravity": { "$ref": "#/$defs/vec3", "default": [0, -9.81, 0] },
-        "solver_iterations": { "type": "integer", "minimum": 1, "maximum": 128, "default": 8 }
+        "solver_iterations": { "type": "integer", "minimum": 1, "maximum": 128, "default": 8 },
+        "static_contact_frequency_hz": { "type": "number", "exclusiveMinimum": 0, "description": "Optional contact natural frequency in Hz for fixed bodies; omitted uses the physics default." }
       }
     },
     "floor": {
@@ -235,6 +236,7 @@
         "linear_damping": { "type": "number", "minimum": 0, "default": 0 },
         "angular_damping": { "type": "number", "minimum": 0, "default": 0 },
         "ccd": { "type": "boolean", "default": false },
+        "soft_ccd_prediction": { "type": "number", "minimum": 0, "default": 0, "description": "Predictive contact distance in metres; independent of hard CCD, zero disables it." },
         "locks": {
           "type": "object",
           "description": "World-axis locks; true locks the axis. Omitted fields keep the physics default (translation Z, rotation X/Y).",

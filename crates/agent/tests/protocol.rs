@@ -128,7 +128,8 @@ fn recording_replays_deterministically_and_reports_engine_version_and_hash() {
         "sim_create",
         json!({
             "seed": 11,
-            "boxes": [{ "center": [0.0, 3.0, 0.0] }]
+            "static_contact_frequency_hz": 240.0,
+            "boxes": [{ "center": [0.0, 3.0, 0.0], "ccd": true, "soft_ccd_prediction": 0.1 }]
         }),
     );
     let started = call(&mut server, "sim_record", json!({ "action": "start" }));
@@ -145,12 +146,25 @@ fn recording_replays_deterministically_and_reports_engine_version_and_hash() {
     call(
         &mut server,
         "sim_add_box",
-        json!({ "center": [1.0, 4.0, 0.0] }),
+        json!({ "center": [1.0, 4.0, 0.0], "soft_ccd_prediction": 0.2 }),
     );
     let recording =
         call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
     assert_eq!(recording["engine_version"], flex_physics::ENGINE_VERSION);
     assert_eq!(recording["commands"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        recording["initial_scenario"]["static_contact_frequency_hz"],
+        240.0
+    );
+    assert!(
+        (recording["initial_scenario"]["boxes"][0]["soft_ccd_prediction"]
+            .as_f64()
+            .unwrap()
+            - 0.1)
+            .abs()
+            < 1e-6
+    );
+    let recorded_state = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
 
     let first = call(
         &mut server,
@@ -162,6 +176,7 @@ fn recording_replays_deterministically_and_reports_engine_version_and_hash() {
         call(&mut server, "sim_replay", json!({ "recording": recording }))["structuredContent"]
             .clone();
     assert_eq!(first["final_state_hash"], second["final_state_hash"]);
+    assert_eq!(first["final_state"], recorded_state);
     assert_eq!(first["hash_algorithm"], "fnv1a64");
     assert_eq!(first["commands_replayed"], 3);
     assert_eq!(first["final_state"]["diagnostics"]["steps"], 120);

@@ -2,17 +2,20 @@
   "format": "flex-scene",
   "version": 1,
   "name": "polyhaven",
+  "world": { "static_contact_frequency_hz": 240 },
   "bodies": [
     {
       "id": "player",
       "center": [-2, 1.5, 0],
       "ccd": true,
+      "soft_ccd_prediction": 0.1,
       "shape": { "type": "mesh", "model": "models/polyhaven/player/model.gltf" }
     },
     {
       "id": "obstacle",
       "center": [0, 1.5, 0],
       "ccd": true,
+      "soft_ccd_prediction": 0.1,
       "shape": { "type": "mesh", "model": "models/polyhaven/obstacle/model.gltf" }
     }
   ],

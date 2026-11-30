@@ -381,6 +381,8 @@ struct WorldDef {
     #[serde(deserialize_with = "lossy3")]
     gravity: [f32; 3],
     solver_iterations: usize,
+    #[serde(deserialize_with = "lossy_some")]
+    static_contact_frequency_hz: Option<f32>,
 }
 
 impl Default for WorldDef {
@@ -389,6 +391,7 @@ impl Default for WorldDef {
         Self {
             gravity: s.gravity,
             solver_iterations: s.solver_iterations,
+            static_contact_frequency_hz: s.static_contact_frequency_hz,
         }
     }
 }
@@ -508,6 +511,10 @@ impl Default for ShapeDef {
 // depend on serde_json features enabled by other crates.
 fn lossy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     f64::deserialize(d).map(|v| v as f32)
+}
+
+fn lossy_some<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    f64::deserialize(d).map(|v| Some(v as f32))
 }
 
 fn lossy3<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 3], D::Error> {
@@ -711,6 +718,8 @@ struct BodyDef {
     #[serde(deserialize_with = "lossy")]
     angular_damping: f32,
     ccd: bool,
+    #[serde(deserialize_with = "lossy")]
+    soft_ccd_prediction: f32,
     locks: Option<LocksDef>,
 }
 
@@ -730,6 +739,7 @@ impl Default for BodyDef {
             linear_damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            soft_ccd_prediction: b.soft_ccd_prediction,
             locks: None,
         }
     }
@@ -894,6 +904,15 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         "/world/solver_iterations",
         "must be in [1, 128]",
     );
+    if let Some(hz) = file.world.static_contact_frequency_hz
+        && e.finite(&[hz], "/world/static_contact_frequency_hz")
+    {
+        e.check(
+            hz > 0.0,
+            "/world/static_contact_frequency_hz",
+            "must be > 0",
+        );
+    }
     e.positive3(&file.floor.half_extents, "/floor/half_extents".into());
     e.non_negative(file.floor.friction, "/floor/friction".into());
     e.unit_interval(file.floor.restitution, "/floor/restitution".into());
@@ -1016,6 +1035,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         e.unit_interval(b.restitution, p("restitution"));
         e.non_negative(b.linear_damping, p("linear_damping"));
         e.non_negative(b.angular_damping, p("angular_damping"));
+        e.non_negative(b.soft_ccd_prediction, p("soft_ccd_prediction"));
         boxes.push(BoxSpec {
             center: b.center,
             half_extents,
@@ -1028,6 +1048,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             linear_damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            soft_ccd_prediction: b.soft_ccd_prediction,
             mesh,
         });
         if let Some(l) = &b.locks {
@@ -1262,6 +1283,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             floor_friction: file.floor.friction,
             floor_restitution: file.floor.restitution,
             solver_iterations: file.world.solver_iterations,
+            static_contact_frequency_hz: file.world.static_contact_frequency_hz,
             boxes,
             platforms,
             static_meshes,

@@ -68,6 +68,11 @@ suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
 | `sim_replay` | Reproduce una grabación compatible y devuelve estado final y hash FNV-1a de 64 bits. |
 | `sim_evaluate` | Evalúa candidatos en simulaciones aisladas y los clasifica por un objetivo explícito (solo headless). |
 
+`sim_create` admite `static_contact_frequency_hz` opcional y
+`soft_ccd_prediction` por caja; `sim_add_box` también admite este último.
+Son ajustes iniciales opt-in, independientes del CCD de barrido, y se
+conservan en grabación y replay.
+
 `sim_state` informa pasos y segundos simulados en `diagnostics`. Las
 grabaciones incluyen la versión de `flex-physics`, limitan la secuencia a
 10.000 comandos y 8 MiB, y se invalidan si falla un comando de mutación.

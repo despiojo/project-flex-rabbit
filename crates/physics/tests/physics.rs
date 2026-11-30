@@ -451,7 +451,25 @@ fn interpolation_and_configuration_validation() {
         }),
         Err(PhysicsError::InvalidConfiguration)
     ));
+    for hz in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert!(matches!(
+            Simulation::new(Scenario {
+                static_contact_frequency_hz: Some(hz),
+                ..Scenario::default()
+            }),
+            Err(PhysicsError::InvalidConfiguration)
+        ));
+    }
     let mut sim = Simulation::new(Scenario::default()).unwrap();
+    for prediction in [-0.1, f32::NAN, f32::INFINITY] {
+        assert_eq!(
+            sim.add_box(BoxSpec {
+                soft_ccd_prediction: prediction,
+                ..BoxSpec::default()
+            }),
+            Err(PhysicsError::InvalidConfiguration)
+        );
+    }
     assert_eq!(
         sim.add_box(BoxSpec {
             mass: 0.0,

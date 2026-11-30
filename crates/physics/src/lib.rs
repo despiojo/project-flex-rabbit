@@ -136,6 +136,8 @@ pub struct BoxSpec {
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub ccd: bool,
+    /// Predictive contact distance in metres; zero disables soft CCD.
+    pub soft_ccd_prediction: f32,
     /// Uses the convex hull of this mesh as collider instead of a cuboid. The
     /// mesh is in body-local space around `center`; `half_extents` is then
     /// replaced by the half size of its bounds.
@@ -156,6 +158,7 @@ impl Default for BoxSpec {
             linear_damping: 0.0,
             angular_damping: 0.0,
             ccd: false,
+            soft_ccd_prediction: 0.0,
             mesh: None,
         }
     }
@@ -286,6 +289,8 @@ pub struct Scenario {
     pub floor_friction: f32,
     pub floor_restitution: f32,
     pub solver_iterations: usize,
+    /// Optional natural frequency in Hz for contacts with fixed bodies.
+    pub static_contact_frequency_hz: Option<f32>,
     pub boxes: Vec<BoxSpec>,
     pub platforms: Vec<PlatformSpec>,
     pub static_meshes: Vec<StaticMeshSpec>,
@@ -302,6 +307,7 @@ impl Default for Scenario {
             floor_friction: 0.5,
             floor_restitution: 0.0,
             solver_iterations: 8,
+            static_contact_frequency_hz: None,
             boxes: vec![BoxSpec::default()],
             platforms: Vec::new(),
             static_meshes: Vec::new(),
@@ -587,6 +593,8 @@ fn valid_box(b: &BoxSpec) -> bool {
         && b.linear_damping >= 0.0
         && b.angular_damping.is_finite()
         && b.angular_damping >= 0.0
+        && b.soft_ccd_prediction.is_finite()
+        && b.soft_ccd_prediction >= 0.0
 }
 
 fn valid_platform(p: &PlatformSpec) -> bool {
@@ -637,6 +645,9 @@ impl Simulation {
             || !scenario.floor_restitution.is_finite()
             || !(0.0..=1.0).contains(&scenario.floor_restitution)
             || !(1..=MAX_SOLVER_ITERATIONS).contains(&scenario.solver_iterations)
+            || scenario
+                .static_contact_frequency_hz
+                .is_some_and(|hz| !hz.is_finite() || hz <= 0.0)
             || !scenario.boxes.iter().all(valid_box)
             || !scenario.platforms.iter().all(valid_platform)
             || !scenario.static_meshes.iter().all(valid_static_mesh)
@@ -651,6 +662,12 @@ impl Simulation {
         world.gravity = vector(scenario.gravity);
         world.integration_parameters.dt = STEP_SECONDS as f32;
         world.integration_parameters.num_solver_iterations = scenario.solver_iterations;
+        if let Some(hz) = scenario.static_contact_frequency_hz {
+            world
+                .integration_parameters
+                .static_contact_softness
+                .natural_frequency = hz;
+        }
         let [x, y, z] = scenario.floor_half_extents;
         let (floor_body, floor_collider) = world.insert(
             RigidBodyBuilder::fixed().translation(Vector::new(0.0, -y, 0.0)),
@@ -1238,7 +1255,8 @@ impl Simulation {
                 .enabled_rotations(false, false, true)
                 .linear_damping(spec.linear_damping)
                 .angular_damping(spec.angular_damping)
-                .ccd_enabled(spec.ccd),
+                .ccd_enabled(spec.ccd)
+                .soft_ccd_prediction(spec.soft_ccd_prediction),
             shape
                 .mass(spec.mass)
                 .friction(spec.friction)

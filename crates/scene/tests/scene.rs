@@ -182,6 +182,24 @@ fn omitted_fields_use_physics_defaults() {
 }
 
 #[test]
+fn opt_in_contact_settings_survive_scene_reset() {
+    let doc = scene(json!({
+        "world": { "static_contact_frequency_hz": 240 },
+        "bodies": [{ "id": "a", "ccd": true, "soft_ccd_prediction": 0.1 }]
+    }));
+    assert!(schema_accepts(&doc));
+    let scene = parse(doc.to_string().as_bytes()).unwrap();
+    assert_eq!(scene.scenario().static_contact_frequency_hz, Some(240.0));
+    assert_eq!(scene.scenario().boxes[0].soft_ccd_prediction, 0.1);
+    let mut sim = scene.build().unwrap();
+    sim.advance_steps(90).unwrap();
+    let before = sim.box_state(BoxId::from_index(0)).unwrap();
+    sim.reset();
+    sim.advance_steps(90).unwrap();
+    assert_eq!(sim.box_state(BoxId::from_index(0)).unwrap(), before);
+}
+
+#[test]
 fn chain_example_converts_ids_locks_and_joints_in_order() {
     let doc: Value = serde_json::from_str(CHAIN).unwrap();
     assert!(schema_accepts(&doc));
@@ -292,6 +310,21 @@ fn schema_and_parser_reject_structural_and_range_errors() {
             "/world/solver_iterations",
         ),
         (
+            json!({ "world": { "static_contact_frequency_hz": 0 } }),
+            ErrorCode::InvalidValue,
+            "/world/static_contact_frequency_hz",
+        ),
+        (
+            json!({ "world": { "static_contact_frequency_hz": null } }),
+            ErrorCode::InvalidJson,
+            "",
+        ),
+        (
+            json!({ "bodies": [{ "id": "a", "soft_ccd_prediction": -0.1 }] }),
+            ErrorCode::InvalidValue,
+            "/bodies/0/soft_ccd_prediction",
+        ),
+        (
             json!({ "bodies": [{ "id": "a" }], "joints": [{ "kind": "revolute", "body1": "world", "body2": "a" }] }),
             ErrorCode::InvalidValue,
             "/joints/0/axis1",
@@ -354,6 +387,28 @@ fn parser_reports_every_semantic_error_with_paths() {
             (ErrorCode::SelfJoint, "/joints/0/body2".into()),
             (ErrorCode::UnknownBody, "/joints/1/body1".into()),
             (ErrorCode::InvalidValue, "/joints/1/axis1".into()),
+        ]
+    );
+}
+
+#[test]
+fn opt_in_contact_settings_reject_values_not_representable_as_f32() {
+    let doc = scene(json!({
+        "world": { "static_contact_frequency_hz": 1e39 },
+        "bodies": [{ "id": "a", "soft_ccd_prediction": 1e39 }]
+    }));
+    assert!(schema_accepts(&doc));
+    assert_eq!(
+        errors(&doc),
+        [
+            (
+                ErrorCode::InvalidValue,
+                "/world/static_contact_frequency_hz".into()
+            ),
+            (
+                ErrorCode::InvalidValue,
+                "/bodies/0/soft_ccd_prediction".into()
+            )
         ]
     );
 }
@@ -800,6 +855,7 @@ fn blender_example_loads_each_model_once_and_settles_in_the_valley() {
 fn polyhaven_assets_are_centered_scaled_and_load_as_a_scene() {
     let dir = examples_dir();
     let source = include_bytes!("../../../schemas/examples/polyhaven.scene.json");
+    assert!(schema_accepts(&serde_json::from_slice(source).unwrap()));
     let expected = [
         ("player", [0.8, 0.8, 0.6], 4288),
         ("obstacle", [0.9, 0.65, 0.6], 5176),
@@ -834,7 +890,10 @@ fn polyhaven_assets_are_centered_scaled_and_load_as_a_scene() {
         for id in sim.box_ids() {
             let state = sim.box_state(id).unwrap();
             assert!(state.pose.translation.iter().all(|v| v.is_finite()));
+            assert!(state.pose.rotation.iter().all(|v| v.is_finite()));
             assert!(state.linear_velocity.iter().all(|v| v.is_finite()));
+            assert!(state.angular_velocity.iter().all(|v| v.is_finite()));
+            assert!(state.bottom_y.is_finite());
             aabb_penetration = aabb_penetration.max(-state.bottom_y);
             let [x, y, z, w] = state.pose.rotation;
             let mesh = scene.scenario().boxes[id.index()].mesh.as_ref().unwrap();
@@ -864,7 +923,11 @@ fn polyhaven_assets_are_centered_scaled_and_load_as_a_scene() {
     println!(
         "polyhaven: vertex_floor_penetration_m={penetration:.9} aabb_floor_overlap_m={aabb_penetration:.9} abs_z_m={abs_z:.9} speed_mps={speed:.6}"
     );
-    // The measured impact penetration exceeds TEST-004; see the scene README.
+    assert!(penetration <= 0.005, "floor penetration: {penetration} m");
+    assert!(
+        aabb_penetration <= 0.005,
+        "AABB floor overlap: {aabb_penetration} m"
+    );
     assert!(abs_z <= 0.001, "{abs_z}");
     assert!(speed <= 50.0, "{speed}");
 }

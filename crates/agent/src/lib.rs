@@ -88,7 +88,7 @@ fn physics_error(error: &PhysicsError) -> ToolError {
     match error {
         PhysicsError::InvalidConfiguration => ToolError::new(
             "invalid_configuration",
-            "values must be finite; extents, mass > 0; friction, damping >= 0; restitution in 0..=1; \
+            "values must be finite; extents, mass and static contact frequency > 0; friction, damping and soft CCD prediction >= 0; restitution in 0..=1; \
              solver_iterations in 1..=128; timestep in 0.0001..=1 s; box Z velocity must be 0; \
              controller body must reference a scenario box, speeds/accelerations >= 0, jump_release_scale and ground_normal_min_y in 0..=1",
         ),
@@ -132,6 +132,7 @@ struct BoxInput {
     linear_damping: f32,
     angular_damping: f32,
     ccd: bool,
+    soft_ccd_prediction: f32,
 }
 
 impl Default for BoxInput {
@@ -149,6 +150,7 @@ impl Default for BoxInput {
             linear_damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            soft_ccd_prediction: b.soft_ccd_prediction,
         }
     }
 }
@@ -167,6 +169,7 @@ impl From<BoxInput> for BoxSpec {
             linear_damping: b.linear_damping,
             angular_damping: b.angular_damping,
             ccd: b.ccd,
+            soft_ccd_prediction: b.soft_ccd_prediction,
             mesh: None,
         }
     }
@@ -282,6 +285,7 @@ struct ScenarioInput {
     floor_friction: f32,
     floor_restitution: f32,
     solver_iterations: usize,
+    static_contact_frequency_hz: Option<f32>,
     boxes: Vec<BoxInput>,
     platforms: Vec<PlatformInput>,
     controller: Option<ControllerInput>,
@@ -297,6 +301,7 @@ impl Default for ScenarioInput {
             floor_friction: s.floor_friction,
             floor_restitution: s.floor_restitution,
             solver_iterations: s.solver_iterations,
+            static_contact_frequency_hz: s.static_contact_frequency_hz,
             boxes: vec![BoxInput::default()],
             platforms: Vec::new(),
             controller: None,
@@ -313,6 +318,7 @@ impl From<ScenarioInput> for Scenario {
             floor_friction: input.floor_friction,
             floor_restitution: input.floor_restitution,
             solver_iterations: input.solver_iterations,
+            static_contact_frequency_hz: input.static_contact_frequency_hz,
             boxes: input.boxes.into_iter().map(BoxSpec::from).collect(),
             platforms: input
                 .platforms
@@ -450,7 +456,8 @@ fn box_properties_schema() -> Value {
         "restitution": { "type": "number", "minimum": 0, "maximum": 1 },
         "linear_damping": { "type": "number", "minimum": 0 },
         "angular_damping": { "type": "number", "minimum": 0 },
-        "ccd": { "type": "boolean", "description": "Continuous collision detection." }
+        "ccd": { "type": "boolean", "description": "Continuous collision detection." },
+        "soft_ccd_prediction": { "type": "number", "minimum": 0, "default": 0, "description": "Predictive contact distance in metres, independent of hard CCD." }
     })
 }
 
@@ -509,6 +516,7 @@ pub fn tool_definitions() -> Value {
                     "floor_friction": { "type": "number", "minimum": 0 },
                     "floor_restitution": { "type": "number", "minimum": 0, "maximum": 1 },
                     "solver_iterations": { "type": "integer", "minimum": 1, "maximum": 128, "description": "Default 8." },
+                    "static_contact_frequency_hz": { "type": ["number", "null"], "exclusiveMinimum": 0, "description": "Optional natural frequency for fixed-body contacts; omission preserves the physics default." },
                     "boxes": { "type": "array", "items": box_schema, "maxItems": MAX_BOXES },
                     "platforms": { "type": "array", "items": platform_schema(), "maxItems": MAX_PLATFORMS },
                     "controller": controller_schema()
@@ -1421,7 +1429,7 @@ fn controller_json(c: &ControllerSpec) -> Value {
 }
 
 fn scenario_json(scenario: &Scenario) -> Value {
-    json!({
+    let mut result = json!({
         "seed": scenario.seed,
         "gravity": scenario.gravity,
         "floor_half_extents": scenario.floor_half_extents,
@@ -1433,20 +1441,30 @@ fn scenario_json(scenario: &Scenario) -> Value {
             "friction": p.friction, "restitution": p.restitution,
         })).collect::<Vec<_>>(),
         "controller": scenario.controller.as_ref().map(controller_json),
-        "boxes": scenario.boxes.iter().map(|b| json!({
-            "center": b.center,
-            "half_extents": b.half_extents,
-            "angle_z": b.angle_z,
-            "linear_velocity": b.linear_velocity,
-            "angular_velocity_z": b.angular_velocity_z,
-            "mass": b.mass,
-            "friction": b.friction,
-            "restitution": b.restitution,
-            "linear_damping": b.linear_damping,
-            "angular_damping": b.angular_damping,
-            "ccd": b.ccd,
-        })).collect::<Vec<_>>(),
-    })
+        "boxes": scenario.boxes.iter().map(|b| {
+            let mut body = json!({
+                "center": b.center,
+                "half_extents": b.half_extents,
+                "angle_z": b.angle_z,
+                "linear_velocity": b.linear_velocity,
+                "angular_velocity_z": b.angular_velocity_z,
+                "mass": b.mass,
+                "friction": b.friction,
+                "restitution": b.restitution,
+                "linear_damping": b.linear_damping,
+                "angular_damping": b.angular_damping,
+                "ccd": b.ccd,
+            });
+            if b.soft_ccd_prediction != 0.0 {
+                body["soft_ccd_prediction"] = json!(b.soft_ccd_prediction);
+            }
+            body
+        }).collect::<Vec<_>>(),
+    });
+    if let Some(hz) = scenario.static_contact_frequency_hz {
+        result["static_contact_frequency_hz"] = json!(hz);
+    }
+    result
 }
 
 fn state_hash(state: &Value) -> String {
