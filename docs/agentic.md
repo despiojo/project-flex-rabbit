@@ -46,9 +46,14 @@ el centro del jugador y no barre el trayecto entre pasos.
   meta en `showcase.scene.json`; pasan las pruebas headless y la ruta real
   Vulkan alcanza la meta en 236 pasos. El APNG está en el
   [álbum](album/README.md); límites en `crates/scene/README.md`.
-- [ ] Resolver la penetración transitoria de estas mallas convexas antes de
-  usarlas como aceptación de precisión: 56,36 mm al caer, frente a los 5 mm
-  de TEST-004. Medidas y límites en `crates/scene/README.md`.
+- [x] En la caída Poly Haven de 600 pasos, la predicción soft CCD opt-in de
+  0,1 m y la frecuencia de contacto estático de 240 Hz reducen la penetración
+  máxima de 56,359 a 2,741 mm, por debajo de los 5 mm de TEST-004. No se
+  extrapola a otros impactos; medidas y límites en `crates/scene/README.md`.
+  `sim_create` admite `static_contact_frequency_hz` y cada caja admite
+  `soft_ccd_prediction`, también al añadirla con `sim_add_box`.
+- [ ] Capturar en live la caída Poly Haven con estos ajustes; la regresión
+  de precisión solo se ha validado headless.
 - [ ] Cargar texturas glTF y añadir shading metallic-roughness e iluminación
   direccional más ambiente (TASK-036–038, fase 9 del plan).
 - [ ] Completar la aceptación visual y verificar el resultado del recorrido

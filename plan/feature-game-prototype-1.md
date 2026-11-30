@@ -33,7 +33,7 @@ this plan; foundation-plan items are cited by phase name, never by ID.
 - **REQ-008**: Each level shall exercise one distinct mechanic: level 1 run/jump; level 2 pushing a dynamic box to use as a step; level 3 the restitution bounce pad.
 - **CON-001**: Use the Rust toolchain `+1.99.1-x86_64-pc-windows-msvc` with `--locked`; each crate under `crates\` is its own workspace (`--manifest-path`).
 - **CON-002**: Physics remains authoritative; HUD, campaign and render code shall not mutate physics state except through existing explicit commands (load, reset, control input).
-- **CON-003**: Campaign levels shall use only box bodies and box platforms. Imported convex meshes are excluded because their measured transient floor penetration (56.36 mm, Poly Haven drop) exceeds the foundation plan's 5 mm limit.
+- **CON-003**: Campaign levels shall use only box bodies and box platforms. Imported convex meshes were excluded because the original Poly Haven drop measured 56.36 mm transient floor penetration; the later opt-in contact settings reduce that particular measured drop to 2.741 mm, without establishing general precision.
 - **CON-004**: Default startup (`cargo run` without arguments), the built-in gallery (`flex_scene::EXAMPLES`) and the MCP catalog count shall not change. Campaign levels are loaded only through the new explicit flag.
 - **CON-005**: No new crate dependencies.
 - **CON-006**: Do not overwrite existing recordings, measurements or album images.
@@ -112,7 +112,7 @@ unconfirmed; TASK-019 and TASK-020 remain open.
 - **ALT-001**: Check gameplay with swept player AABB between frame batches instead of per-step observation. Rejected: still misses mid-batch kill/goal ordering and adds geometry code; per-step observation is exact and cheap.
 - **ALT-002**: Render the HUD with egui. Rejected for this prototype: egui is initialized lazily for the opt-in inspector; forcing it on couples gameplay to a diagnostic tool. The window title is deterministic and already used for outcomes.
 - **ALT-003**: Put campaign levels into `flex_scene::EXAMPLES`. Rejected: changes gallery indices and the MCP catalog count asserted in `crates\agent\tests\protocol.rs`.
-- **ALT-004**: Use imported glTF models for level art. Rejected until convex-mesh penetration is within the 5 mm limit (CON-003).
+- **ALT-004**: Use imported glTF models for level art. Rejected for this campaign under CON-003; a later opt-in setting meets the 5 mm limit for the measured Poly Haven drop only.
 - **ALT-005**: Kinematic character controller. Rejected: the foundation design keeps the player as a dynamic body so contacts and pushes act on it.
 - **ALT-006**: Enable coyote/buffer/variable jump by default. Rejected: breaks REQ-004 bit-identical replays of existing routes.
 
