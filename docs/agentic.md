@@ -46,9 +46,14 @@ el centro del jugador y no barre el trayecto entre pasos.
   meta en `showcase.scene.json`; pasan las pruebas headless y la ruta real
   Vulkan alcanza la meta en 236 pasos. El APNG está en el
   [álbum](album/README.md); límites en `crates/scene/README.md`.
-- [ ] Resolver la penetración transitoria de estas mallas convexas antes de
-  usarlas como aceptación de precisión: 56,36 mm al caer, frente a los 5 mm
-  de TEST-004. Medidas y límites en `crates/scene/README.md`.
+- [x] En la caída Poly Haven de 600 pasos, la predicción soft CCD opt-in de
+  0,1 m y la frecuencia de contacto estático de 240 Hz reducen la penetración
+  máxima de 56,359 a 2,741 mm, por debajo de los 5 mm de TEST-004. No se
+  extrapola a otros impactos; medidas y límites en `crates/scene/README.md`.
+  `sim_create` admite `static_contact_frequency_hz` y cada caja admite
+  `soft_ccd_prediction`, también al añadirla con `sim_add_box`.
+- [ ] Capturar en live la caída Poly Haven con estos ajustes; la regresión
+  de precisión solo se ha validado headless.
 - [ ] Cargar texturas glTF y añadir shading metallic-roughness e iluminación
   direccional más ambiente (TASK-036–038, fase 9 del plan).
 - [ ] Completar la aceptación visual y verificar el resultado del recorrido
@@ -57,13 +62,24 @@ el centro del jugador y no barre el trayecto entre pasos.
   persona que jugó observó victoria al llegar a la meta; quedan sin confirmar
   las caídas y reinicios en cada nivel, y falta el APNG. Detalles en
   [`crates/scene/README.md`](../crates/scene/README.md#campaña-observación-live--2026-11-30).
-- [ ] Completar carga de escenas live por MCP y exposición de ragdoll y
-  deformables cuando se integren (AG-24); integrar el host de plugins en la
-  aplicación y `flex-mcp` (AG-30).
-- [ ] Corregir `flex://catalog/availability`: enumera seis ejemplos aunque
-  el catálogo descubre siete, incluido `prototype-level`.
-- [ ] Añadir las pruebas propias de `crates/model` al CI headless; el flujo
-  actual no ejecuta ese crate de forma independiente.
+- [ ] Exponer ragdoll y deformables cuando se integren (AG-24); integrar el
+  host de plugins en la aplicación gráfica (AG-30). En `flex-mcp` headless ya
+  existe de forma opt-in.
+- [ ] Continuar el experimento aislado de fluidos TASK-024: el intercambio
+  manual de impulsos con Rapier se ha medido en 2D, pero el sólido sale del
+  recipiente y no hay integración de producción ni captura visual.
+  Detalles en [`crates/fluids/README.md`](../crates/fluids/README.md).
+- [ ] Continuar TASK-018/020: un barrido de ganancias del hombro no alcanzó
+  el objetivo ni completó la ventana de recuperación en los 27 pares
+  ganancia/semilla. Límites y datos en `crates/ragdoll/README.md`.
+- [ ] Continuar TASK-022/023: el control Z reduce la deriva en un impacto
+  concreto, pero no la bloquea; un ensayo de fragmentos unidos rompe una
+  unión con unos 50 mm de penetración de manifold. Detalles y límites en
+  `crates/deformables/README.md`.
+- [x] `flex://catalog/availability` enumera los siete ejemplos; una prueba
+  contrasta la lista con los recursos descubiertos.
+- [x] El flujo de CI headless incluye las pruebas propias de `crates/model`.
+  La versión actualizada del flujo aún no se ha ejecutado en GitHub Actions.
 - [ ] Captura conservada del hito de importación en el
   [álbum](album/README.md).
 
@@ -124,7 +140,7 @@ como glTF 2.0 mediante `crates/model`); no admite otros tipos de cuerpo.
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | `--scene PATH`, `--watch-scene` opcional, debounce y sustitución transaccional en EventLoop; JSON en stderr/inspector | ✅ |
 | AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`, con `flex://schemas/scene` y los siete ejemplos `flex://scenes/examples/*` | ✅ |
 | AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados e importar assets de Poly Haven. | `flex-scene-authoring`, `flex-experiment-authoring`, `flex-experiment-results`, `flex-polyhaven-import` | ✅ |
-| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | `sim_load_scene` headless (escena con uniones revolute/spherical, record/replay); faltan live, ragdoll y deformables | 🚧 |
+| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | `sim_load_scene` headless y live con uniones revolute/spherical; faltan ragdoll y deformables | 🚧 |
 
 ### Etapa 3 — Extensibilidad: plugins y comportamiento
 
@@ -132,9 +148,9 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api` (`flex-plugin-api`), [ADR 0006](adr/0006-plugins-nativos.md); host headless, sin integrar en la aplicación ni en `flex-mcp` | 🚧 |
-| AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | host WASM | ⏳ |
-| AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | API de controladores | ⏳ |
+| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api`, [ADR 0006](adr/0006-plugins-nativos.md); host opt-in en `flex-mcp` headless, integración gráfica pendiente | 🚧 |
+| AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | Adaptador opt-in `crates/plugin-wasm` con pruebas adversariales; falta integración en aplicación/MCP | 🚧 |
+| AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api`; equilibrio activo y animación procedural pendientes | 🚧 |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
 | AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | `tools/list_changed` | ⏳ |
 
@@ -168,10 +184,10 @@ Las listas son finitas, sin paginación, suscripciones ni avisos de cambios;
 
 Los escenarios guardados versionados son esos siete ejemplos `flex-scene`,
 incorporados al compilar; los id se comparan literalmente con la lista
-cerrada. El texto de `flex://catalog/availability` aún enumera solo los seis
-originales, aunque el catálogo también expone `prototype-level`. Las
-configuraciones locales `ScenarioFile` del inspector son distintas de
-`sim_create` y `sim_record`, y no se importan implícitamente.
+cerrada. El texto de `flex://catalog/availability` enumera los siete,
+incluido `prototype-level`, y una prueba lo contrasta con los recursos
+descubiertos. Las configuraciones locales `ScenarioFile` del inspector son
+distintas de `sim_create` y `sim_record`, y no se importan implícitamente.
 Los experimentos aislados no tienen un formato declarativo publicado ni son
 ejecutables mediante las herramientas de cajas. Los URI, argumentos, errores
 y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
@@ -214,11 +230,21 @@ versiones ajenas con códigos estables. Ciclo de vida: registro → `init` →
 mediante una vista filtrada por capacidades y encolan comandos acotados
 (64 por paso) que el host aplica tras todos los hooks, en la frontera previa
 al paso, a través de la API validada de `Simulation`. Errores y pánicos
-marcan el plugin como `Faulted` y descartan sus comandos del tick. No es un
-sandbox (AG-31), no hay carga dinámica ni herramientas MCP de plugins
-(AG-34), y falta integrarlo en la aplicación y en `flex-mcp`, por lo que
-sigue 🚧. Tests, ejemplo `box_rain` y medidas en
+marcan el plugin como `Faulted` y descartan sus comandos del tick. `flex-mcp`
+headless admite plugins nativos enlazados opt-in; mientras están activos
+rechaza grabación y replay. No es un sandbox (AG-31), no hay carga dinámica
+ni herramientas MCP de plugins (AG-34), y falta integrarlo en la aplicación
+gráfica, por lo que sigue 🚧. Tests, ejemplo `box_rain` y medidas en
 [`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
+
+`crates/plugin-wasm` adapta módulos WASM al mismo host de forma opt-in
+(AG-31), con autorización explícita de capacidades, fuel por llamada y
+límites de memoria lineal, tablas, pila y recursión. Pasaron 28 pruebas,
+incluidas 27 adversariales. No hay WASI ni importaciones arbitrarias; el fuel
+no acota tiempo real ni la memoria total del proceso. Falta integrarlo en la
+aplicación y MCP. Contrato, medidas y límites en
+[`crates/plugin-wasm/README.md`](../crates/plugin-wasm/README.md) y
+[ADR 0007](adr/0007-plugins-wasm.md).
 
 ### Evaluación de candidatos (AG-33)
 
@@ -523,11 +549,16 @@ acepta un documento `flex-scene` v1 o un ejemplo incorporado, lo valida con
 estables; límites 1 MiB, 1.000 cuerpos y 1.000 uniones) y sustituye la
 simulación por su `Scenario` y sus uniones revolute/spherical; `sim_reset`
 las reconstruye. Se integra con record/replay mediante `initial_scene` y
-argumentos normalizados `{"scene": documento}`. Live lo rechaza con
-`unsupported_live_tool` porque la aplicación aún no renueva los IDs del
-inspector para escenas recibidas por MCP. Faltan la carga live, ragdoll y
-deformables en la escena. Contrato y medición de los seis ejemplos (600 pasos,
-sin fallo) en [`crates/agent/README.md`](../crates/agent/README.md).
+argumentos normalizados `{"scene": documento}`. Live sustituye la escena de
+forma transaccional y renueva los IDs del inspector; una prueba Vulkan y una
+grabación validaron una cadena de dos cuerpos. Faltan ragdoll y deformables
+en la escena. Contrato y límites en
+[`crates/agent/README.md`](../crates/agent/README.md).
+
+Durante una grabación live, si falla la captura después de avanzar pasos,
+`window_not_visible` puede afirmar incorrectamente que la física no avanzó.
+El avance parcial y la pérdida del fotograma pendiente están por corregir;
+consulta el estado antes de reintentar.
 
 ### Capturas de hitos (AG-15) — 2026-11-29
 

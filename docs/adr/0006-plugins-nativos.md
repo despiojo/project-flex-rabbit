@@ -1,6 +1,6 @@
 # ADR 0006: Plugins nativos con capacidades declaradas
 
-- **Estado:** Aceptada para AG-30 (API y host headless; integración pendiente)
+- **Estado:** Aceptada para AG-30 (host integrado en `flex-mcp` headless; aplicación pendiente)
 - **Fecha:** 2026-11-29
 
 ## Contexto
@@ -56,9 +56,15 @@ segura, como ya hacen `flex-tools` y el servidor MCP del
 - No hay carga dinámica (`dylib`/`cdylib`): los plugins se enlazan al
   compilar. La ABI de Rust no es estable y no se promete compatibilidad
   binaria.
-- No está integrado en la aplicación, `flex-tools` ni `flex-agent`; no
-  existen herramientas MCP de plugins (AG-34) ni impulsos/fuerzas, porque la
-  física aún no expone esos comandos.
+- El servidor `flex-mcp` headless integra el host opt-in, con límite de cajas
+  y errores de hooks y comandos visibles en `sim_step`. El registro es
+  estático; la demostración se activa con `--plugin-demo-gravity`. Con
+  plugins, grabación y replay se rechazan porque no capturan su estado.
+  Los resets y sustituciones de escena no reinician el ciclo de vida ni los
+  ticks. `sim_evaluate` ejecuta simulaciones aisladas sin plugins.
+- No está integrado en la aplicación ni `flex-tools`; no existen
+  herramientas MCP de plugins (AG-34) ni impulsos/fuerzas, porque la física
+  aún no expone esos comandos.
 - Los hooks corren en el hilo del host y su coste no está medido; tampoco hay
   presupuesto de tiempo por hook.
 
@@ -77,6 +83,6 @@ segura, como ya hacen `flex-tools` y el servidor MCP del
 - Los tests de `crates/plugin-api` fijan el contrato: denegación por
   defecto, orden de la frontera, aislamiento de pánicos y errores,
   presupuesto de comandos y fases del ciclo de vida.
-- Integrar el host en el bucle de la aplicación o en `flex-mcp` requerirá
-  llamar a `pre_step` antes de cada paso fijo, en la misma frontera que los
+- Integrar el host en el bucle de la aplicación requiere una frontera previa
+  a cada paso fijo, también en `advance_frame`, y coordinarla con los
   comandos del inspector y del agente.

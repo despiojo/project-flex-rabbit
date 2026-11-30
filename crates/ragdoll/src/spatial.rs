@@ -18,6 +18,19 @@ const SHOULDER: Vec3 = Vec3::new(0.17, 0.15, 0.0);
 const ARM_INNER: Vec3 = Vec3::new(-0.23, 0.0, 0.0);
 const HAND: Vec3 = Vec3::new(0.23, 0.0, 0.0);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ShoulderGains {
+    pub stiffness: f32,
+    pub damping: f32,
+}
+
+impl ShoulderGains {
+    pub(crate) const BASELINE: Self = Self {
+        stiffness: 20.0,
+        damping: 4.0,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
     pub step: usize,
@@ -62,6 +75,7 @@ pub struct SpatialExperiment {
     reach_enabled: bool,
     balance_enabled: bool,
     landing_enabled: bool,
+    shoulder_gains: ShoulderGains,
     step: usize,
     first_foot_contact: Option<(usize, f32)>,
     landing_control_steps: usize,
@@ -100,6 +114,25 @@ impl SpatialExperiment {
 
     pub fn with_balance(seed: u64, balance_enabled: bool) -> Self {
         Self::with_options(seed, true, true, true, balance_enabled, true)
+    }
+
+    pub(crate) fn with_shoulder_gains(
+        seed: u64,
+        gains: ShoulderGains,
+        reach_enabled: bool,
+        recoil_impulse: bool,
+    ) -> Self {
+        assert!(
+            gains.stiffness.is_finite()
+                && gains.stiffness > 0.0
+                && gains.damping.is_finite()
+                && gains.damping > 0.0,
+            "shoulder gains must be finite and positive"
+        );
+        let mut experiment =
+            Self::with_options(seed, true, recoil_impulse, reach_enabled, true, true);
+        experiment.shoulder_gains = gains;
+        experiment
     }
 
     fn with_options(
@@ -212,6 +245,7 @@ impl SpatialExperiment {
             reach_enabled,
             balance_enabled,
             landing_enabled,
+            shoulder_gains: ShoulderGains::BASELINE,
             step: 0,
             first_foot_contact: None,
             landing_control_steps: 0,
@@ -233,6 +267,7 @@ impl SpatialExperiment {
     }
 
     pub fn reset(&mut self) {
+        let shoulder_gains = self.shoulder_gains;
         *self = Self::with_options(
             self.seed,
             self.enabled,
@@ -241,6 +276,7 @@ impl SpatialExperiment {
             self.balance_enabled,
             self.landing_enabled,
         );
+        self.shoulder_gains = shoulder_gains;
     }
 
     pub fn state(&self) -> Vec<BodyState> {
@@ -267,6 +303,20 @@ impl SpatialExperiment {
     fn hand_error(&self) -> Option<f32> {
         self.reach_target
             .map(|target| (target - self.hand_position()).length())
+    }
+
+    pub(crate) fn arm_velocity(&self) -> Vec3 {
+        self.world.bodies[self.bodies[5]].linvel()
+    }
+
+    pub(crate) fn shoulder_motion(&self) -> (f32, f32) {
+        let torso = &self.world.bodies[self.bodies[0]];
+        let arm = &self.world.bodies[self.bodies[5]];
+        let relative = torso.rotation().inverse() * *arm.rotation();
+        (
+            relative.to_scaled_axis().length(),
+            (arm.angvel() - torso.angvel()).length(),
+        )
     }
 
     pub fn step(&mut self) -> Result<(), &'static str> {
@@ -348,12 +398,17 @@ impl SpatialExperiment {
             .get_mut(self.shoulder, true)
             .unwrap()
             .data;
+        let gains = if self.step >= 180 {
+            self.shoulder_gains
+        } else {
+            ShoulderGains::BASELINE
+        };
         for (axis, target) in [
             (JointAxis::AngX, shoulder_target.x),
             (JointAxis::AngY, shoulder_target.y),
             (JointAxis::AngZ, shoulder_target.z),
         ] {
-            joint.set_motor_position(axis, target, 20.0, 4.0);
+            joint.set_motor_position(axis, target, gains.stiffness, gains.damping);
         }
         let torso = &mut self.world.bodies[self.bodies[0]];
         torso.reset_torques(true);
@@ -570,6 +625,46 @@ mod tests {
         assert!(experiment.step().is_err());
         experiment.reset();
         assert_eq!(experiment.run(500).unwrap(), report);
+    }
+
+    #[test]
+    fn tuned_shoulder_activates_after_warmup_and_survives_fault_reset() {
+        let gains = ShoulderGains {
+            stiffness: 40.0,
+            damping: 8.0,
+        };
+        let mut experiment = SpatialExperiment::with_shoulder_gains(SEED, gains, true, true);
+        experiment.run(180).unwrap();
+        let motor = experiment
+            .world
+            .impulse_joints
+            .get(experiment.shoulder)
+            .unwrap()
+            .data
+            .motor(JointAxis::AngY)
+            .unwrap();
+        assert_eq!((motor.stiffness, motor.damping), (20.0, 4.0));
+
+        experiment.step().unwrap();
+        let joint = &experiment
+            .world
+            .impulse_joints
+            .get(experiment.shoulder)
+            .unwrap()
+            .data;
+        for axis in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ] {
+            let motor = joint.motor(axis).unwrap();
+            assert_eq!((motor.stiffness, motor.damping), (40.0, 8.0));
+            assert_eq!(motor.max_force, MAX_MOTOR_TORQUE);
+        }
+
+        let report = experiment.run(59).unwrap();
+        experiment.world.bodies[experiment.bodies[0]]
+            .set_linvel(Vec3::new(f32::NAN, 0.0, 0.0), true);
+        assert!(experiment.step().is_err());
+        assert_eq!(experiment.step(), Err("experiment stopped; reset required"));
+        experiment.reset();
+        assert_eq!(experiment.run(240).unwrap(), report);
     }
 
     #[test]

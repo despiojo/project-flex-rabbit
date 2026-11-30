@@ -1,9 +1,17 @@
 use flex_ragdoll_experiment::spatial::{
     SpatialExperiment, default_scenario, final_position_drift as spatial_drift,
 };
+use flex_ragdoll_experiment::tuning::run_shoulder_sweep;
 use flex_ragdoll_experiment::{Experiment, SEED, STEPS, final_position_drift};
 
-fn main() -> Result<(), &'static str> {
+fn main() -> Result<(), String> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "--shoulder-sweep" {
+        return run_shoulder_sweep();
+    }
+    if !args.is_empty() {
+        return Err("usage: flex-ragdoll-experiment [--shoulder-sweep]".into());
+    }
     let first = Experiment::new(SEED).run(STEPS)?;
     let second = Experiment::new(SEED).run(STEPS)?;
     println!("seed={SEED} steps={STEPS} dt=1/60 s");

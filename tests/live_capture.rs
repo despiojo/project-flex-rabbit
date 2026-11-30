@@ -180,6 +180,105 @@ fn live_measurements_read_actual_memory_without_starting_pacing_or_stepping() {
 }
 
 #[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn live_scene_load_updates_render_and_rebuilds_joints_over_the_pipe() {
+    let pipe = format!("flex-live-scene-test-{}", std::process::id());
+    let _app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))
+        .args(["--agent-pipe", &pipe])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "aplicación live no disponible");
+        thread::sleep(Duration::from_millis(100));
+    }
+    let paused = request(&pipe, "sim_pause", json!({"paused": true})).unwrap();
+    assert_eq!(paused["isError"], false, "{paused}");
+    let state = || text(&request(&pipe, "sim_state", json!({})).unwrap(), 0);
+    let capture = || loop {
+        let result = request(
+            &pipe,
+            "frame_capture",
+            json!({"max_side": 128, "include_depth": false}),
+        )
+        .unwrap();
+        match error_code(&result).as_deref() {
+            None => {
+                let png = base64_decode(result["content"][0]["data"].as_str().unwrap());
+                break decode_png(&png);
+            }
+            Some("window_not_visible") if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Some(code) => panic!("captura live falló con {code}: {result}"),
+        }
+    };
+    let before = capture();
+    let loaded = request(
+        &pipe,
+        "sim_load_scene",
+        json!({"example": "two-link-chain"}),
+    )
+    .unwrap();
+    assert_eq!(loaded["isError"], false, "{loaded}");
+    let loaded = text(&loaded, 0);
+    assert_eq!(loaded["scene"]["body_ids"], json!(["link_a", "link_b"]));
+    assert_eq!(loaded["scene"]["joint_ids"], json!(["shoulder", "elbow"]));
+    assert_eq!(loaded["scene"]["joint_count"], 2);
+    let initial = state();
+    let after = capture();
+    assert_eq!((before.0, before.1), (after.0, after.1));
+    let changed_pixels = before
+        .2
+        .chunks_exact(4)
+        .zip(after.2.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) >= 8))
+        .count();
+    assert!(
+        changed_pixels >= 25,
+        "solo cambiaron {changed_pixels} píxeles"
+    );
+    assert_eq!(state(), initial, "capturar no avanza la física");
+
+    let rejected = request(
+        &pipe,
+        "sim_load_scene",
+        json!({"scene": {"format": "flex-scene", "version": 2}}),
+    )
+    .unwrap();
+    assert_eq!(error_code(&rejected).as_deref(), Some("invalid_scene"));
+    assert_eq!(state(), initial, "la escena inválida no cambia el mundo");
+    let stepped = request(&pipe, "sim_step", json!({"steps": 60})).unwrap();
+    assert_eq!(stepped["isError"], false, "{stepped}");
+    let report = text(&stepped, 0);
+    assert_eq!(report["steps_completed"], 60);
+    assert_eq!(report["diagnostics"]["fault"], Value::Null);
+    let stepped_state = state();
+    assert!(
+        stepped_state["boxes"][0]["pose"]["translation"][1]
+            .as_f64()
+            .unwrap()
+            > 2.9
+    );
+    request(&pipe, "sim_reset", json!({})).unwrap();
+    assert_eq!(state(), initial, "reset reconstruye la escena y sus joints");
+    let repeated = request(&pipe, "sim_step", json!({"steps": 60})).unwrap();
+    assert_eq!(repeated["isError"], false, "{repeated}");
+    assert_eq!(
+        state(),
+        stepped_state,
+        "reset conserva el movimiento articulado"
+    );
+    eprintln!(
+        "AG-24: {changed_pixels} píxeles diferentes a {}x{}; informe de 60 pasos: {report}",
+        after.0, after.1
+    );
+}
+
+#[test]
 #[ignore = "necesita Vulkan y un escritorio interactivo: cargo test --test live_capture -- --ignored"]
 fn scene_file_startup_and_paused_hot_reload_are_transactional() {
     let dir = tempfile::tempdir().unwrap();

@@ -182,7 +182,126 @@ velocidad fue 0,026226 frente a 0,012693 m/s, sin que eso demuestre recuperació
 de postura. Una prueba verifica que el impulso cambia la velocidad, que los
 objetivos pasan por sus fases y que se mantiene su acotación.
 
-Quedan sin evaluar objetivos de pie realistas con fuerzas internas, contacto
-de pie completo, detección anticipada de aterrizaje, caídas variadas,
-optimización de ganancias, alcance con codo/mano, cargas distintas, mallas,
-auto-colisión, percepción visual y estabilidad prolongada o multiplataforma.
+En el segundo escenario quedaron sin evaluar objetivos de pie realistas con
+fuerzas internas, contacto de pie completo, detección anticipada de aterrizaje,
+caídas variadas, optimización de ganancias, alcance con codo/mano, cargas
+distintas, mallas, auto-colisión, percepción visual y estabilidad prolongada
+o multiplataforma.
+
+## Ensayo de ajuste del hombro — 2026-11-30
+
+Se evalúa si variar sistemáticamente la elasticidad del hombro reduce el error
+de alcance sin disparar las guardas del escenario esférico. No se presupone que
+la configuración con menor error sea estable en otros escenarios ni que el
+resultado sea expresivo visualmente.
+
+El diseño fija de antemano una cuadrícula de rigidez `10, 20, 40` y
+amortiguación `2, 4, 8` para los tres motores de la esférica, manteniendo el
+límite de 8 N·m por eje y el modelo de motor predeterminado de Rapier,
+`AccelerationBased`. Las piernas y el PD externo del torso conservan sus
+parámetros anteriores. Se ejecutan las semillas 24301, 24302 y 24303, con el
+mismo escenario 3D y un paso fijo de 1/60 s durante 600 pasos. Hasta el paso
+180 todas las variantes usan la configuración original `(20, 4)`; después
+aplican el par de ganancias candidato.
+
+Por cada candidato y semilla se compara el alcance activo con un control sin
+objetivo de alcance, partiendo ambos del mismo estado al paso 180 y usando el
+mismo punto fijo. Un tercer caso conserva el alcance, pero omite el impulso de
+retroceso; su estado coincide con el activo hasta el paso 360. Se mide el
+error de la punta del brazo al inicio y al final del alcance, la respuesta al
+impulso en el paso 361, la orientación relativa del hombro y la velocidad
+del brazo en el paso 600. Entre los pasos 421 y 600 se mide el pico de ángulo
+relativo y el fin de la primera ventana de 30 pasos consecutivos con ángulo
+≤0,1 rad y velocidad angular relativa ≤0,1 rad/s. Ese instante no garantiza
+que el brazo permanezca después en la ventana ni que el cuerpo se levante.
+También se registra la altura del punto fijo con respecto al suelo y los
+máximos de velocidad, deriva Z, penetración geométrica y separación de
+anclas. Los controles mantienen las demás fuerzas y objetivos; el control sin
+impulso conserva también el objetivo angular de retroceso.
+
+El criterio de comparación es la media del error final de alcance en las tres
+semillas, acompañada por el error del control emparejado. Para este ensayo se
+considera alcanzado un punto si la punta queda a 0,05 m o menos al paso 360;
+no es un umbral de aceptación del motor. El estado no finito, la cuarentena o
+las velocidades superiores a 50 m/s lineales o 100 rad/s angulares detienen la
+ejecución y requieren reconstruir el mundo con `reset`.
+
+Para repetir el barrido opt-in:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml --quiet -- --shoulder-sweep
+```
+
+La salida CSV contiene una fila por par de ganancias y semilla: 27 filas,
+cada una calculada a partir de las tres ejecuciones emparejadas. El ángulo del
+hombro es la norma de su vector de rotación relativo, no un ángulo de Euler.
+La diferencia de velocidad tras el impulso es la norma de la diferencia entre
+los vectores de velocidad del brazo. Los máximos de cada fila incluyen las
+tres ejecuciones hasta el paso 600. El reset conserva las ganancias elegidas,
+reconstruye los cuerpos y aplica de nuevo la configuración base durante los
+primeros 180 pasos; no mueve cuerpos directamente para recuperarlos.
+
+### Resultados observados
+
+Se ejecutaron dos barridos completos de 81 simulaciones cada uno: nueve pares
+de ganancias, tres semillas y tres variantes emparejadas, de 600 pasos cada
+una. Los CSV originales fueron idénticos, con SHA-256
+`bf116489652e553b6bdf9dc667859aa6a93416d38fb3775918e20510cb7cc417`.
+Los 27 registros de un barrido se conservan en
+[`2026-11-30-shoulder-sweep.csv`](2026-11-30-shoulder-sweep.csv).
+Esto demuestra repetición de estas mediciones en este entorno, no identidad
+entre plataformas ni en configuraciones diferentes.
+
+Código `a6d4b1eeec7651fe3143fba70624c48dbb854ba3`, árbol limpio durante los
+ensayos, Windows 11 Pro 10.0.26300, AMD Ryzen 9 5950X, Rust 1.99.1
+`x86_64-pc-windows-msvc`, perfil `dev`, `enhanced-determinism` sin
+`parallel`. El fork usó la base y el diff de fricción indicados en
+*Reproducción*. Las 14 pruebas del crate pasaron con
+`cargo +1.99.1-x86_64-pc-windows-msvc test -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml -- --test-threads=1`.
+
+| Rigidez / amortiguación | Error final medio activo (m) | Error final medio control (m) |
+|---|---:|---:|
+| 10 / 2 | 0,392187 | 0,392536 |
+| 10 / 4 | 0,392258 | 0,391938 |
+| 10 / 8 | 0,384444 | 0,384478 |
+| 20 / 2 | 0,361432 | 0,360122 |
+| 20 / 4 | 0,377559 | 0,376597 |
+| 20 / 8 | 0,384054 | 0,383774 |
+| 40 / 2 | 0,371060 | 0,371496 |
+| 40 / 4 | 0,370919 | 0,371782 |
+| 40 / 8 | 0,377734 | 0,378714 |
+
+El menor error medio activo fue `20 / 2`, pero su control emparejado obtuvo
+0,360122 m frente a 0,361432 m: el cambio de ganancias por sí solo no demuestra
+que el objetivo de alcance mejore la respuesta. En los 27 pares
+semilla-ganancias el objetivo mejoró el error en 12 y lo empeoró en 15; la
+diferencia activo menos control estuvo entre −0,003404 y +0,003836 m. Ningún
+caso activo alcanzó el umbral de 0,05 m: los errores finales variaron entre
+0,227170 y 0,476754 m.
+
+Los errores iniciales fueron 0,480226, 0,223927 y 0,485468 m para las semillas
+24301, 24302 y 24303. Las alturas de sus respectivos puntos fijos fueron
+0,710043, **−0,058275** y 0,710082 m: para la segunda semilla el punto quedó
+por debajo del plano superior del suelo. La postura al fijarlo depende de la
+caída inicial, por lo que este barrido no aísla el alcance de las condiciones
+de contacto ni evalúa objetivos siempre alcanzables.
+
+Ninguna de las 27 variantes activas ni sus 27 controles sin impulso completó
+la ventana de recuperación definida antes del paso 600. En el caso activo el
+ángulo relativo del hombro al paso 600 estuvo entre 0,808477 y 1,133163 rad;
+el producto vertical del torso estuvo entre −0,000045 y 0,445270, con altura
+entre 0,169883 y 0,293068 m: en ese paso el torso seguía inclinado. Para `20 / 2`
+y semilla 24301, la diferencia de velocidad del brazo justo después del
+impulso fue 0,255278 m/s y el ángulo final fue 1,096693 rad frente a
+1,081100 rad sin impulso: esta comparación no demuestra recuperación.
+
+Ninguna simulación disparó cuarentena o guardas de estado y velocidad. Los
+máximos sobre las tres variantes de cada fila y todos los pasos fueron
+3,487044 m/s lineales, 21,775208 rad/s angulares, 0,597087 m en `|z|`,
+0,009381 m de penetración geométrica estimada y 0,038053 m de separación de
+anclas. El máximo de par externo de equilibrio fue 5,000001 N·m por redondeo
+`f32`, y el mayor objetivo angular absoluto 0,394321 rad. La penetración
+supera 5 mm en este ensayo aislado; estos valores no son una aceptación de
+TEST-004 ni prueban estabilidad general. Siguen pendientes objetivos con
+apoyos y alcance físicamente viables, recuperación postural, más condiciones
+de carga y contacto y evaluación visual de la expresividad.

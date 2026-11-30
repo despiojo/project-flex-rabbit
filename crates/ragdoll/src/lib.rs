@@ -2,6 +2,7 @@
 use rapier3d::prelude::*;
 
 pub mod spatial;
+pub mod tuning;
 
 pub const SEED: u64 = 0x5eed;
 pub const STEPS: usize = 1_200;

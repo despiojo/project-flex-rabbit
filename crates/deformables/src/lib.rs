@@ -2,6 +2,7 @@ use rapier3d::prelude::*;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+pub mod destruction;
 pub mod lateral;
 
 pub const DT: f32 = 1.0 / 60.0;

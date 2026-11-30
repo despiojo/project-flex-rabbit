@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 flex-physics = { path = "../physics" }
+flex-plugin-api = { path = "../plugin-api" }
 flex-scene = { path = "../scene" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

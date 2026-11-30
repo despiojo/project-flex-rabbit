@@ -68,9 +68,10 @@ const DOCUMENTS: &[Document] = &[
         text: "Catalogo cerrado incorporado al compilar, sin E/S de ficheros ni red. \
 flex://schemas/tool-inputs contiene los inputSchema de tools/list. \
 flex://schemas/scene es el JSON Schema 2020-12 del formato flex-scene v1 (AG-20) y \
-flex://scenes/examples/<id> son los seis ejemplos declarativos incorporados (default, \
-stack, bounce, friction, two-link-chain, box-rain), los mismos de la galeria F1. Leerlos \
-no modifica la simulacion; sim_load_scene los carga en headless (scene o example). \
+flex://scenes/examples/<id> son los siete ejemplos declarativos incorporados (default, \
+stack, bounce, friction, two-link-chain, box-rain, prototype-level), los mismos de la \
+galeria F1. Leerlos no modifica la simulacion; sim_load_scene los carga (scene o example) en headless y, \
+con --agent-pipe, de forma transaccional en la ventana viva (max. 64 cuerpos y 64 plataformas). \
 flex://scenarios/default es el escenario predeterminado de flex-physics en formato \
 sim_create, no un fichero guardado ni el estado vivo. \
 No hay escenas de usuario ni rutas arbitrarias: el servidor no descubre ficheros. \

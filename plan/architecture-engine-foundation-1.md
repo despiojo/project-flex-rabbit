@@ -22,15 +22,17 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] The [first game prototype plan](feature-game-prototype-1.md) now has a validated three-level headless campaign and application progression/HUD; a player reports seeing victory on reaching the goal in a Vulkan run, while full live acceptance and its APNG remain pending.
 - [x] Import Blender glTF geometry for scene-file loading, rendering and physics, within the limits of TASK-033.
 - [x] Reusable Poly Haven import skill and opt-in player/obstacle/platform scene, with retained textures/provenance and a Vulkan album image (TASK-034).
-- [ ] Resolve the Poly Haven convex-mesh impact limitation before treating this asset scene as physics-precision acceptance: the 600-step drop reaches 56.36 mm floor penetration, above TEST-004's 5 mm limit.
+- [x] For the measured Poly Haven 600-step drop, opt-in 0.1 m soft CCD prediction and 240 Hz static-contact frequency reduce maximum floor penetration from 56.359 mm to 2.741 mm, below TEST-004's 5 mm limit. Other impacts and the visual result remain unverified.
 - [ ] Load glTF images/textures and add scene-configurable directional-plus-ambient lighting (TASK-036–038); TASK-035 now preserves render attributes and material assignments, but the renderer still uses flat shaded colors.
 - [x] Headless scene loading, agent control, recording/replay and candidate evaluation; live capture and measurements are opt-in.
 - [x] TASK-039 combines imported glTF geometry, revolute joints, player control, a bounce platform and a goal in an opt-in showcase; headless tests pass and the live Vulkan route reaches the goal in 236 steps. A 119-frame APNG is retained in `docs\album`.
 - [ ] Complete visual acceptance and validate the updated prototype route live; recording shows the route, but the live outcome was not read.
-- [ ] Finish AG-24 live scene loading and exposure of ragdoll/deformables when integrated; integrate the native plugin host into the application and MCP (AG-30).
-- [ ] Continue the partial ragdoll, deformable, destruction and fluid experiments (TASK-018, 020, 022–024); WASM sandboxing and plugin-provided MCP tools remain pending (AG-31, AG-34).
-- [ ] Update `flex://catalog/availability` to list all seven examples; resource discovery already includes `prototype-level`.
-- [ ] Cover the standalone `crates\model` tests in headless CI; the current workflow tests physics, agent, scene and plugin-api, not the model crate's own test suite.
+- [ ] Finish AG-24 exposure of ragdoll/deformables when integrated; live scene loading has been tested. Integrate the native plugin host into the graphical application (AG-30); opt-in headless MCP integration is available.
+- [ ] Continue the partial ragdoll, deformable, destruction and fluid experiments (TASK-018, 020, 022–024); integrate the tested opt-in WASM adapter (AG-31) and add plugin-provided MCP tools (AG-34).
+- [x] An isolated WASM adapter enforces guest fuel, linear-memory and table limits with an explicit import allowlist; adversarial tests passed. This does not bound wall-clock time or total host-process memory; application/MCP integration remains pending.
+- [ ] Extend AG-32 beyond the evaluated opt-in semi-active damping example; active balance and procedural animation remain unimplemented.
+- [x] `flex://catalog/availability` lists all seven examples; a protocol test checks the published list against resource discovery.
+- [x] Headless CI includes the standalone `crates\model` tests alongside physics, agent, scene and plugin-api. The updated GitHub Actions workflow has not yet run.
 - [ ] Add a preserved visual album capture for the Blender import milestone; the previously observed live frame was not saved as an album artifact.
 
 ## 1. Requirements & Constraints
@@ -111,9 +113,9 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
 | TASK-017 | Evaluate an active ragdoll built from rigid body segments and revolute/spherical impulse joints whose axes are explicit. | Yes: revolute leg joints and a spherical shoulder evaluated in isolated scenarios. | 2026-11-28 |
-| TASK-018 | Evaluate optional procedural targets for stance, balance, landing, reach, recoil, and recovery using spring-damper constraints. | Partial: bounded targets and ablations evaluated; the character falls, does not reach the target, and does not recover standing. | 2026-11-28 |
+| TASK-018 | Evaluate optional procedural targets for stance, balance, landing, reach, recoil, and recovery using spring-damper constraints. | Partial: a paired shoulder-gain sweep of 27 gain/seed combinations found no reach within 0.05 m or completed recovery window; the character falls and standing recovery remains unverified. Results and limits: `crates\ragdoll\README.md`. | 2026-11-30 |
 | TASK-019 | If evaluated, apply animated pose targets as forces/targets rather than by directly overriding simulated rigid-body transforms. | Yes: bounded joint motors, no transform overrides. | 2026-11-28 |
-| TASK-020 | If evaluated, tune bounded elasticity for expressive motion and document reset behavior for instability. | Partial: bounded motors and reset evaluated; expressive motion and systematic tuning remain unverified. | 2026-11-28 |
+| TASK-020 | If evaluated, tune bounded elasticity for expressive motion and document reset behavior for instability. | Partial: a bounded shoulder-gain sweep and reset were evaluated; no tested combination completed the recovery window, and expressive motion remains unverified. | 2026-11-30 |
 | TASK-021 | If evaluated, record lateral behavior and any depth, roll, yaw, or out-of-plane drift; do not block rigid-body foundation acceptance on this experiment. | Yes: recorded in crates\ragdoll\README.md; the 3D experiment reaches 0.573 m depth drift. | 2026-11-28 |
 
 ### Implementation Phase 6
@@ -122,9 +124,9 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-022 | Prototype Rapier soft bodies as the first deformable capability; evaluate particles, clusters, deformable colliders, plasticity, and tearing against target 2.5D scenarios. | Partial: spring-damper Z control reduces drift in contact-free and 30-second floor-contact experiments; it is not an exact plane restriction, and other loads and contacts remain unvalidated. | 2026-11-28 |
-| TASK-023 | Prototype destruction using only bonded fragments or Rapier soft-body tearing first; do not assume Rapier supplies general rigid-fracture tooling. | Partial: soft-body cutting and automatic cloth tearing tested; bonded rigid fragments not evaluated. | 2026-11-28 |
-| TASK-024 | Evaluate fluids as a separate particle or external solver subsystem and determine whether Rapier integration is viable. | Partial: external coupling described; no fluid solver integrated or measured. | 2026-11-28 |
+| TASK-022 | Prototype Rapier soft bodies as the first deformable capability; evaluate particles, clusters, deformable colliders, plasticity, and tearing against target 2.5D scenarios. | Partial: spring-damper Z control reduces drift under the tested off-center box impact from 0.491 m to 0.0192 m; this is not an exact plane restriction or validation for other loads. See `crates\deformables\README.md`. | 2026-11-30 |
+| TASK-023 | Prototype destruction using only bonded fragments or Rapier soft-body tearing first; do not assume Rapier supplies general rigid-fracture tooling. | Partial: soft-body tearing and bonded rigid fragments tested; the 6 m/s impact breaks one joint but produces approximately 50 mm manifold penetration without CCD. The impulse rule depends on solver and timestep; see `crates\deformables\README.md`. | 2026-11-30 |
+| TASK-024 | Evaluate fluids as a separate particle or external solver subsystem and determine whether Rapier integration is viable. | Partial: an isolated 2D particle solver exchanges impulses with a Rapier cuboid; the 2,400-step example conserves momentum within 0.00000668 kg·m/s after wall impulses, but the cuboid leaves the particle container at step 466. No production integration or visual capture; see `crates\fluids\README.md`. | 2026-11-30 |
 | TASK-025 | Define an adapter boundary so an external deformable, destruction, or fluid system can coexist with Rapier rigid bodies. | Yes: data contract proposed, functional integration remains future work. | 2026-11-28 |
 
 ### Implementation Phase 7
@@ -149,7 +151,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
 | TASK-033 | Import glTF 2.0 models and use their triangle meshes for rendering and collision in scene files. | Yes: `crates\model`, scene-relative loading via `--scene` and `flex-scene validate`, dynamic convex hulls and static concave trimeshes. MCP accepts inline meshes but does not resolve model paths; the watcher monitors the scene JSON only. TASK-035 now preserves render attributes and material assignments, but the renderer remains flat-shaded; image loading, texture sampling and animation are not implemented. Large-mesh performance is unmeasured. Evidence: `crates\scene\README.md` and `crates\model\README.md`. | 2026-11-30 |
-| TASK-034 | Add `.github\skills\flex-polyhaven-import` with an explicit, no-overwrite downloader for official glTF assets, their buffers/textures and a checksum provenance manifest; prepare the duck, crate and board in `schemas\examples\polyhaven.scene.json` without changing default startup. | Yes: offline importer regressions, scene-file validation, normalized dimensions, 600 finite headless steps and a preserved Vulkan image. This is asset-import acceptance, not TEST-004 precision acceptance: maximum measured floor penetration is 56.36 mm. Evidence: `crates\scene\README.md` and `docs\album`. | 2026-11-30 |
+| TASK-034 | Add `.github\skills\flex-polyhaven-import` with an explicit, no-overwrite downloader for official glTF assets, their buffers/textures and a checksum provenance manifest; prepare the duck, crate and board in `schemas\examples\polyhaven.scene.json` without changing default startup. | Yes: offline importer regressions, scene-file validation, normalized dimensions, 600 finite headless steps and a preserved Vulkan image. The original drop penetrated 56.36 mm; opt-in contact settings subsequently reduced the same measured drop to 2.741 mm. Evidence and limits: `crates\scene\README.md` and `docs\album`. | 2026-11-30 |
 
 ### Implementation Phase 9
 
@@ -184,17 +186,17 @@ The catalog performs no runtime filesystem access or simulation mutation;
 inspector ScenarioFile configurations are not implicitly imported or converted.
 URI templates, subscriptions and change notifications are not supported.
 Headless protocol tests cover discovery, error contracts, stdio and
-state/recording preservation. The `flex://catalog/availability` text still
-lists the original six examples, although discovery also exposes
-`prototype-level`.
+state/recording preservation. The availability text lists all seven examples.
 
 AG-24 is in progress: the headless `sim_load_scene` tool validates a
 flex-scene v1 document (or built-in example id) with `crates\scene`, reports
 accumulated JSON-Pointer errors as `invalid_scene`, and replaces the
 simulation with the scene's `Scenario` and revolute/spherical `Articulation`.
-Recordings store an `initial_scene` baseline and normalized scene documents;
-live mode rejects the tool with `unsupported_live_tool`. Live loading, ragdoll
-and deformables remain pending.
+Recordings store an `initial_scene` baseline and normalized scene documents.
+Live loading replaces the scene transactionally and was tested with a
+two-body chain; ragdoll and deformables remain pending. A partial failure
+during live frame recording can incorrectly report that physics did not
+advance; its correction is pending.
 
 ### Declarative scene format (AG-20)
 
@@ -231,9 +233,9 @@ No GPU performance or long-run stability claim is made.
 Joints on boxes with the default Z translation lock
 are documented as divergent, not rejected. The previously planned MCP
 publication is implemented: AG-22 publishes the schema and seven built-in
-examples, and AG-24 provides headless
-`sim_load_scene` for documents and examples. Live MCP scene loading, ragdoll,
-and deformable exposure remain outside the completed scope.
+examples, and AG-24 provides headless and live `sim_load_scene` for documents
+and examples. Ragdoll and deformable exposure remain outside the completed
+scope.
 
 ### Scene file loading and hot reload (AG-21)
 
@@ -318,7 +320,7 @@ live run; sustained IPC overhead and GPU memory remain unmeasured.
 
 ### Native plugin API (AG-30)
 
-AG-30 is partially delivered as the standalone headless crate
+AG-30 is partially delivered as the headless crate
 `crates\plugin-api` (`flex-plugin-api`), depending only on `flex-physics`
 (ADR 0006). Plugins declare a namespaced name, contract version and
 deny-by-default capabilities; the host rejects invalid, duplicate and
@@ -326,9 +328,10 @@ foreign-version manifests with stable codes and drives register → init →
 per-fixed-step hook → shutdown. Hooks only read a capability-filtered view
 and queue bounded commands that the host applies after all hooks, before
 the fixed step, through the validated `Simulation` API. Hook errors and
-panics fault only that plugin and discard its tick commands. Eight headless
-tests and strict clippy pass. It is not a sandbox (AG-31), has no dynamic
-loading, and is not yet integrated into the application or flex-mcp.
+panics fault only that plugin and discard its tick commands. `flex-mcp`
+can run statically linked plugins opt-in in headless mode; recording and
+replay are rejected while plugins are active. It is not a sandbox (AG-31),
+has no dynamic loading, and is not integrated into the graphical application.
 
 ### Headless candidate evaluation (AG-33)
 

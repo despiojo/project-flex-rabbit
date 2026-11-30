@@ -58,6 +58,13 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture -- --igno
 Si no están disponibles, indica que esas pruebas no se ejecutaron; las
 pruebas headless no demuestran el comportamiento de la ventana.
 
+Con presión de memoria o varios agentes, coordina un turno exclusivo para
+Cargo y usa `-j 1`. Comprueba la memoria virtual libre inmediatamente antes
+de cada comando con `(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory / 1MB`
+(GiB) y contrástala con el margen acordado para el entorno. Si no alcanza,
+aplaza la compilación; una medición puntual no garantiza que siga disponible.
+No detengas procesos ajenos para recuperar memoria.
+
 ## 3. Experimentar con el servidor MCP `flex-motor`
 
 Herramientas: `sim_create`, `sim_load_scene`, `sim_reset`, `sim_step`,
@@ -65,8 +72,8 @@ Herramientas: `sim_create`, `sim_load_scene`, `sim_reset`, `sim_step`,
 `sim_contacts`, `sim_record`, `sim_replay`. `sim_load_scene` acepta
 `{"example":"two-link-chain"}` o `{"scene": <flex-scene v1>}` (esquema en el
 recurso `flex://schemas/scene`, ejemplos en `flex://scenes/examples/{id}`) y
-devuelve `invalid_scene` con `data.errors` (código y puntero JSON); es solo
-headless.
+devuelve `invalid_scene` con `data.errors` (código y puntero JSON). En live
+(sección 5) la carga es transaccional y admite como máximo 64 cuerpos y 64 plataformas.
 
 Para comparar variantes de parámetros usa `sim_evaluate` (solo headless):
 hasta 16 candidatos (`scenario`, `scene` o `example`), `steps` ≤ 3.600 y
@@ -123,4 +130,6 @@ Para el álbum de hitos (`docs\album\`), `frame_screenshot({"path"})` guarda un
 PNG nuevo al tamaño de la ventana y `frame_record` (`start`, `status`, `stop`,
 `cancel`) filma en APNG los `sim_step` del agente (un fotograma cada
 `every_steps`); ambos exigen pausa y nunca sobrescriben (`file_exists`).
+Si falla `sim_step` durante una grabación, consulta el estado antes de
+reintentar: la física puede haber avanzado aunque el error diga lo contrario.
 Detalles del transporte y evidencia: `crates\agent\README.md`, `docs\agentic.md`.

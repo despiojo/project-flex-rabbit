@@ -216,6 +216,24 @@ impl PluginHost {
     /// Runs `on_step` for every active plugin, then applies the accepted
     /// commands. Call once before each fixed step; it does not advance time.
     pub fn pre_step(&mut self, sim: &mut Simulation) -> Result<StepReport, HostError> {
+        self.pre_step_inner(sim, None).map(|(report, _)| report)
+    }
+
+    /// Like `pre_step`, rejecting additions beyond the host's box limit.
+    /// The second return value lists the plugin responsible for each rejection.
+    pub fn pre_step_with_box_limit(
+        &mut self,
+        sim: &mut Simulation,
+        max_boxes: usize,
+    ) -> Result<(StepReport, Vec<PluginId>), HostError> {
+        self.pre_step_inner(sim, Some(max_boxes))
+    }
+
+    fn pre_step_inner(
+        &mut self,
+        sim: &mut Simulation,
+        max_boxes: Option<usize>,
+    ) -> Result<(StepReport, Vec<PluginId>), HostError> {
         if self.phase != Phase::Running {
             return Err(HostError::InvalidPhase);
         }
@@ -223,6 +241,7 @@ impl PluginHost {
             tick: self.tick,
             ..StepReport::default()
         };
+        let mut limited = Vec::new();
         let mut batches = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if slot.state != PluginState::Active {
@@ -245,6 +264,12 @@ impl PluginHost {
         self.tick += 1;
         for (plugin, commands) in batches {
             for command in commands {
+                if matches!(command, PluginCommand::AddBox(_))
+                    && max_boxes.is_some_and(|max| sim.box_ids().count() >= max)
+                {
+                    limited.push(plugin);
+                    continue;
+                }
                 let result = apply(sim, &command);
                 if let Err(error @ PhysicsError::InvalidState { .. }) = &result {
                     return Err(HostError::Physics(error.clone()));
@@ -256,7 +281,7 @@ impl PluginHost {
                 });
             }
         }
-        Ok(report)
+        Ok((report, limited))
     }
 
     /// `pre_step` followed by exactly one fixed physics step.
@@ -316,7 +341,13 @@ impl PluginHost {
 impl Drop for PluginHost {
     fn drop(&mut self) {
         if self.phase != Phase::ShutDown {
-            let _ = self.shutdown();
+            match self.shutdown() {
+                Ok(faults) if !faults.is_empty() => {
+                    eprintln!("plugin shutdown failures: {faults:?}");
+                }
+                Err(error) => eprintln!("plugin shutdown error: {error:?}"),
+                _ => {}
+            }
         }
     }
 }

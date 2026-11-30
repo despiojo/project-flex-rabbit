@@ -171,14 +171,133 @@ independencia mecánica o correspondencia de todos los materiales, cargas,
 triangulaciones o escenarios de juego. El corte volumétrico anterior sí
 comprueba la separación por impulsos de sus piezas.
 
+### Impacto de una caja rígida en el deformable — 2026-11-30
+
+Se evalúa si un impacto dinámico descentrado también induce deriva Z y cómo
+responde el control anterior. Se reutiliza el bloque de 45 partículas y su
+collider deformable, se elimina el suelo y se anula la gravedad. Una caja
+dinámica de 1 kg y 0,6 m de lado parte de (-2,2; 1,65; 0,25) m con velocidad
+(2,5; 0; 0) m/s. La caja tiene traslación Z y rotaciones X/Y bloqueadas; las
+partículas no. Se comparan los mismos 180 pasos de 1/60 s con y sin los
+resortes/amortiguadores Z de la sección anterior. No hay azar ni semilla.
+
+Se registran pasos con contacto activo, piel combinada, mayor penetración
+observada en manifolds, deriva Z máxima de partículas, centro de masa y caja,
+mayor cambio del radio de una partícula respecto al centro de masa, velocidades
+y momento lineal X de la caja más las partículas. El cambio de radio es
+invariante ante una rotación rígida, pero no describe toda la deformación. Los
+manifolds son muestras de la fase estrecha y no garantizan la penetración
+máxima de toda la geometría. El contacto activo puede incluir piel sin
+intersección geométrica.
+
+Las pruebas requieren contacto, transferencia de movimiento y cambio de radio,
+finitud/topología sin cuarentena en cada paso, velocidades inferiores a 50 m/s,
+deriva Z de la caja inferior a 1 mm y repetición del caso controlado. La
+hipótesis de menor deriva del control se comprueba solo para esta carga; los
+resortes siguen sin ser un bloqueo exacto.
+
+Resultado observado (procedencia al final de *Fragmentos rígidos unidos*;
+dos ejecuciones release idénticas en todas las cifras):
+
+| Control Z | Pasos con contacto | Penetración manifold | Máx. dz partícula | Máx. dz centro | Máx. Δradio | Máx. vel. partícula | dz caja | Momento X final |
+|-----------|-------------------:|---------------------:|------------------:|---------------:|------------:|--------------------:|--------:|----------------:|
+| no | 8 | 0 m | 0,491020 m | 0,279333 m | 0,016782 m | 1,248319 m/s | 0 m | 2,5000036 kg·m/s |
+| sí | 7 | 0 m | 0,019198 m | 0,010309 m | 0,016782 m | 1,246048 m/s | 0 m | 2,4999979 kg·m/s |
+
+El impacto descentrado induce 0,49 m de deriva Z en partículas sin control;
+con los resortes baja a 19,2 mm (centro final 1,1e-5 m), sin cambiar el
+cambio de radio medido ni el momento X más allá de ~4e-6 kg·m/s. La deriva
+máxima controlada sigue muy por encima de 1 mm: el control reduce, no bloquea.
+Con piel combinada de 0,25 m los manifolds no mostraron intersección; no es
+una cota geométrica general. Solo se midió esta carga, masa y velocidad.
+
+### Fragmentos rígidos unidos — 2026-11-30
+
+Se evalúa una destrucción **prefragmentada**, no generación de fractura. Tres
+cubos rígidos dinámicos de 0,5 m de lado y 1 kg cada uno empiezan en una fila
+vertical, unidos por dos `FixedJoint` con anclajes en las caras compartidas.
+Los contactos entre vecinos unidos están desactivados. Un proyectil cúbico de
+0,4 m y 1 kg parte de (-1; 2; 0) m hacia el fragmento superior. No hay suelo,
+gravedad ni azar; todas las traslaciones y la rotación Z están libres, mientras
+las rotaciones X/Y están bloqueadas. Se ejecutan 240 pasos de 1/60 s.
+
+Al final de cada paso se lee la norma de las tres componentes lineales del
+impulso almacenado por cada joint y se elimina en orden cualquier unión que
+supere 0,1 N·s. Es una regla propia, dependiente del solver y del timestep:
+no mide tensión de material, fatiga ni torsión, ni se afirma conservación de
+energía. Se comparan un impacto de 0,4 m/s con umbral, otro de 6 m/s con el
+mismo umbral y el de 6 m/s sin rotura. Tras eliminar una unión sus fragmentos
+conservan sus colliders y pueden volver a entrar en contacto.
+
+Se registran contactos activos entre proyectil y fragmentos y entre vecinos
+separados, penetración observada en los manifolds del proyectil (no entre
+fragmentos), momento lineal X, impulsos,
+pasos y uniones rotas, error máximo entre anclajes unidos, separación máxima
+entre los anclajes de una unión rota, masa y posiciones de fragmentos,
+velocidades y deriva Z. Las pruebas piden contacto, masa conservada, ausencia de
+rotura con la carga suave o sin umbral, rotura y separación superior a 0,05 m
+con la carga fuerte, error de anclaje unido inferior a 0,05 m, deriva Z inferior
+a 1 mm, velocidades inferiores a 50 m/s y repetición de eventos y posiciones.
+Estos son controles del ejemplo, no gates generales.
+
+La primera hipótesis (umbral 0,3 N·s, rotura a 3 m/s) quedó **refutada**: a
+3 m/s el impulso máximo fue 0,109391 N·s y no hubo rotura. Antes de fijar el
+umbral se barrió la velocidad sin rotura:
+
+| Velocidad | Máx. impulso lineal de junta | Pasos con contacto |
+|----------:|-----------------------------:|-------------------:|
+| 0,4 m/s | 0,024831 N·s | 109 |
+| 1 m/s | 0,035850 N·s | 25 |
+| 2 m/s | 0,122118 N·s | 23 |
+| 3 m/s | 0,109391 N·s | 9 |
+| 6 m/s | 0,263316 N·s | 9 |
+
+La respuesta **no es monótona** (2 m/s supera a 3 m/s), por lo que un umbral
+de impulso no ordena las cargas por velocidad ni energía. Con 0,1 N·s el
+margen es ≈4× sobre 0,4 m/s y ≈2,6× bajo 6 m/s, pero 2 y 3 m/s también lo
+superarían; no se ensayaron con rotura.
+
+| Caso | Eventos | Uniones restantes | Pasos contacto (vecinos rotos) | Penetración manifold | Máx. error anclaje unido | Máx. separación rota | Máx. vel. fragmento | Momento X final |
+|------|---------|------------------:|-------------------------------:|---------------------:|-------------------------:|---------------------:|--------------------:|----------------:|
+| 0,4 m/s, 0,1 N·s | ninguno | 2 | 109 (0) | 0 m | 0,000178 m | — | 0,171125 m/s | 0,40000045 |
+| 6 m/s, 0,1 N·s | tick 7, unión 1, 0,263316 N·s | 1 | 13 (5) | 0,049999 m | 0,000486 m | 8,331291 m | 2,633637 m/s | 6,0000014 |
+| 6 m/s, sin umbral | ninguno | 2 | 9 (0) | 0,049999 m | 0,000486 m | — | 2,633637 m/s | 6,000002 |
+
+Masa 3 kg y tres colliders en todos los casos; deriva Z ≤ 2,9e-9 m en
+fragmentos y ≤ 8,8e-9 m en el proyectil. Tras la rotura los fragmentos
+separados vuelven a tocarse durante 5 pasos. Con piel 0 y sin CCD, el
+proyectil a 6 m/s recorre 0,1 m por paso y los manifolds muestran ≈50 mm de
+solape: supera 5 mm y es una limitación del ensayo, no un fallo detectado por
+las pruebas, que no acotan esa penetración. Solo rompió la unión 1, entre el fragmento central y el superior, que es el
+golpeado.
+
+Procedencia de ambas secciones: commit base `d424f87` más este cambio;
+`rustc 1.99.1 (58cf8f9c3 2026-10-13)`; AMD Ryzen 9 5950X; Windows 11 Pro
+build 26300; fork Rapier base `3406750a38286a0d3c7d0f4be2f9d53153e81d90`,
+huella del diff `20b183b1edfa643ef73a43d3eee29fcb5c0eac06` (tres archivos de
+contacto del parche, sin archivos sin seguimiento). Comandos, con `-j 1` por
+límite de memoria compartida:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\deformables\Cargo.toml -j 1 -- --test-threads=1
+cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked --manifest-path crates\deformables\Cargo.toml -j 1
+```
+
+Las 15 pruebas del crate pasaron (debug) y el binario release se ejecutó dos
+veces con resultados idénticos en estos escenarios. La sincronización de
+tiempos del benchmark no forma parte de esta medición.
+
+La evidencia visual del álbum está pendiente: este experimento headless no
+está expuesto en la ventana live del motor.
+
 ### TEST-010: destrucción general y fluidos
 
 El corte anterior es destrucción **de soft body**, no fractura de sólidos
 rígidos. En el código del fork revisado hay juntas/colliders y rotura de
 soft bodies, pero no se identificó un generador general de fractura rígida,
-teselación, escombros ni gestión de fragmentos. Una vía futura es preautorizar
-fragmentos rígidos unidos por juntas y romperlas bajo una regla propia, o
-integrar un fracturador externo; ninguna de las dos se ha implementado aquí.
+teselación, escombros ni gestión de fragmentos. El ensayo anterior explora
+fragmentos rígidos preautorizados unidos por juntas; un fracturador externo
+no se ha integrado.
 El corte no convierte piezas blandas en escombros rígidos.
 
 Las partículas de Rapier pertenecen a sus soft bodies; no constituyen por sí

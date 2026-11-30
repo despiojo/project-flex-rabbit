@@ -17,6 +17,33 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\
 `.mcp.json` en la raíz registra el servidor como `flex-motor`. stdout solo
 contiene mensajes JSON-RPC, uno por línea; los diagnósticos van a stderr.
 
+## Plugins nativos opt-in
+
+Por defecto no se registra ningún plugin. Para probar uno enlazado al
+binario, `flex-mcp --plugin-demo-gravity` aplica gravedad `[0, -4, 0]` antes
+de cada paso. Este argumento es exclusivo del modo headless y no se combina
+con `--agent-pipe`. El servidor normal y `.mcp.json` no lo activan.
+
+Un integrador Rust puede registrar implementaciones de `Plugin` de confianza
+con `Server::with_plugins`. Se inicializan sobre el escenario predeterminado,
+reciben un hook antes de cada paso de `sim_step` y se detienen en orden inverso
+con `shutdown_plugins` o al destruir el servidor. `sim_create`, `sim_reset` y
+`sim_load_scene` sustituyen el mundo, pero no reinician los plugins ni su
+contador de ticks: no deben conservar ids de cuerpos entre esos comandos.
+Cada comando se valida por la física y las adiciones respetan el máximo
+headless de 1.000 cajas.
+
+`sim_step` añade `plugin_events` con fallos de hooks y comandos rechazados
+(hasta 128; `plugin_events_omitted` cuenta el resto). Los plugins fallidos no
+reciben más hooks. Los fallos de inicialización impiden crear el servidor;
+los de cierre explícito se devuelven al integrador y el binario los informa
+en stderr. `sim_record` y `sim_replay` devuelven `plugins_incompatible` con
+plugins activos: no registran estado interno ni comandos de plugins y no
+serían reproducibles. `sim_evaluate` sigue ejecutándose aisladamente, sin
+plugins. No hay carga dinámica ni herramientas MCP aportadas por plugins; el
+código nativo no está aislado y puede realizar E/S o bloquear el proceso.
+La aplicación gráfica y su modo live no usan el host.
+
 ## Protocolo
 
 Implementa `initialize` (revisiones 2025-06-18, 2025-03-26 y 2024-11-05),
@@ -28,7 +55,7 @@ suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
 | Herramienta | Efecto |
 |-------------|--------|
 | `sim_create` | Sustituye la simulación por un escenario nuevo. |
-| `sim_load_scene` | Valida una escena `flex-scene` v1 (`scene`) o un ejemplo incorporado (`example`) y sustituye la simulación por su `Scenario` y sus uniones. |
+| `sim_load_scene` | Valida una escena `flex-scene` v1 (`scene`) o un ejemplo incorporado (`example`) y sustituye la simulación por su `Scenario` y sus uniones, también en live. |
 | `sim_reset` | Reconstruye el escenario (o la escena cargada, con sus uniones) y elimina cajas añadidas y fallos. |
 | `sim_step` | Avanza N pasos fijos (máx. 36.000) y devuelve penetración máxima, \|Z\| máximo, velocidad máxima y diagnósticos. |
 | `sim_control` | Fija la entrada horizontal y salto del jugador, sin avanzar física (headless y live). |
@@ -40,6 +67,11 @@ suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
 | `sim_record` | Inicia o finaliza una grabación de comandos; empezar reconstruye el escenario base vigente. |
 | `sim_replay` | Reproduce una grabación compatible y devuelve estado final y hash FNV-1a de 64 bits. |
 | `sim_evaluate` | Evalúa candidatos en simulaciones aisladas y los clasifica por un objetivo explícito (solo headless). |
+
+`sim_create` admite `static_contact_frequency_hz` opcional y
+`soft_ccd_prediction` por caja; `sim_add_box` también admite este último.
+Son ajustes iniciales opt-in, independientes del CCD de barrido, y se
+conservan en grabación y replay.
 
 `sim_state` informa pasos y segundos simulados en `diagnostics`. Las
 grabaciones incluyen la versión de `flex-physics`, limitan la secuencia a
@@ -60,7 +92,8 @@ fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
 
 Unidades: metros, segundos y radianes; cuaterniones `[x, y, z, w]`; la cara
 superior del suelo está en Y=0. Los ids de caja son índices en orden de
-creación. Las herramientas no hacen E/S de ficheros ni red.
+creación. Las herramientas incorporadas headless no hacen E/S de ficheros ni
+red, pero los plugins nativos de confianza pueden hacerlo.
 
 ## Plataformas y control del jugador (TASK-031)
 
@@ -148,8 +181,48 @@ siendo 1 y las grabaciones previas siguen siendo válidas. Un
 `sim_load_scene` dentro de la grabación se registra como
 `{"scene": <documento>}`, nunca por id de ejemplo, y su error la invalida.
 `sim_replay` exige exactamente una de las dos bases (`invalid_recording` si no).
-Live no lo admite (`unsupported_live_tool`): la aplicación todavía no renueva
-los IDs del inspector ni la galería para escenas recibidas por MCP.
+
+En live, `sim_load_scene` se anuncia y ejecuta en el hilo de la aplicación:
+construye la escena antes de sustituir el mundo, conserva la pausa y renueva
+los IDs del inspector. También actualiza la geometría, el estado de juego y
+la selección de la galería cuando se usa un ejemplo; con `scene`, la galería
+queda sin selección. `sim_reset` reconstruye la escena y sus uniones;
+`sim_create` la descarta. La carga no necesita pausa, pero para observar o
+avanzar determinísticamente conviene pausarla antes.
+
+Tras validar el formato, live limita la escena a 64 cuerpos y 64 plataformas
+(`limit_exceeded`); los errores del formato, incluidos sus límites de 1.000
+cuerpos, plataformas o uniones, devuelven primero `invalid_scene`. El frame de
+la pipe, **incluida la envoltura JSON-RPC**, no puede superar 1 MiB. Tanto en
+headless como en live se admiten mallas definidas en línea, pero no se abren
+rutas de modelos: una referencia a un archivo devuelve `invalid_scene` con
+`model_unavailable` en `data.errors`. La carga MCP no concede acceso a
+archivos ni red. Un watcher de `--scene` activo puede reemplazar más tarde
+la escena MCP cuando cambie el archivo vigilado.
+
+### Validación medida (2026-11-30)
+
+Revisión `29fd349` + catálogo y test sin confirmar; toolchain 1.99.1 MSVC,
+debug; Windows 11 Pro 26300, Ryzen 9 5950X, RTX 4090 (Vulkan, NVIDIA
+621.40); Rapier `3406750a` + diff `20b183b1…`. Se ejecutó con `-j 1` y
+`--test-threads=1`.
+
+- `crates\agent`: 10 + 12 + 25 pruebas OK. Raíz: 49 OK.
+- Prueba ignorada `live_scene_load_updates_render_and_rebuilds_joints_over_the_pipe`
+  (Vulkan, por la pipe): OK. Cambian 117 píxeles de una captura de 128×72
+  tras cargar `two-link-chain`, y se rechaza una escena inválida sin mutar el
+  mundo. En 60 pasos no hay `fault`, `max_abs_z_m` es 5,6e-17,
+  `max_penetration_m` es 0 y `max_speed_mps` es 5,73.
+- `flex-mcp --agent-pipe` con `sim_pause(true)`, `sim_load_scene`
+  (`two-link-chain`), `frame_record` y 4 × `sim_step(60)`: 240 pasos sin
+  `fault`; `max_abs_z_m` ≤ 1,2e-16. La deriva máxima se tomó de las
+  respuestas de cada `sim_step`.
+- Límite observado: durante un intento, la ventana se notificó como ocluida
+  (`window_not_visible`) tras unos 2 s y la grabación terminó en el paso 124,
+  aunque la llamada indicaba que la física no había avanzado. No se investigó
+  esa discrepancia del avance parcial. Repetir la grabación con la ventana
+  visible funcionó.
+- No se midieron el rendimiento ni escenas con más de dos cuerpos en live.
 
 ## Evaluación de candidatos (`sim_evaluate`, AG-33)
 
@@ -303,14 +376,15 @@ JSON-RPC -32001, nunca un resultado de otra simulación.
 Los pasos en pausa sincronizan las poses del render con la física. Las
 mutaciones que no cambian la pausa ni reconstruyen la escena conservan el
 tiempo de reloj pendiente.
-`sim_create` y `sim_reset` preservan la pausa. Los índices MCP se revalidan
-contra las cajas existentes al ejecutar, pero se reutilizan tras reset/create:
-consulte de nuevo `sim_state` antes de editar. Los IDs estables del inspector
-se renuevan para rechazar selecciones obsoletas. `sim_record`, `sim_replay` y
-`sim_load_scene` no se anuncian en live y devuelven `unsupported_live_tool` si
-se invocan, sin tocar el mundo de la ventana.
+`sim_create`, `sim_reset` y `sim_load_scene` preservan la pausa. Los índices
+MCP se revalidan contra las cajas existentes al ejecutar, pero se reutilizan
+tras reset/create/load: consulte de nuevo `sim_state` antes de editar. Los
+IDs estables del inspector se renuevan para rechazar selecciones obsoletas.
+`sim_record`, `sim_replay` y `sim_evaluate` no se anuncian en live y
+devuelven `unsupported_live_tool` si se invocan, sin tocar el mundo de la
+ventana.
 Un fallo físico se informa como `invalid_state`, pausa el mundo y permite
-recuperarlo con reset/create sin sustituir el proceso.
+recuperarlo con reset/create/load sin sustituir el proceso.
 
 La pipe `\\.\pipe\NOMBRE` acepta nombres ASCII de 1–80 letras, dígitos,
 guiones, puntos o guiones bajos. Su DACL permite al propietario y SYSTEM;
@@ -325,7 +399,8 @@ estado antes de repetir una mutación. No se reintentan comandos.
 El hilo se detiene y libera la pipe al salir, incluso con lecturas parciales.
 No hay E/S de archivos desde herramientas, ni acceso al checkout principal.
 Los resets/grabaciones del inspector siguen siendo configuraciones de una
-caja; `sim_reset` reconstruye el escenario físico completo de `sim_create`.
+caja; `sim_reset` reconstruye el escenario físico completo de `sim_create` o
+la escena cargada por `sim_load_scene`.
 
 ## Captura de frame (AG-12)
 
@@ -429,7 +504,7 @@ checkout de compilación, no necesariamente al árbol de trabajo actual.
 | `flex://schemas/tool-inputs` | Objeto JSON indexado por nombre de herramienta con los `inputSchema` de `tools/list` headless. No es un esquema general de escena ni los límites reducidos de live. |
 | `flex://scenarios/default` | Argumentos JSON completos del escenario predeterminado de `flex-physics` para `sim_create`, independientes del estado vivo. No es un escenario guardado. |
 | `flex://schemas/scene` | `schemas/scene.schema.json` (AG-20, `application/schema+json`), idéntico a `flex_scene::SCHEMA`. |
-| `flex://scenes/examples/{id}` | Los seis ejemplos declarativos de la galería del inspector (`default`, `stack`, `bounce`, `friction`, `two-link-chain`, `box-rain`), como `application/json`; se cargan con `sim_load_scene`. |
+| `flex://scenes/examples/{id}` | Los siete ejemplos declarativos de la galería del inspector (`default`, `stack`, `bounce`, `friction`, `two-link-chain`, `box-rain`, `prototype-level`), como `application/json`; se cargan con `sim_load_scene`. |
 | `flex://adr/0001` a `flex://adr/0006` | Los seis ADR del repositorio, incluidos los plugins nativos, como `text/markdown`. |
 | `flex://experiments/ragdoll`, `flex://experiments/deformables` | README de los experimentos Rust aislados, no escenas ejecutables por MCP. |
 | `flex://catalog/availability` | Disponibilidad y límites explícitos de los formatos y activos. |
@@ -455,7 +530,7 @@ accionable. Las listas completas caben en una respuesta, sin `nextCursor`;
 un cursor suministrado se rechaza con -32602. `resources/templates/list`
 devuelve una lista vacía: no se anuncian plantillas de URI.
 
-Los escenarios guardados versionados son los seis ejemplos `flex-scene`
+Los escenarios guardados versionados son los siete ejemplos `flex-scene`
 incorporados; `{id}` se compara literalmente con esa lista cerrada (sin
 rutas). El inspector guarda configuraciones locales
 `ScenarioFile` versión 1 (`name`, `seed`, `parameters`); no son argumentos de
@@ -512,6 +587,7 @@ notificaciones.
 ## Límites
 
 - Una simulación por proceso; no hay persistencia entre sesiones.
-- Solo cajas y suelo; joints, ragdoll y deformables no están expuestos.
+- Las escenas permiten cajas, plataformas, mallas en línea y joints revolute
+  o spherical; ragdoll y deformables no están integrados en el protocolo.
 - El modo live requiere Windows y una aplicación Vulkan activa; no hay HTTP,
-  replay live ni modificación de joints/deformables.
+  replay live ni modificación individual de joints/deformables.

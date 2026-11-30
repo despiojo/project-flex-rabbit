@@ -1,4 +1,5 @@
 friction-harness/*.patch -text
+crates/scene/polyhaven-impact-diagnostics.patch -text
 friction-harness/Cargo.lock -text
 .github/scripts/*.sh text eol=lf
 schemas/examples/models/polyhaven/**/*.gltf -text -diff

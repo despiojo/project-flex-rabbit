@@ -503,6 +503,32 @@ impl PhysicalScene {
         arguments: serde_json::Value,
         now: Instant,
     ) -> Result<serde_json::Value, flex_agent::ToolError> {
+        if name == "sim_load_scene" {
+            let (scene, example) = flex_agent::resolve_live_scene(arguments)?;
+            if self
+                .next_id
+                .checked_add(scene.scenario().boxes.len() as u64)
+                .is_none()
+            {
+                return Err(flex_agent::ToolError::new(
+                    "limit_exceeded",
+                    "inspector body IDs exhausted",
+                ));
+            }
+            let label = example
+                .as_deref()
+                .and_then(|id| flex_scene::EXAMPLES.iter().find(|item| item.id == id))
+                .map(|item| item.label.to_owned())
+                .or_else(|| scene.name().map(str::to_owned))
+                .unwrap_or_else(|| "Escena MCP".into());
+            self.load_document(scene, label, example, now)
+                .map_err(|error| flex_agent::scene_errors(vec![error]))?;
+            let scene = self
+                .active_scene_document
+                .as_ref()
+                .expect("a successfully loaded document is retained");
+            return Ok(flex_agent::loaded_scene_state(&mut self.simulation, scene));
+        }
         let replacing = matches!(name, "sim_create" | "sim_reset");
         let was_paused = self.is_paused();
         // Reserve stable inspector IDs before a command can mutate the world.
@@ -1606,6 +1632,244 @@ mod tests {
     }
 
     #[test]
+    fn agent_load_scene_updates_inspector_render_and_reset_together() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        let old_id = scene.snapshot().unwrap().selected_body.unwrap().id;
+        scene.set_paused(true, now);
+        let loaded = scene
+            .apply_agent("sim_load_scene", json!({"example": "two-link-chain"}), now)
+            .unwrap();
+        assert_eq!(loaded["scene"]["body_ids"], json!(["link_a", "link_b"]));
+        assert_eq!(loaded["scene"]["joint_ids"], json!(["shoulder", "elbow"]));
+        assert_eq!(loaded["scene"]["joint_count"], 2);
+        assert_eq!(scene.simulation.joint_ids().count(), 2);
+        assert!(scene.is_paused() && scene.uses_declarative_scene());
+        let snapshot = scene.snapshot().unwrap();
+        assert_eq!(
+            snapshot.active_scene_example.as_deref(),
+            Some("two-link-chain")
+        );
+        assert_eq!(snapshot.scenario.name, "Cadena articulada");
+        let loaded_id = snapshot.selected_body.unwrap().id;
+        assert_ne!(loaded_id, old_id);
+        assert!(
+            scene
+                .apply(
+                    Command::SetBodyLocks {
+                        body: old_id,
+                        locks: BodyLocks::default(),
+                    },
+                    now,
+                )
+                .is_err()
+        );
+        assert_eq!(scene.poses().unwrap()[0].half_extents, [0.5, 0.1, 0.1]);
+        let initial = scene.apply_agent("sim_state", json!({}), now).unwrap();
+        scene
+            .apply_agent("sim_step", json!({"steps": 60}), now)
+            .unwrap();
+        scene
+            .apply_agent("sim_add_box", json!({"center": [6, 8, 0]}), now)
+            .unwrap();
+        scene.apply_agent("sim_reset", json!({}), now).unwrap();
+        assert_eq!(
+            scene.apply_agent("sim_state", json!({}), now).unwrap(),
+            initial
+        );
+        assert_eq!(scene.simulation.joint_ids().count(), 2);
+        assert!(scene.is_paused());
+        assert_ne!(
+            scene.snapshot().unwrap().selected_body.unwrap().id,
+            loaded_id
+        );
+        assert_eq!(
+            scene.active_scene_example.as_deref(),
+            Some("two-link-chain")
+        );
+
+        scene
+            .apply_agent("sim_create", json!({"boxes": []}), now)
+            .unwrap();
+        scene.apply_agent("sim_reset", json!({}), now).unwrap();
+        assert_eq!(scene.simulation.joint_ids().count(), 0);
+        assert!(scene.active_scene_document.is_none());
+        assert!(scene.active_scene_example.is_none());
+        assert!(!scene.uses_declarative_scene());
+        assert!(scene.is_paused());
+
+        let empty = scene
+            .apply_agent(
+                "sim_load_scene",
+                json!({"scene": {"format": "flex-scene", "version": 1}}),
+                now,
+            )
+            .unwrap();
+        assert_eq!(empty["scene"]["body_ids"], json!([]));
+        assert_eq!(empty["scene"]["joint_ids"], json!([]));
+        assert!(empty["scene"]["name"].is_null());
+        assert!(scene.snapshot().unwrap().selected_body.is_none());
+        assert!(scene.uses_declarative_scene() && scene.is_paused());
+        scene.apply_agent("sim_reset", json!({}), now).unwrap();
+        assert_eq!(scene.simulation.box_ids().count(), 0);
+    }
+
+    #[test]
+    fn agent_document_load_is_atomic_and_restores_gameplay_and_clock() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.set_paused(true, now);
+        let document: serde_json::Value = serde_json::from_str(
+            flex_scene::EXAMPLES
+                .iter()
+                .find(|example| example.id == "prototype-level")
+                .unwrap()
+                .source,
+        )
+        .unwrap();
+        let loaded = scene
+            .apply_agent("sim_load_scene", json!({"scene": document}), now)
+            .unwrap();
+        assert_eq!(loaded["scene"]["name"], "prototype-level");
+        assert!(scene.active_scene_example.is_none());
+        assert!(scene.uses_declarative_scene());
+        assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Playing));
+        assert_eq!(scene.poses().unwrap().len(), 6);
+        scene
+            .apply_agent("sim_control", json!({"move_x": 1, "jump": false}), now)
+            .unwrap();
+        let before = scene.apply_agent("sim_state", json!({}), now).unwrap();
+        let ids = scene.ids.clone();
+        let active = scene.active_scene_document.clone();
+        let name = scene.recorded.name.clone();
+
+        let bodies: Vec<_> = (0..65).map(|i| json!({"id": format!("box{i}")})).collect();
+        for (arguments, code) in [
+            (
+                json!({"scene": {"format": "flex-scene", "version": 2}}),
+                "invalid_scene",
+            ),
+            (
+                json!({"scene": {"format": "flex-scene", "version": 1, "bodies": bodies}}),
+                "limit_exceeded",
+            ),
+            (
+                json!({"scene": {
+                    "format": "flex-scene", "version": 1, "platforms": vec![json!({}); 65]
+                }}),
+                "limit_exceeded",
+            ),
+        ] {
+            assert_eq!(
+                scene
+                    .apply_agent("sim_load_scene", arguments, now)
+                    .unwrap_err()
+                    .code,
+                code
+            );
+            assert_eq!(
+                scene.apply_agent("sim_state", json!({}), now).unwrap(),
+                before
+            );
+            assert_eq!(scene.ids, ids);
+            assert_eq!(scene.active_scene_document, active);
+            assert_eq!(scene.recorded.name, name);
+            assert_eq!(scene.player_input.move_x, 1.0);
+            assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Playing));
+            assert!(scene.is_paused());
+        }
+
+        let next_id = scene.next_id;
+        scene.next_id = u64::MAX;
+        let error = scene
+            .apply_agent("sim_load_scene", json!({"example": "two-link-chain"}), now)
+            .unwrap_err();
+        assert_eq!(error.code, "limit_exceeded");
+        assert_eq!(
+            scene.apply_agent("sim_state", json!({}), now).unwrap(),
+            before
+        );
+        assert_eq!(scene.ids, ids);
+        assert_eq!(scene.active_scene_document, active);
+        scene.next_id = next_id;
+
+        scene.set_paused(false, now);
+        let replacement_time = now + Duration::from_millis(5);
+        scene
+            .apply_agent(
+                "sim_load_scene",
+                json!({"example": "two-link-chain"}),
+                replacement_time,
+            )
+            .unwrap();
+        assert!(!scene.is_paused());
+        assert_eq!(scene.last_tick, Some(replacement_time));
+        assert_eq!(scene.player_input, ControlInput::default());
+        assert_eq!(scene.gameplay_outcome(), None);
+        scene
+            .advance(replacement_time + Duration::from_millis(17))
+            .unwrap();
+        assert_eq!(scene.simulation.diagnostics().steps, 1);
+    }
+
+    #[test]
+    fn agent_load_scene_retains_inline_meshes_for_render_and_reset() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.set_paused(true, now);
+        let pyramid = json!({
+            "positions": [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5],
+                          [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5], [0, 0.5, 0]],
+            "triangles": [[0, 1, 2], [0, 2, 3], [3, 2, 4], [2, 1, 4], [1, 0, 4], [0, 3, 4]]
+        });
+        let mut shape = pyramid.clone();
+        shape["type"] = json!("mesh");
+        let mut ground = pyramid;
+        ground["id"] = json!("ground");
+        ground["center"] = json!([4, 0.5, 0]);
+        let loaded = scene
+            .apply_agent(
+                "sim_load_scene",
+                json!({"scene": {
+                    "format": "flex-scene", "version": 1,
+                    "bodies": [{"id": "pyramid", "center": [0, 1.5, 0], "shape": shape}],
+                    "meshes": [ground],
+                    "joints": [{"id": "pivot", "kind": "spherical", "body1": "world",
+                                "body2": "pyramid", "anchor1": [0, 1.5, 0]}]
+                }}),
+                now,
+            )
+            .unwrap();
+        assert_eq!(loaded["scene"]["joint_ids"], json!(["pivot"]));
+        let poses = scene.poses().unwrap();
+        assert_eq!(poses.len(), 2);
+        assert_eq!(poses[0].mesh.as_ref().unwrap().triangles.len(), 6);
+        assert_eq!(poses[1].mesh.as_ref().unwrap().triangles.len(), 6);
+        assert_eq!(poses[1].position, [4.0, 0.5, 0.0]);
+        assert_eq!(scene.simulation.joint_ids().count(), 1);
+        scene.apply_agent("sim_reset", json!({}), now).unwrap();
+        assert_eq!(scene.simulation.joint_ids().count(), 1);
+        assert_eq!(
+            scene.poses().unwrap()[0]
+                .mesh
+                .as_ref()
+                .unwrap()
+                .triangles
+                .len(),
+            6
+        );
+        assert_eq!(
+            scene.poses().unwrap()[1]
+                .mesh
+                .as_ref()
+                .unwrap()
+                .triangles
+                .len(),
+            6
+        );
+    }
+
+    #[test]
     fn live_fault_is_reported_and_recoverable_without_replacing_the_host() {
         use serde_json::json;
         let now = Instant::now();
@@ -1639,6 +1903,25 @@ mod tests {
             .unwrap();
         assert_eq!(scene.simulation.diagnostics().steps, 1);
         assert!(scene.poses().is_ok());
+        scene
+            .apply_agent(
+                "sim_add_box",
+                json!({"center": [4, 5, 0], "angular_velocity_z": f32::MAX}),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            scene
+                .apply_agent("sim_step", json!({"steps": 4}), now)
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        scene
+            .apply_agent("sim_load_scene", json!({"example": "two-link-chain"}), now)
+            .unwrap();
+        assert!(scene.is_paused() && !scene.has_fault());
+        assert_eq!(scene.simulation.joint_ids().count(), 2);
     }
 
     #[test]

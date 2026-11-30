@@ -131,11 +131,18 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   (`Scenario::default()`, `BoxSpec::default()`, `AxisLocks::default()`). Si
   se omite `bodies`, la escena no tiene cajas; a diferencia de `sim_create`,
   no se añade una caja implícita.
+- `world.static_contact_frequency_hz` permite ajustar la frecuencia natural
+  de los contactos con cuerpos fijos; debe ser finita y positiva. Si se omite,
+  se conserva la configuración predeterminada de Rapier.
 - Cuerpos dinámicos: cajas (`shape.type = "box"`) o mallas
   (`shape.type = "mesh"`). `id` es obligatorio, cumple
   `^[a-z][a-z0-9_-]{0,63}$` y no puede ser `world`. El cuerpo `i` del array
   se convierte en `BoxId::from_index(i)`; `Scene::box_id` resuelve la
   correspondencia. La componente Z de `linear_velocity` debe ser 0.
+  `soft_ccd_prediction` es una distancia finita no negativa en metros para
+  contactos predictivos por cuerpo; 0 (por defecto) los desactiva. Es
+  independiente de `ccd` y distancias grandes pueden aumentar el coste de
+  detección; no garantiza precisión para velocidades o escenas no ensayadas.
 - `locks` es opcional. Si se omite, la caja usa los bloqueos por defecto de
   la física (traslación Z, rotación X/Y) y no se añade a `box_locks`; si se
   indica, sus campos omitidos también toman esos valores.
@@ -385,9 +392,10 @@ lectura sale con 2. Las pruebas validan los ejemplos con el esquema
 
 El esquema y los ejemplos se publican como recursos MCP
 (`flex://schemas/scene`, `flex://scenes/examples/{id}`) y `sim_load_scene`
-carga escenas headless en `crates/agent`. La aplicación admite `--scene PATH`
-y `--watch-scene` opt-in, con sustitución transaccional documentada arriba.
-Pendiente: carga live por MCP; la galería del inspector es finita y explícita.
+carga escenas headless o live, con los límites y restricciones de modelos
+descritos en [`crates/agent/README.md`](../agent/README.md#escenas-declarativas-sim_load_scene-ag-24).
+La aplicación admite `--scene PATH` y `--watch-scene` opt-in, con sustitución
+transaccional documentada arriba; la galería del inspector es finita y explícita.
 
 ### Modelos de Blender: medidas — 2026-11-29
 
@@ -472,6 +480,8 @@ sin CCD dio el mismo máximo. Una variante con centros iniciales Y=0,41 m
 final ni se usa para ocultar el límite. La prueba certifica importación e
 invariantes acotadas, no precisión de contactos ni una ruta jugable.
 No se cambió la física para este hito.
+Estos valores corresponden a la configuración original; los sondeos posteriores
+se documentan en la sección siguiente.
 
 Captura real de la escena en Vulkan, NVIDIA GeForce RTX 4090, driver
 `32.0.16.2140` (NVIDIA 621.40), 1280×720:
@@ -487,6 +497,117 @@ paso 0 y no cambia `sim_state`; `ffprobe` confirma PNG de 1280×720. La
 aplicación se cerró al terminar. Véase el [álbum](../../docs/album/README.md).
 Se observan geometría y colores de diagnóstico, no materiales/texturas.
 No se midió rendimiento GPU, aceptación del recorrido ni estabilidad prolongada.
+
+### Investigación del impacto Poly Haven — 2026-11-30
+
+Ensayos headless sobre la base `c5b4349f3f65686aa482587fb6fe235de00de3c7`
+con instrumentación temporal, perfil `test` sin features adicionales,
+Windows 11 Pro `10.0.26300`, Ryzen 9 5950X y toolchain
+`+1.99.1-x86_64-pc-windows-msvc` (rustc `58cf8f9c3`). Rapier parte de
+`3406750a38286a0d3c7d0f4be2f9d53153e81d90` con el parche local; la huella
+de `git diff --binary HEAD | git hash-object --stdin` es
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06`. No se utilizó GPU.
+
+El parche opt-in [`polyhaven-impact-diagnostics.patch`](polyhaven-impact-diagnostics.patch)
+conserva la instrumentación, la aserción roja de 5 mm y las variantes de
+diagnóstico; no modifica el comportamiento normal mientras no se aplique.
+SHA-256 del parche:
+`fdb86880ac8e7c4290419577718be0f26b5a1dc45254a14959e66087e1e6332c`.
+El parche no incluye líneas de contexto; aplícalo solo sobre la revisión
+indicada, con los dos archivos afectados sin modificaciones y el parche
+copiado desde esta revisión. `.gitattributes` conserva sus finales LF para que
+se aplique en Windows. Desde la raíz:
+
+```powershell
+git apply --unidiff-zero --check crates\scene\polyhaven-impact-diagnostics.patch
+git apply --unidiff-zero crates\scene\polyhaven-impact-diagnostics.patch
+Remove-Item Env:FLEX_DIAG_CASES,Env:FLEX_DIAG_GLOBAL_PREDICTION,Env:FLEX_DIAG_SOFT_CCD_PREDICTION,Env:FLEX_DIAG_CONTACT_SKIN,Env:FLEX_DIAG_STATIC_HZ,Env:FLEX_DIAG_STATIC_DAMPING,Env:FLEX_DIAG_PGS,Env:FLEX_DIAG_WARMSTART -ErrorAction SilentlyContinue
+$env:FLEX_DIAG_CCD_TRACE = '1'
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked -j 1 --manifest-path crates\scene\Cargo.toml --test scene polyhaven_assets -- --nocapture
+Remove-Item Env:FLEX_DIAG_CCD_TRACE
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked -j 1 --manifest-path crates\scene\Cargo.toml --test scene debug_polyhaven_minimize -- --ignored --nocapture
+$env:FLEX_DIAG_SOFT_CCD_PREDICTION = '0.1'
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked -j 1 --manifest-path crates\scene\Cargo.toml --test scene polyhaven_assets -- --nocapture
+$env:FLEX_DIAG_STATIC_HZ = '240'
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked -j 1 --manifest-path crates\scene\Cargo.toml --test scene polyhaven_assets -- --nocapture
+Remove-Item Env:FLEX_DIAG_STATIC_HZ
+Remove-Item Env:FLEX_DIAG_SOFT_CCD_PREDICTION
+```
+
+La aserción falla con los valores originales y también con solo soft CCD;
+la combinación con 240 Hz pasó dos veces. Para este último sondeo se ejecutó
+dos veces el binario generado
+`crates\scene\target\debug\deps\scene-74309a9bff669986.exe` con el test
+`polyhaven_assets_are_centered_scaled_and_load_as_a_scene --exact --nocapture`
+y ambas variables de entorno indicadas. Los comandos anteriores permiten
+reproducir el experimento sin depender del nombre del binario.
+
+| Ensayo | Máxima penetración geométrica |
+|---|---:|
+| Escena original, al menos dos repeticiones, 600 pasos a 1/60 s | 56,359082 mm |
+| Caja convexa y suelo, sin pato ni plataformas | 56,359082 mm (paso 30) |
+| Pato convexo y suelo, sin caja ni plataformas | 50,802201 mm (paso 29) |
+| Caja y suelo, `ccd: false` | 56,359082 mm |
+| Caja y suelo, 128 iteraciones del solver | 51,598161 mm |
+| Caja y suelo, masa 0,01 kg | 56,359082 mm |
+| Cuboide con la misma AABB que la caja | 56,359142 mm (AABB) |
+| Caja y suelo, 1200 pasos a 1/120 s | 50,134424 mm |
+| Caja y suelo, 2400 pasos a 1/240 s | 11,969775 mm |
+| Escena original, predicción soft CCD experimental de 0,1 m en ambos cuerpos | 7,398204 mm |
+| Escena original, 240 Hz en contactos estáticos sin soft CCD | 56,359082 mm |
+| Escena original, soft CCD de 0,1 m y contactos estáticos a 120 Hz | 4,126908 mm |
+| Escena original, soft CCD de 0,1 m y contactos estáticos a 240 Hz, dos repeticiones | 2,741128 mm |
+
+Salvo el cuboide, se mide el mínimo Y de los vértices transformados respecto
+al suelo Y=0, no solo el AABB. Los ensayos duran 10 s simulados, con semilla 0,
+gravedad -9,81 m/s² y entrada neutra. En la escena original se observaron
+velocidad máxima 4,905006 m/s, Z absoluto máximo 0 m y ningún estado no
+finito; esto no acredita estabilidad más allá del ensayo.
+
+En el caso mínimo de la caja, al terminar el paso 29 quedaban 24,198830 mm
+hasta el suelo; en el paso 30 el cuerpo recorrió 80,557912 mm y terminó
+56,359082 mm dentro del suelo, sin contacto activo reportado hasta el paso
+siguiente. El margen predictivo predeterminado de Rapier es 20 mm. La
+instrumentación observó `ccd_enabled=true` pero `ccd_active=false` en ambos
+cuerpos durante los pasos 27–32. Esto identifica una detección tardía para
+este impacto: activar `ccd` no garantiza que el barrido se active a esa
+velocidad y escala. Aumentar solo las iteraciones, cambiar la masa o sustituir
+la envolvente convexa por un cuboide no eliminó el exceso.
+
+La predicción soft CCD por sí sola evita el impacto tardío pero deja un
+máximo de 7,398204 mm durante el reposo. Aumentar la frecuencia de contacto
+estático por sí solo no evita el impacto; combinando ambos ajustes, el máximo
+medido es 2,741128 mm. No se han medido otras alturas, velocidades, escenas,
+coste de detección ni estabilidad prolongada, ni se ha probado visualmente.
+
+### Corrección opt-in del impacto Poly Haven — 2026-11-30
+
+La escena ahora especifica `static_contact_frequency_hz: 240` en el mundo y
+`soft_ccd_prediction: 0.1` m en ambos cuerpos, además de conservar el CCD de
+barrido. Las opciones omitidas mantienen los valores predeterminados anteriores
+de la física; la frecuencia afecta a los contactos estáticos de toda la escena.
+La regresión usa la escena y la implementación reales, sin el parche diagnóstico:
+
+```powershell
+$env:CARGO_TARGET_DIR = (Resolve-Path 'crates\scene\target').Path
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --offline -j 1 --manifest-path crates\scene\Cargo.toml --test scene polyhaven_assets -- --nocapture
+```
+
+En 600 pasos a 1/60 s, con gravedad -9,81 m/s², semilla 0, control neutro y
+los cuerpos en Y=1,5 m, el máximo fue **2,741128 mm** tanto para los vértices
+transformados como para el solape AABB con Y=0, por debajo de los 5 mm de
+TEST-004. La velocidad máxima fue 4,741505 m/s y el |Z| máximo 0,000000063 m;
+no hubo estados no finitos ni fallos físicos. El test también verifica esos
+límites y la carga y construcción de la escena.
+
+Procedencia: base `c5b4349f3f65686aa482587fb6fe235de00de3c7` más estos cambios,
+perfil `test` sin features adicionales, el mismo equipo, toolchain y fork
+parcheado indicados en la investigación anterior. La huella
+`ebc1a1e42a2247cfc5ec860ab60d665bb1b1925b` corresponde a
+`git diff --binary HEAD -- crates\physics\src\lib.rs crates\scene\src\lib.rs crates\scene\tests\scene.rs schemas\scene.schema.json schemas\examples\polyhaven.scene.json | git hash-object --stdin`
+tras formatear el código. Los ajustes no garantizan precisión en otras alturas,
+velocidades, escenas o duraciones; no se ha medido su coste ni validado el
+resultado visual.
 
 ### Showcase de hito (TASK-039, 2026-11-30)
 
