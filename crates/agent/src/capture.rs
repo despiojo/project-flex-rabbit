@@ -79,10 +79,16 @@ pub fn live_required() -> ToolError {
 pub fn window_not_visible() -> ToolError {
     ToolError::new(
         "window_not_visible",
-        "the live window is minimized, hidden, zero-sized or reported occluded by the system; \
-         restore it and retry (physics was not advanced)",
+        format!(
+            "the live window is minimized, hidden, zero-sized or reported occluded by the system; \
+             restore it and retry{NOT_ADVANCED}"
+        ),
     )
 }
+
+/// Suffix of errors raised before any step; `media::step_interrupted` drops it
+/// once a recorded `sim_step` has already advanced physics.
+pub const NOT_ADVANCED: &str = " (physics was not advanced)";
 
 /// The capture waits for the GPU on the simulation thread; while running, that
 /// wait would be clamped and discarded as simulated time by the next frame.

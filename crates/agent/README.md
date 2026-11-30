@@ -188,7 +188,9 @@ debug; Windows 11 Pro 26300, Ryzen 9 5950X, RTX 4090 (Vulkan, NVIDIA
   (`window_not_visible`) tras unos 2 s y la grabación terminó en el paso 124,
   aunque la llamada indicaba que la física no había avanzado. No se investigó
   esa discrepancia del avance parcial. Repetir la grabación con la ventana
-  visible funcionó.
+  visible funcionó. Causa identificada después: el error de captura a mitad
+  de un `sim_step` grabado reutilizaba el mensaje «physics was not advanced»;
+  el contrato corregido se describe en *Capturas de hitos*.
 - No se midieron el rendimiento ni escenas con más de dos cuerpos en live.
 
 ## Evaluación de candidatos (`sim_evaluate`, AG-33)
@@ -451,7 +453,17 @@ visible, igual que `frame_capture`.
   `invalid_arguments`; sin grabación: `not_recording`.
 
 Solo se graban los pasos pedidos por el agente, no el juego en tiempo real.
-Si un tramo falla, los pasos anteriores de esa llamada ya se aplicaron. La
+Si un tramo o una captura falla a mitad de `sim_step`, los pasos ya aplicados
+se conservan (no hay rollback) y el error mantiene su código (`window_not_visible`,
+`capture_timeout`, `capture_failed`, `invalid_state`…) con `data`:
+`partial`, `steps_requested`, `steps_applied` (diferencia del reloj de
+física), `physics`, `recording` y, si existía, `cause_data`. Solo cuando
+`steps_applied` es 0 el mensaje dice que la física no avanzó. El fotograma
+pendiente no se pierde: `recording.frame_due` y `pending_steps` lo indican y
+el siguiente `sim_step` lo captura del estado actual antes de avanzar (si
+entre medias hubo reset o carga, refleja ese estado). `stop` intenta
+capturarlo; si no puede, `unfilmed_steps` informa de los pasos finales que
+no aparecen en el vídeo. La
 grabación vive en memoria y se pierde si la aplicación termina antes de
 `stop`. Un vídeo MP4 se obtiene fuera del motor, p. ej.
 `ffmpeg -i ruta.png -pix_fmt yuv420p ruta.mp4`. Medición en

@@ -422,6 +422,26 @@ impl App {
                 Ok(status)
             }
             RecordRequest::Stop => {
+                if self
+                    .recorder
+                    .as_ref()
+                    .ok_or_else(media::not_recording)?
+                    .frame_due()
+                {
+                    let recorder = self.recorder.as_ref().expect("active recorder");
+                    if !recorder.is_full() {
+                        let size = recorder.size();
+                        // Best effort: if the window is not visible the steps are
+                        // reported as `unfilmed_steps` instead of blocking stop.
+                        if let Ok((output, _, _)) = self.render_offscreen(|_| Ok(size), false) {
+                            let _ = self
+                                .recorder
+                                .as_mut()
+                                .expect("active recorder")
+                                .push(&output.rgba);
+                        }
+                    }
+                }
                 let recorder = self.recorder.take().ok_or_else(media::not_recording)?;
                 let (steps, _) = self.scene.as_ref().map_or((0, 0.0), |s| s.physics_clock());
                 let result = recorder.finish(steps)?;
@@ -459,29 +479,25 @@ impl App {
 
     #[cfg(windows)]
     fn step_and_film(&mut self, steps: u32) -> Result<serde_json::Value, flex_agent::ToolError> {
-        let mut remaining = steps;
+        let before = self.scene.as_ref().map(|scene| scene.physics_clock().0);
         let mut last = None;
-        while remaining > 0 {
-            let recorder = self.recorder.as_ref().expect("active recorder");
-            let chunk = remaining.min(recorder.steps_until_frame());
-            let scene = self.scene.as_mut().ok_or_else(|| {
-                flex_agent::ToolError::new("live_unavailable", "physical scene is not initialized")
-            })?;
-            last = Some(scene.apply_agent(
-                "sim_step",
-                serde_json::json!({ "steps": chunk }),
-                Instant::now(),
-            )?);
-            remaining -= chunk;
-            let recorder = self.recorder.as_mut().expect("active recorder");
-            if recorder.advanced(chunk) && !recorder.is_full() {
-                let size = recorder.size();
-                let (output, _, _) = self.render_offscreen(|_| Ok(size), false)?;
-                self.recorder
-                    .as_mut()
-                    .expect("active recorder")
-                    .push(&output.rgba)?;
-            }
+        if let Err(cause) = self.film_steps(steps, &mut last) {
+            let applied = match (before, self.scene.as_ref()) {
+                (Some(before), Some(scene)) => scene.physics_clock().0.saturating_sub(before),
+                _ => 0,
+            };
+            let physics = if self.scene.is_some() {
+                self.physics_json()
+            } else {
+                serde_json::Value::Null
+            };
+            let recording = self
+                .recorder
+                .as_ref()
+                .map_or(serde_json::Value::Null, |r| r.status());
+            return Err(flex_agent::media::step_interrupted(
+                cause, steps, applied, physics, recording,
+            ));
         }
         let mut result = last.expect("at least one step");
         if let Some(object) = result.as_object_mut() {
@@ -491,6 +507,50 @@ impl App {
             );
         }
         Ok(result)
+    }
+
+    /// Captures a frame left due by an earlier failed capture before advancing,
+    /// so its steps stay in the video; then steps in chunks up to each frame.
+    #[cfg(windows)]
+    fn film_steps(
+        &mut self,
+        steps: u32,
+        last: &mut Option<serde_json::Value>,
+    ) -> Result<(), flex_agent::ToolError> {
+        let mut remaining = steps;
+        loop {
+            let recorder = self.recorder.as_ref().expect("active recorder");
+            if recorder.frame_due() && !recorder.is_full() {
+                let size = recorder.size();
+                let (output, _, _) = self.render_offscreen(|_| Ok(size), false)?;
+                self.recorder
+                    .as_mut()
+                    .expect("active recorder")
+                    .push(&output.rgba)?;
+            }
+            if remaining == 0 {
+                return Ok(());
+            }
+            let recorder = self.recorder.as_ref().expect("active recorder");
+            let chunk = if recorder.is_full() {
+                remaining
+            } else {
+                remaining.min(recorder.steps_until_frame())
+            };
+            let scene = self.scene.as_mut().ok_or_else(|| {
+                flex_agent::ToolError::new("live_unavailable", "physical scene is not initialized")
+            })?;
+            *last = Some(scene.apply_agent(
+                "sim_step",
+                serde_json::json!({ "steps": chunk }),
+                Instant::now(),
+            )?);
+            remaining -= chunk;
+            self.recorder
+                .as_mut()
+                .expect("active recorder")
+                .advanced(chunk);
+        }
     }
 
     /// Read-only AG-12 capture of the current interpolated scene; never advances physics.
