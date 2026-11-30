@@ -32,8 +32,9 @@ conservadas. La escena opt-in `schemas\examples\polyhaven.scene.json` incluye
 pato, caja y plataformas con materiales e iluminación direccional más
 ambiente; no cambia el arranque. Las escenas que omiten `lighting` conservan
 el render anterior. Los límites físicos medidos están en el README de
-`crates/scene`. TASK-036–038 están pendientes de compilación, validación
-Vulkan y captura visual.
+`crates/scene`. TASK-036 y 037 compilan y pasan sus pruebas;
+la captura Vulkan está en el álbum. Falta la prueba Vulkan automática de
+TASK-038.
 
 Los plugins nativos con capacidades declaradas se definen en
 [`crates/plugin-api`](crates/plugin-api/README.md). Su host está disponible

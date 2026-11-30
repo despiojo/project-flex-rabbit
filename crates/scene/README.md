@@ -1,7 +1,13 @@
 # flex-scene
 
-> TASK-036–038 están pendientes de compilación y validación. La comparación
-> Vulkan y la captura del álbum siguen pendientes; no hay resultados medidos.
+> TASK-036–038, 2026-11-30: 29 pruebas ok y raíz 53 ok (5 live ignoradas).
+> Comparación live manual en Vulkan (binario debug, 1280×720, paso 0 en pausa
+> tras `sim_reset`) de `polyhaven.scene.json` con y sin `lighting`: 16.686
+> píxeles difieren en ≥8/255 en algún canal; el estado físico no cambió.
+> Captura en `docs\album\2026-11-30-task-038-polyhaven-lit.png`. Con
+> iluminación, cada llamada por la pipe tardó 3–6 s mientras se compilaba en
+> paralelo; no se midió rendimiento. Falta la prueba Vulkan automática de
+> TEST-013 (tablero UV, texturizado/sin textura y luz on/off).
 
 Formato declarativo de escena (AG-20). Un archivo `*.scene.json` describe el
 mundo, el suelo, las cajas, las plataformas y las uniones, y se convierte de forma explícita
