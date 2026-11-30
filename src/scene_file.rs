@@ -20,6 +20,8 @@ pub struct Options {
     pub renderer_probe: bool,
     pub tools: bool,
     pub plugin_demo_gravity: bool,
+    pub plugin_demo_balance_damper: bool,
+    pub trace: Option<PathBuf>,
 }
 
 impl Options {
@@ -63,6 +65,17 @@ impl Options {
                 options.tools = true;
             } else if arg == "--plugin-demo-gravity" {
                 options.plugin_demo_gravity = true;
+            } else if arg == "--plugin-demo-balance-damper" {
+                options.plugin_demo_balance_damper = true;
+            } else if arg == "--trace" {
+                if options.trace.is_some() {
+                    return Err("--trace duplicado".into());
+                }
+                let path = args.next().ok_or("--trace requiere una ruta")?;
+                if path.is_empty() || path.to_string_lossy().starts_with("--") {
+                    return Err("--trace requiere una ruta".into());
+                }
+                options.trace = Some(path.into());
             }
         }
         if options.watch_scene && options.scene.is_none() {
@@ -79,10 +92,12 @@ impl Options {
             && (options.scene.is_some()
                 || options.campaign.is_some()
                 || options.agent_pipe.is_some()
-                || options.plugin_demo_gravity)
+                || options.plugin_demo_gravity
+                || options.plugin_demo_balance_damper
+                || options.trace.is_some())
         {
             return Err(
-                "--renderer-probe es incompatible con --scene, --campaign, --agent-pipe y --plugin-demo-gravity".into(),
+                "--renderer-probe es incompatible con --scene, --campaign, --agent-pipe, --plugin-demo-* y --trace".into(),
             );
         }
         Ok(options)
@@ -229,6 +244,10 @@ mod tests {
         let default = options(&[]).unwrap();
         assert!(default.scene.is_none() && default.campaign.is_none() && !default.watch_scene);
         assert!(!default.plugin_demo_gravity);
+        assert!(!default.plugin_demo_balance_damper && default.trace.is_none());
+        let views = options(&["--plugin-demo-balance-damper", "--trace", "t.json"]).unwrap();
+        assert!(views.plugin_demo_balance_damper);
+        assert_eq!(views.trace.unwrap(), PathBuf::from("t.json"));
         let enabled = options(&["--watch-scene", "--scene", "my scene.json", "--tools"]).unwrap();
         assert_eq!(enabled.scene.unwrap(), PathBuf::from("my scene.json"));
         assert!(enabled.watch_scene && enabled.tools);
@@ -248,6 +267,11 @@ mod tests {
             vec!["--scene", "a", "--renderer-probe"],
             vec!["--agent-pipe", "a", "--renderer-probe"],
             vec!["--plugin-demo-gravity", "--renderer-probe"],
+            vec!["--plugin-demo-balance-damper", "--renderer-probe"],
+            vec!["--trace", "t.json", "--renderer-probe"],
+            vec!["--trace"],
+            vec!["--trace", "--tools"],
+            vec!["--trace", "a", "--trace", "b"],
             vec!["--campaign"],
             vec!["--campaign", "--tools"],
             vec!["--campaign", "a", "--campaign", "b"],

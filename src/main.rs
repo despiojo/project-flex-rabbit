@@ -4,6 +4,22 @@ mod pacing;
 mod render;
 mod scene;
 mod scene_file;
+mod trace;
+
+/// AG-32 example controller, shared verbatim with its headless evaluation.
+#[allow(dead_code)]
+#[path = "../crates/plugin-api/examples/balance_damper.rs"]
+mod balance_damper;
+
+/// Opt-in `--plugin-demo-balance-damper`: the evaluated damper (deadband 0.02 rad,
+/// active damping 80) on the first scenario box.
+fn balance_damper_demo() -> balance_damper::BalanceDamper {
+    balance_damper::BalanceDamper::new(
+        flex_physics::BoxId::from_index(0),
+        balance_damper::DEADBAND,
+        80.0,
+    )
+}
 
 use std::{
     sync::Arc,
@@ -1307,12 +1323,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let mut plugins: Vec<Box<dyn flex_plugin_api::Plugin>> = Vec::new();
     if options.plugin_demo_gravity {
+        plugins.push(Box::new(flex_agent::DemoGravityPlugin));
+        eprintln!("Plugin nativo activado: examples.gravity");
+    }
+    if options.plugin_demo_balance_damper {
+        plugins.push(Box::new(balance_damper_demo()));
+        eprintln!("Plugin nativo activado: examples.balance-damper (caja 0)");
+    }
+    if !plugins.is_empty() {
         scene
             .as_mut()
-            .ok_or("--plugin-demo-gravity requiere física")?
-            .enable_plugins(vec![Box::new(flex_agent::DemoGravityPlugin)])?;
-        eprintln!("Plugin nativo activado: examples.gravity");
+            .ok_or("--plugin-demo-* requiere física")?
+            .enable_plugins(plugins)?;
+    }
+    if let Some(path) = options.trace {
+        let trace = trace::Trace::load(&path)?;
+        eprintln!(
+            "Traza activada: {} ({} fotogramas)",
+            path.display(),
+            trace.frame_count()
+        );
+        scene
+            .as_mut()
+            .ok_or("--trace requiere física")?
+            .set_trace(trace);
     }
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);

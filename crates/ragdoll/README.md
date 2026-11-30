@@ -232,6 +232,18 @@ Para repetir el barrido opt-in:
 cargo +1.99.1-x86_64-pc-windows-msvc run -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml --quiet -- --shoulder-sweep
 ```
 
+Para el álbum, `--shoulder-sweep-trace PATH` escribe (sin sobrescribir) una
+traza `flex-trace` de la ejecución con alcance e impulso de `run_trial`, semilla
+24301, para los nueve pares de ganancias en una rejilla 3×3 (columnas de
+rigidez, filas de amortiguación), 601 fotogramas. Solo lee `state()`; una
+prueba comprueba que tras 600 pasos el estado coincide con el del calendario
+de `run_trial`. La aplicación la reproduce con `--trace` (ver
+`crates\agent\README.md`); es una reproducción, no una simulación live:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml --quiet -- --shoulder-sweep-trace target\traces\task-018-shoulder-sweep.trace.json
+```
+
 La salida CSV contiene una fila por par de ganancias y semilla: 27 filas,
 cada una calculada a partir de las tres ejecuciones emparejadas. El ángulo del
 hombro es la norma de su vector de rotación relativo, no un ángulo de Euler.

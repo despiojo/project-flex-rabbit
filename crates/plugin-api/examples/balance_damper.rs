@@ -41,7 +41,6 @@ pub struct BalanceDamper {
     /// Angular damping applied while tipping away from upright.
     pub active_damping: f32,
     base: Option<BoxProperties>,
-    engaged: bool,
 }
 
 impl BalanceDamper {
@@ -51,7 +50,6 @@ impl BalanceDamper {
             deadband,
             active_damping,
             base: None,
-            engaged: false,
         }
     }
 }
@@ -76,15 +74,16 @@ impl Plugin for BalanceDamper {
         let state = ctx.world().box_state(self.body)?;
         let tilt = tilt_z(state.pose.rotation);
         let tipping = tilt.abs() > self.deadband && tilt * state.angular_velocity[2] > 0.0;
-        if tipping == self.engaged {
-            return Ok(());
-        }
-        self.engaged = tipping;
         let angular_damping = if tipping {
             self.active_damping
         } else {
             base.angular_damping
         };
+        // The engaged state is read back from the world rather than cached, so a
+        // world reset (live `sim_reset`) cannot leave it stale.
+        if ctx.world().box_properties(self.body)?.angular_damping == angular_damping {
+            return Ok(());
+        }
         ctx.submit(PluginCommand::SetBoxProperties {
             id: self.body,
             properties: BoxProperties {

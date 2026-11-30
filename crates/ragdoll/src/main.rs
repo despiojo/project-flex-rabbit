@@ -1,7 +1,7 @@
 use flex_ragdoll_experiment::spatial::{
     SpatialExperiment, default_scenario, final_position_drift as spatial_drift,
 };
-use flex_ragdoll_experiment::tuning::run_shoulder_sweep;
+use flex_ragdoll_experiment::tuning::{run_shoulder_sweep, shoulder_sweep_trace};
 use flex_ragdoll_experiment::{Experiment, SEED, STEPS, final_position_drift};
 
 fn main() -> Result<(), String> {
@@ -9,8 +9,25 @@ fn main() -> Result<(), String> {
     if args.len() == 1 && args[0] == "--shoulder-sweep" {
         return run_shoulder_sweep();
     }
+    if args.len() == 2 && args[0] == "--shoulder-sweep-trace" {
+        use std::io::Write;
+        let trace = shoulder_sweep_trace()?;
+        // Never overwrite an existing trace.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&args[1])
+            .map_err(|e| format!("{}: {e}", args[1]))?;
+        file.write_all(trace.as_bytes())
+            .map_err(|e| e.to_string())?;
+        println!("trace -> {}", args[1]);
+        return Ok(());
+    }
     if !args.is_empty() {
-        return Err("usage: flex-ragdoll-experiment [--shoulder-sweep]".into());
+        return Err(
+            "usage: flex-ragdoll-experiment [--shoulder-sweep | --shoulder-sweep-trace PATH]"
+                .into(),
+        );
     }
     let first = Experiment::new(SEED).run(STEPS)?;
     let second = Experiment::new(SEED).run(STEPS)?;

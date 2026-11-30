@@ -1,0 +1,24 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "balance-damper",
+  "seed": 0,
+  "world": { "gravity": [0, -9.81, 0], "solver_iterations": 8 },
+  "floor": { "half_extents": [20, 0.5, 20], "friction": 0.5, "restitution": 0 },
+  "bodies": [
+    {
+      "id": "damped",
+      "shape": { "type": "box", "half_extents": [0.2, 0.8, 0.2] },
+      "center": [-2.5, 0.8, 0],
+      "linear_velocity": [-1.6, 0.4, 0],
+      "angular_velocity_z": 2.0
+    },
+    {
+      "id": "baseline",
+      "shape": { "type": "box", "half_extents": [0.2, 0.8, 0.2] },
+      "center": [2.5, 0.8, 0],
+      "linear_velocity": [-1.6, 0.4, 0],
+      "angular_velocity_z": 2.0
+    }
+  ]
+}

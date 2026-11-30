@@ -46,6 +46,8 @@ pub struct PhysicalScene {
     gameplay_outcome: Option<flex_scene::Outcome>,
     scene_error_report: Option<String>,
     declarative_floor: bool,
+    /// Opt-in `--trace` replay drawn on top of the world; never touches physics.
+    trace: Option<crate::trace::Trace>,
 }
 
 impl PhysicalScene {
@@ -91,7 +93,16 @@ impl PhysicalScene {
             gameplay_outcome: None,
             scene_error_report: None,
             declarative_floor: false,
+            trace: None,
         })
+    }
+
+    pub fn set_trace(&mut self, trace: crate::trace::Trace) {
+        self.trace = Some(trace);
+    }
+
+    fn trace_steps(&self) -> u64 {
+        self.simulation.diagnostics().steps
     }
 
     /// Starts trusted, statically linked plugins against the current world.
@@ -853,6 +864,9 @@ impl PhysicalScene {
 
     pub fn debug_lines(&self) -> Result<Vec<DebugLine>, String> {
         let mut lines = Vec::new();
+        if let Some(trace) = &self.trace {
+            lines.extend_from_slice(trace.lines(self.trace_steps()));
+        }
         if let Some(gameplay) = self
             .active_scene_document
             .as_ref()
@@ -1040,6 +1054,9 @@ impl PhysicalScene {
                         .flatten(),
                 }),
         );
+        if let Some(trace) = &self.trace {
+            poses.extend_from_slice(trace.boxes(self.trace_steps()));
+        }
         Ok(poses)
     }
 
@@ -2989,5 +3006,87 @@ mod tests {
         let direction = Vec3::from_array(lines[0].end) - Vec3::from_array(lines[0].start);
         assert!(direction.x.abs() < 1e-5);
         assert!((direction.y - 0.3).abs() < 1e-5);
+    }
+
+    fn example_scene(file: &str) -> PhysicalScene {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("schemas/examples")
+            .join(file);
+        let (_, parsed) = crate::scene_file::SceneFile::open(path.clone(), Instant::now());
+        let mut scene = PhysicalScene::new().unwrap();
+        assert!(scene.load_file_result(&path, parsed, Instant::now()));
+        scene.set_paused(true, Instant::now());
+        scene
+    }
+
+    fn balance_scene() -> PhysicalScene {
+        let mut scene = example_scene("balance-damper.scene.json");
+        scene
+            .enable_plugins(vec![Box::new(crate::balance_damper_demo())])
+            .unwrap();
+        scene
+    }
+
+    fn body_poses(scene: &PhysicalScene) -> Vec<flex_physics::Pose> {
+        scene
+            .simulation
+            .box_ids()
+            .map(|id| scene.simulation.box_state(id).unwrap().pose)
+            .collect()
+    }
+
+    #[test]
+    fn balance_damper_demo_saves_only_the_damped_box_and_survives_reset() {
+        use crate::balance_damper::{STEPS, critical_tilt, tilt_z};
+        let mut fresh = balance_scene();
+        for _ in 0..STEPS {
+            fresh.single_step().unwrap();
+        }
+        let tilts: Vec<f32> = body_poses(&fresh)
+            .iter()
+            .map(|pose| tilt_z(pose.rotation).abs())
+            .collect();
+        assert!(tilts[0] < critical_tilt(), "damped box toppled: {tilts:?}");
+        assert!(tilts[1] > critical_tilt(), "baseline stayed up: {tilts:?}");
+
+        // Reset after the damper engaged mid-tip must replay the same run.
+        let mut reset = balance_scene();
+        for _ in 0..40 {
+            reset.single_step().unwrap();
+        }
+        reset.reset(Instant::now()).unwrap();
+        for _ in 0..STEPS {
+            reset.single_step().unwrap();
+        }
+        assert_eq!(body_poses(&reset), body_poses(&fresh));
+    }
+
+    #[test]
+    fn trace_replay_follows_steps_without_touching_physics() {
+        let trace = r#"{"format":"flex-trace","version":1,"frames":[
+            {"boxes":[{"center":[0,3,0],"half_extents":[0.1,0.1,0.1],"color":[1,0,0,1]}]},
+            {"lines":[{"color":[1,1,1,1],"segments":[[0,0,0,1,1,0]]}]}
+        ]}"#;
+        let mut plain = example_scene("default.scene.json");
+        let mut traced = example_scene("default.scene.json");
+        traced.set_trace(crate::trace::Trace::parse(trace.as_bytes()).unwrap());
+        let base_lines = plain.debug_lines().unwrap().len();
+        assert_eq!(
+            traced.poses().unwrap().len(),
+            plain.poses().unwrap().len() + 1
+        );
+        assert_eq!(traced.debug_lines().unwrap().len(), base_lines);
+        for _ in 0..30 {
+            plain.single_step().unwrap();
+            traced.single_step().unwrap();
+        }
+        assert_eq!(traced.poses().unwrap().len(), plain.poses().unwrap().len());
+        assert_eq!(traced.debug_lines().unwrap().len(), base_lines + 1);
+        assert_eq!(body_poses(&traced), body_poses(&plain));
+        traced.reset(Instant::now()).unwrap();
+        assert_eq!(
+            traced.poses().unwrap().len(),
+            plain.poses().unwrap().len() + 1
+        );
     }
 }

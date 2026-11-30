@@ -287,8 +287,24 @@ Las 15 pruebas del crate pasaron (debug) y el binario release se ejecutó dos
 veces con resultados idénticos en estos escenarios. La sincronización de
 tiempos del benchmark no forma parte de esta medición.
 
-La evidencia visual del álbum está pendiente: este experimento headless no
-está expuesto en la ventana live del motor.
+### Trazas visuales para el álbum — 2026-11-30
+
+El experimento sigue sin estar en la ventana live. `examples\trace.rs` repite
+el impacto rígido (con y sin control Z) y el de fragmentos unidos (0,4 m/s con
+umbral, 6 m/s con y sin umbral) mediante `measure_rigid_impact_observed` y
+`measure_bonded_impact_observed`, que solo leen el mundo antes del primer paso
+y tras cada paso; una prueba comprueba que las mediciones coinciden con las de
+las funciones sin observador. Escribe dos trazas `flex-trace` (181 y 241
+fotogramas) sin sobrescribir ficheros:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked --manifest-path crates\deformables\Cargo.toml --example trace -- target\traces
+```
+
+La aplicación las reproduce con `--trace` (ver `crates\agent\README.md`). La
+vista lateral oculta Z, por lo que la traza del impacto añade un panel cenital
+XZ. Las capturas del [álbum](../../docs/album/README.md) son reproducciones de
+estos datos, no simulación live.
 
 ### TEST-010: destrucción general y fluidos
 

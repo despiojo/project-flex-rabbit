@@ -117,5 +117,20 @@ arbitrarias, fuerza hidrostática ni torque; tampoco adaptación del contrato
 TASK-025, rollback, concurrencia ni integración con el render. El coste entre
 partículas es cuadrático. Las conclusiones solo corresponden a esta muestra.
 
-No existe una vista integrada para grabar el comportamiento de este crate:
-evidencia visual del hito pendiente, sin captura inventada.
+## Traza visual para el álbum — 2026-11-30
+
+No existe una vista live de este crate. `examples\trace.rs` ejecuta las dos
+variantes y, con los accesores de solo lectura `particle_positions` y
+`body_translation`, escribe una traza `flex-trace` (control a la izquierda,
+acoplado a la derecha; un fotograma por cada 4 pasos de 1/240 s, 601
+fotogramas) sin sobrescribir ficheros. Al terminar imprime las mediciones, que
+coincidieron con las de este README (salida del recipiente en el paso 466,
+error de momento acoplado 6,675835e-6 kg·m/s):
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked --manifest-path crates\fluids\Cargo.toml --example trace -- target\traces\task-024-fluid.trace.json
+```
+
+La aplicación la reproduce con `--trace` (ver `crates\agent\README.md`); la
+captura del [álbum](../../docs/album/README.md) es esa reproducción, no una
+integración con el render ni una simulación live.
