@@ -105,6 +105,89 @@ fn errors(doc: &Value) -> Vec<(ErrorCode, String)> {
 }
 
 #[test]
+fn lighting_round_trips_without_changing_physics() {
+    let legacy = scene(json!({ "bodies": [{ "id": "box", "center": [0, 2, 0] }] }));
+    let lighting = json!({
+        "directional": { "direction": [1, -2, -3], "color": [1, 0.5, 0.25], "intensity": 2 },
+        "ambient": { "color": [0.2, 0.3, 0.4], "intensity": 0.6 }
+    });
+    let mut lit = legacy.clone();
+    lit["lighting"] = lighting.clone();
+    assert!(schema_accepts(&lit));
+    let legacy = parse(legacy.to_string().as_bytes()).unwrap();
+    let lit = parse(lit.to_string().as_bytes()).unwrap();
+    assert!(legacy.lighting().is_none());
+    let serialized = serde_json::to_vec(lit.lighting().unwrap()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<flex_scene::Lighting>(&serialized).unwrap(),
+        *lit.lighting().unwrap()
+    );
+    assert_eq!(legacy.to_physics(), lit.to_physics());
+    let mut before = legacy.build().unwrap();
+    let mut after = lit.build().unwrap();
+    before.set_paused(true);
+    after.set_paused(true);
+    assert_eq!(
+        before.box_state(BoxId::from_index(0)).unwrap(),
+        after.box_state(BoxId::from_index(0)).unwrap()
+    );
+}
+
+#[test]
+fn lighting_rejects_zero_directions_and_invalid_components_with_paths() {
+    let valid = json!({
+        "directional": { "direction": [1, -2, -3], "color": [1, 1, 1], "intensity": 2 },
+        "ambient": { "color": [0.2, 0.3, 0.4], "intensity": 0.6 }
+    });
+    for (pointer, value, path) in [
+        (
+            "/directional/direction",
+            json!([0, 0, 0]),
+            "/lighting/directional/direction",
+        ),
+        (
+            "/directional/direction",
+            json!([1e39, 0, 0]),
+            "/lighting/directional/direction",
+        ),
+        (
+            "/directional/color",
+            json!([1, -0.1, 1]),
+            "/lighting/directional/color",
+        ),
+        (
+            "/directional/intensity",
+            json!(-1),
+            "/lighting/directional/intensity",
+        ),
+        (
+            "/ambient/color",
+            json!([1e39, 1, 1]),
+            "/lighting/ambient/color",
+        ),
+        (
+            "/ambient/intensity",
+            json!(-0.1),
+            "/lighting/ambient/intensity",
+        ),
+        (
+            "/ambient/intensity",
+            json!(1e39),
+            "/lighting/ambient/intensity",
+        ),
+    ] {
+        let mut lighting = valid.clone();
+        *lighting.pointer_mut(pointer).unwrap() = value;
+        let document = scene(json!({ "lighting": lighting }));
+        assert!(errors(&document).contains(&(ErrorCode::InvalidValue, path.to_owned())));
+        assert!(!schema_accepts(&document));
+    }
+    let document = scene(json!({ "lighting": null }));
+    assert!(!schema_accepts(&document));
+    assert_eq!(errors(&document)[0].0, ErrorCode::InvalidJson);
+}
+
+#[test]
 fn scene_retains_model_render_data_without_changing_physics_geometry() {
     let source = scene(json!({
         "meshes": [{
@@ -134,6 +217,7 @@ fn scene_retains_model_render_data_without_changing_physics_geometry() {
                     occlusion_texture: None,
                     emissive_texture: None,
                 }),
+                textures: Default::default(),
             }],
         }],
     };

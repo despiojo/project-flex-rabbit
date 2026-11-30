@@ -41,7 +41,8 @@ el centro del jugador y no barre el trayecto entre pasos.
   tabla (TASK-034), con procedencia, texturas conservadas y captura Vulkan.
 - [x] TASK-035 conserva por primitiva normales, UV0, tangentes y materiales
   glTF, sin alterar la geometría física; los datos llegan a las poses de
-  render. Imágenes, shading e iluminación siguen pendientes (TASK-036–038).
+  render. TASK-036–037 añaden texturas PNG/JPEG, shading metallic-roughness
+  e iluminación opt-in (2026-11-30).
 - [x] TASK-039 reúne importación glTF, bisagras, control de jugador, rebote y
   meta en `showcase.scene.json`; pasan las pruebas headless y la ruta real
   Vulkan alcanza la meta en 236 pasos. El APNG está en el
@@ -54,8 +55,9 @@ el centro del jugador y no barre el trayecto entre pasos.
   `soft_ccd_prediction`, también al añadirla con `sim_add_box`.
 - [ ] Capturar en live la caída Poly Haven con estos ajustes; la regresión
   de precisión solo se ha validado headless.
-- [ ] Cargar texturas glTF y añadir shading metallic-roughness e iluminación
-  direccional más ambiente (TASK-036–038, fase 9 del plan).
+- [x] TASK-036–038: texturas glTF, shading metallic-roughness y luz
+  direccional más ambiente opt-in; la prueba Vulkan de TEST-013 pasa y hay
+  captura en el álbum.
 - [ ] Completar la aceptación visual y verificar el resultado del recorrido
   actualizado en live.
 - [ ] Completar la aceptación live de la campaña: se ejecutó en Vulkan y la
@@ -307,10 +309,12 @@ no ejecuta contenido descargado y rechaza directorios existentes. La escena
 ni MCP. Conservar texturas no significa que el renderer ya las muestre.
 
 TASK-035 ya conserva materiales por primitiva, normales, UV0 y tangentes en
-los datos de render sin cambiar la física. Siguen pendientes la carga PNG/JPEG,
-los mapas PBR y una luz direccional con relleno ambiente configurable
-(TASK-036–038). Se mantendrá la apariencia de escenas anteriores cuando no
-declaren iluminación. Sombras, HDRI/IBL, transparencia y múltiples luces
+los datos de render sin cambiar la física. TASK-036–037 añaden la carga PNG/JPEG, los
+mapas PBR y una luz direccional con relleno ambiente configurable. Las escenas
+sin `lighting` conservan su apariencia. Una comparación live manual de la
+escena Poly Haven con y sin luz difiere en 16.686 píxeles sin cambiar la
+física. La prueba Vulkan de TEST-013 pasa (textura, luz y canales ARM por
+encima de 14.000 píxeles distintos de 230.400). Sombras, HDRI/IBL, transparencia y múltiples luces
 quedan fuera del primer conjunto. Los cambios serán solo de render: no
 alterarán colisiones, control ni pasos físicos.
 

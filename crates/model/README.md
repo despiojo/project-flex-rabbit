@@ -1,9 +1,13 @@
 # flex-model
 
+> Validado el 2026-11-30: 29 pruebas ok y 1 ignorada (`-j 1`,
+> `--test-threads=1`). La prueba Vulkan de TASK-038 y las
+> medidas están en `crates\scene\README.md`.
+
 Importa modelos exportados desde Blender como glTF 2.0 y conserva por separado
 la geometría de triángulos para física y los atributos/materiales por primitiva
-para render. Solo depende de `serde` y `serde_json`; el decodificador base64
-de las URI `data:` es propio.
+para render. Usa `serde`, `serde_json` e `image` con las features PNG y JPEG;
+el decodificador base64 de las URI `data:` es propio.
 
 ## Exportar desde Blender
 
@@ -49,23 +53,34 @@ que **no se aplica ninguna conversión de ejes**.
   (N = posición en `Model::meshes`).
 - Factores glTF base-color, metallic, roughness y emissive con sus defaults,
   además de referencias de textura para base-color, metallic-roughness,
-  normales, oclusión y emissive. Los índices se validan, pero las imágenes,
-  samplers y la carga GPU aún no se procesan.
+  normales, oclusión y emissive. Se decodifican imágenes PNG y JPEG desde
+  archivos relativos, URI `data:` base64 o `bufferView` de GLB; el MIME de un
+  `bufferView` es obligatorio. Una imagen declarada que falte, esté corrupta,
+  tenga MIME incompatible o no sea PNG/JPEG produce un error explícito.
+  Los samplers conservan wrap y filtros glTF, incluidos los modos con mipmaps.
+  Los índices de textura y la selección UV0 se validan; se comparte la imagen
+  decodificada entre primitivas y texturas que la referencian.
 - Solo se acepta `alphaMode: "OPAQUE"`; `MASK` y `BLEND` devuelven un error
   explícito porque todavía no hay renderizado de transparencia.
-- `extensionsRequired` solo se acepta si son extensiones que afectan a datos
-  ignorados (`KHR_materials_*`, `KHR_texture_*`, `EXT_texture_*`,
-  `KHR_lights_punctual`); las extensiones no requeridas se ignoran.
+- Cualquier `extensionsRequired` se rechaza explícitamente; las extensiones no
+  requeridas se ignoran, incluidas las de materiales y transformación de UV.
 
 ## Límites
 
 - Se ignoran colores de vértice, *skins*, animaciones, *morph targets* y
-  cámaras. La selección de UV distinta de UV0 aún no se procesa.
+  cámaras. Una textura que solicite coordenadas distintas de UV0 se rechaza.
+- Los tangentes generados acumulan derivadas por triángulo; no implementan
+  MikkTSpace, así que un mapa normal horneado con ese estándar puede diferir.
 - No se soportan Draco (`KHR_draco_mesh_compression`), meshopt
   (`EXT_meshopt_compression`), cuantización (`KHR_mesh_quantization`,
   posiciones normalizadas o no `FLOAT`), accessors *sparse* ni primitivas de
   puntos o líneas.
 - Tamaño máximo por fichero y por buffer: `MAX_MODEL_BYTES` (64 MiB).
+- Por modelo: 32 imágenes, 256 texturas y 256 samplers; ancho y alto de
+  imagen ≤4096 píxeles y ≤256 MiB en RGBA8 decodificado acumulado. El
+  decodificador tiene un objetivo de asignación de 128 MiB por imagen:
+  `image::Limits::max_alloc` es de mejor esfuerzo, no un límite estricto
+  para todas las asignaciones internas.
 - Por `Mesh`: `MAX_VERTICES` (65 536) vértices y `MAX_TRIANGLES` (131 072)
   triángulos. Por modelo completo: 16 veces esos valores.
 - Profundidad máxima de la jerarquía: 64. Un nodo alcanzable dos veces (ciclo
@@ -82,17 +97,20 @@ let cube = model.mesh("Cube").expect("objeto Cube");
 let (min, max) = cube.bounds().unwrap();
 let all = model.merged("escena")?; // todas las mallas en una sola
 
-// Desde memoria, resolviendo buffers externos con un cargador propio:
+// Desde memoria, resolviendo buffers e imágenes externos con un cargador propio:
 let model = flex_model::parse(&bytes, &mut |uri| std::fs::read(uri).map_err(|e| e.to_string()))?;
 ```
 
 `Mesh::triangles` sigue siendo la geometría física; `Mesh::render_primitives`
 expone la geometría y los materiales visuales sin fusionar sus límites.
-`Material` guarda factores y referencias glTF, no bytes de imagen.
+`Material` guarda factores y referencias glTF; `RenderPrimitive::textures`
+comparte los píxeles RGBA8 y la configuración del sampler. El color codificado
+se interpreta como sRGB o lineal según el uso de cada mapa en el renderer.
 
-Constantes: `MAX_MODEL_BYTES`, `MAX_VERTICES`, `MAX_TRIANGLES`. Errores:
+Constantes: `MAX_MODEL_BYTES`, `MAX_VERTICES`, `MAX_TRIANGLES`,
+`MAX_IMAGE_DIMENSION`, `MAX_IMAGE_BYTES`, `MAX_IMAGES`, `MAX_TEXTURES`. Errores:
 `ModelError` (`TooLarge`, `InvalidGlb`, `InvalidJson`, `UnsupportedVersion`,
-`Unsupported`, `InvalidData`, `Buffer`, `LimitExceeded`, `NoMeshes`).
+`Unsupported`, `InvalidData`, `Buffer`, `Image`, `LimitExceeded`, `NoMeshes`).
 
 ## Tests
 

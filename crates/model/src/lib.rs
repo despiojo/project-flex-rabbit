@@ -11,8 +11,9 @@ use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Maximum size of the input file and of every buffer.
 pub const MAX_MODEL_BYTES: usize = 64 * 1024 * 1024;
@@ -20,6 +21,13 @@ pub const MAX_MODEL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_VERTICES: usize = 65_536;
 /// Maximum triangles per [`Mesh`].
 pub const MAX_TRIANGLES: usize = 131_072;
+/// Maximum width or height of a decoded texture.
+pub const MAX_IMAGE_DIMENSION: u32 = 4096;
+/// Maximum decoded RGBA8 bytes across all images of one model.
+pub const MAX_IMAGE_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum image and texture declarations per model.
+pub const MAX_IMAGES: usize = 32;
+pub const MAX_TEXTURES: usize = 256;
 
 // Whole-model caps so that many node instances of one large mesh cannot exhaust memory.
 const MAX_MODEL_VERTICES: usize = MAX_VERTICES * 16;
@@ -40,14 +48,6 @@ const UNSIGNED_INT: u32 = 5125;
 fn one() -> f32 {
     1.0
 }
-
-// Required extensions that only affect data this importer ignores.
-const IGNORABLE_EXTENSION_PREFIXES: &[&str] = &[
-    "KHR_materials_",
-    "KHR_texture_",
-    "EXT_texture_",
-    "KHR_lights_punctual",
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mesh {
@@ -72,6 +72,58 @@ pub struct RenderPrimitive {
     /// World-baked tangents; generated when UV0 is available.
     pub tangents: Option<Vec<[f32; 4]>>,
     pub material: Option<Material>,
+    /// Textures shared by every primitive imported from the same model.
+    pub textures: Arc<[Texture]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    /// Decoded RGBA8, in the encoded color space. Usage determines sRGB or linear sampling.
+    pub rgba8: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Texture {
+    pub image: Arc<Image>,
+    pub sampler: Sampler,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WrapMode {
+    ClampToEdge,
+    MirroredRepeat,
+    Repeat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FilterMode {
+    Nearest,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Sampler {
+    pub wrap_s: WrapMode,
+    pub wrap_t: WrapMode,
+    pub mag_filter: FilterMode,
+    pub min_filter: FilterMode,
+    pub mipmap_filter: FilterMode,
+    pub use_mipmaps: bool,
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        Self {
+            wrap_s: WrapMode::Repeat,
+            wrap_t: WrapMode::Repeat,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: FilterMode::Linear,
+            use_mipmaps: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -193,6 +245,8 @@ pub enum ModelError {
     InvalidData(String),
     /// An external buffer could not be loaded or a `data:` URI is malformed.
     Buffer(String),
+    /// A declared image could not be loaded or decoded.
+    Image(String),
     /// A mesh exceeds [`MAX_VERTICES`] or [`MAX_TRIANGLES`].
     LimitExceeded(String),
     /// The default scene has no node with a mesh.
@@ -211,6 +265,7 @@ impl fmt::Display for ModelError {
             Self::Unsupported(msg) => write!(f, "unsupported glTF feature: {msg}"),
             Self::InvalidData(msg) => write!(f, "invalid glTF data: {msg}"),
             Self::Buffer(msg) => write!(f, "buffer error: {msg}"),
+            Self::Image(msg) => write!(f, "image error: {msg}"),
             Self::LimitExceeded(msg) => write!(f, "limit exceeded: {msg}"),
             Self::NoMeshes => write!(f, "the default scene contains no meshes"),
         }
@@ -220,7 +275,7 @@ impl fmt::Display for ModelError {
 impl std::error::Error for ModelError {}
 
 /// Parses `.glb` (detected by the "glTF" magic) or `.gltf` JSON bytes.
-/// `load_uri` resolves relative external buffer URIs (not `data:`); it receives the percent-decoded uri string.
+/// `load_uri` resolves relative external buffer and image URIs (not `data:`); it receives the percent-decoded uri string.
 /// Absolute paths, drive letters, `..` segments and non-`data:` schemes are rejected before calling it.
 pub fn parse(
     bytes: &[u8],
@@ -244,16 +299,19 @@ pub fn parse(
     check_version(&root.asset.version)?;
     check_required_extensions(&root.extensions_required)?;
     let buffers = load_buffers(&root.buffers, bin, load_uri)?;
+    let images = load_images(&root.images, &root.buffer_views, &buffers, load_uri)?;
+    let textures = load_textures(&root.textures, &root.samplers, &images)?;
     Builder {
         root: &root,
         buffers: &buffers,
+        textures,
         total_vertices: 0,
         total_triangles: 0,
     }
     .build()
 }
 
-/// Reads a file (bounded to MAX_MODEL_BYTES+1 to detect excess), resolving external buffers relative to its directory.
+/// Reads a file (bounded to MAX_MODEL_BYTES+1 to detect excess), resolving external buffers and images relative to its directory.
 pub fn load_file(path: &Path) -> Result<Model, ModelError> {
     let bytes =
         read_bounded(path).map_err(|e| ModelError::Buffer(format!("{}: {e}", path.display())))?;
@@ -289,7 +347,9 @@ struct Root {
     #[serde(default)]
     textures: Vec<GltfTexture>,
     #[serde(default)]
-    images: Vec<serde_json::Value>,
+    images: Vec<GltfImage>,
+    #[serde(default)]
+    samplers: Vec<GltfSampler>,
     #[serde(default)]
     accessors: Vec<Accessor>,
     #[serde(default)]
@@ -396,6 +456,24 @@ struct GltfOcclusionTexture {
 #[serde(rename_all = "camelCase")]
 struct GltfTexture {
     source: Option<usize>,
+    sampler: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfImage {
+    uri: Option<String>,
+    buffer_view: Option<usize>,
+    mime_type: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GltfSampler {
+    mag_filter: Option<u32>,
+    min_filter: Option<u32>,
+    wrap_s: Option<u32>,
+    wrap_t: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -516,21 +594,12 @@ fn check_version(version: &str) -> Result<(), ModelError> {
 }
 
 fn check_required_extensions(required: &[String]) -> Result<(), ModelError> {
-    let unsupported: Vec<&str> = required
-        .iter()
-        .map(String::as_str)
-        .filter(|ext| {
-            !IGNORABLE_EXTENSION_PREFIXES
-                .iter()
-                .any(|prefix| ext.starts_with(prefix))
-        })
-        .collect();
-    if unsupported.is_empty() {
+    if required.is_empty() {
         Ok(())
     } else {
         Err(ModelError::Unsupported(format!(
             "required extensions {}",
-            unsupported.join(", ")
+            required.join(", ")
         )))
     }
 }
@@ -582,6 +651,226 @@ fn load_buffers<'a>(
         });
     }
     Ok(loaded)
+}
+
+fn image_format(mime: &str) -> Result<image::ImageFormat, ModelError> {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/png" => Ok(image::ImageFormat::Png),
+        "image/jpeg" => Ok(image::ImageFormat::Jpeg),
+        _ => Err(ModelError::Unsupported(format!("image MIME type '{mime}'"))),
+    }
+}
+
+fn load_images(
+    images: &[GltfImage],
+    views: &[BufferView],
+    buffers: &[Cow<'_, [u8]>],
+    load_uri: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<Vec<Arc<Image>>, ModelError> {
+    if images.len() > MAX_IMAGES {
+        return Err(ModelError::LimitExceeded(format!(
+            "model has more than {MAX_IMAGES} images"
+        )));
+    }
+    let mut total_bytes = 0_usize;
+    let mut result = Vec::with_capacity(images.len());
+    for (index, image) in images.iter().enumerate() {
+        let declared_format = image.mime_type.as_deref().map(image_format).transpose()?;
+        let (encoded, format) = match (&image.uri, image.buffer_view) {
+            (Some(uri), None)
+                if uri
+                    .get(..5)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("data:")) =>
+            {
+                let (header, payload) = uri[5..].split_once(',').ok_or_else(|| {
+                    ModelError::Image(format!("image {index}: data URI has no comma"))
+                })?;
+                let header = header.to_ascii_lowercase();
+                let mime = header.strip_suffix(";base64").ok_or_else(|| {
+                    ModelError::Image(format!("image {index}: data URI is not base64"))
+                })?;
+                let format = image_format(mime)?;
+                if declared_format.is_some_and(|declared| declared != format) {
+                    return Err(ModelError::Image(format!(
+                        "image {index}: conflicting MIME types"
+                    )));
+                }
+                let bytes = base64::decode(payload.as_bytes())
+                    .map_err(|error| ModelError::Image(format!("image {index}: {error}")))?;
+                (Cow::Owned(bytes), Some(format))
+            }
+            (Some(uri), None) => {
+                let path = resolve_relative_uri(uri)?;
+                let bytes = load_uri(&path).map_err(|error| {
+                    ModelError::Image(format!("image {index} '{path}': {error}"))
+                })?;
+                (Cow::Owned(bytes), declared_format)
+            }
+            (None, Some(view_index)) => {
+                let format = declared_format.ok_or_else(|| {
+                    ModelError::Image(format!("image {index}: bufferView requires mimeType"))
+                })?;
+                let view = views.get(view_index).ok_or_else(|| {
+                    invalid(format!(
+                        "image {index}: bufferView {view_index} out of range"
+                    ))
+                })?;
+                if view.byte_stride.is_some() {
+                    return Err(invalid(format!("image {index}: bufferView has byteStride")));
+                }
+                let buffer = buffers.get(view.buffer).ok_or_else(|| {
+                    invalid(format!(
+                        "image {index}: buffer {} out of range",
+                        view.buffer
+                    ))
+                })?;
+                let start = to_usize(view.byte_offset, "image byteOffset")?;
+                let length = to_usize(view.byte_length, "image byteLength")?;
+                let end = start
+                    .checked_add(length)
+                    .ok_or_else(|| invalid(format!("image {index}: bufferView length overflow")))?;
+                let bytes = buffer
+                    .get(start..end)
+                    .ok_or_else(|| invalid(format!("image {index}: bufferView exceeds buffer")))?;
+                (Cow::Borrowed(bytes), Some(format))
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "image {index}: specify exactly one of uri or bufferView"
+                )));
+            }
+        };
+        if encoded.len() > MAX_MODEL_BYTES {
+            return Err(ModelError::TooLarge);
+        }
+        let detected = image::guess_format(&encoded)
+            .map_err(|error| ModelError::Image(format!("image {index}: {error}")))?;
+        if !matches!(detected, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+            return Err(ModelError::Unsupported(format!(
+                "image {index}: format {detected:?}"
+            )));
+        }
+        if format.is_some_and(|format| format != detected) {
+            return Err(ModelError::Image(format!(
+                "image {index}: declared MIME type does not match image data"
+            )));
+        }
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+        limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        let mut dimensions = image::ImageReader::with_format(Cursor::new(&encoded), detected);
+        dimensions.limits(limits.clone());
+        let (width, height) = dimensions
+            .into_dimensions()
+            .map_err(|error| ModelError::Image(format!("image {index}: {error}")))?;
+        if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION
+        {
+            return Err(ModelError::LimitExceeded(format!(
+                "image {index}: dimensions {width}x{height} exceed {MAX_IMAGE_DIMENSION}"
+            )));
+        }
+        let decoded_bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| {
+                ModelError::LimitExceeded(format!("image {index}: dimensions overflow"))
+            })?;
+        total_bytes = total_bytes
+            .checked_add(decoded_bytes)
+            .filter(|&bytes| bytes <= MAX_IMAGE_BYTES)
+            .ok_or_else(|| {
+                ModelError::LimitExceeded(format!(
+                    "model images exceed {MAX_IMAGE_BYTES} decoded bytes"
+                ))
+            })?;
+        let mut reader = image::ImageReader::with_format(Cursor::new(&encoded), detected);
+        reader.limits(limits);
+        let pixels = reader
+            .decode()
+            .map_err(|error| ModelError::Image(format!("image {index}: {error}")))?
+            .into_rgba8()
+            .into_raw();
+        result.push(Arc::new(Image {
+            width,
+            height,
+            rgba8: pixels,
+        }));
+    }
+    Ok(result)
+}
+
+fn load_textures(
+    textures: &[GltfTexture],
+    samplers: &[GltfSampler],
+    images: &[Arc<Image>],
+) -> Result<Arc<[Texture]>, ModelError> {
+    if textures.len() > MAX_TEXTURES || samplers.len() > MAX_TEXTURES {
+        return Err(ModelError::LimitExceeded(format!(
+            "model has more than {MAX_TEXTURES} textures or samplers"
+        )));
+    }
+    let decode_wrap = |value| match value {
+        33071 => Ok(WrapMode::ClampToEdge),
+        33648 => Ok(WrapMode::MirroredRepeat),
+        10497 => Ok(WrapMode::Repeat),
+        _ => Err(ModelError::Unsupported(format!(
+            "sampler wrap mode {value}"
+        ))),
+    };
+    let decode_mag = |value| match value {
+        9728 => Ok(FilterMode::Nearest),
+        9729 => Ok(FilterMode::Linear),
+        _ => Err(ModelError::Unsupported(format!(
+            "sampler magnification filter {value}"
+        ))),
+    };
+    let decode_min = |value| match value {
+        9728 => Ok((FilterMode::Nearest, FilterMode::Nearest, false)),
+        9729 => Ok((FilterMode::Linear, FilterMode::Nearest, false)),
+        9984 => Ok((FilterMode::Nearest, FilterMode::Nearest, true)),
+        9985 => Ok((FilterMode::Linear, FilterMode::Nearest, true)),
+        9986 => Ok((FilterMode::Nearest, FilterMode::Linear, true)),
+        9987 => Ok((FilterMode::Linear, FilterMode::Linear, true)),
+        _ => Err(ModelError::Unsupported(format!(
+            "sampler minification filter {value}"
+        ))),
+    };
+    let decoded_samplers = samplers
+        .iter()
+        .map(|sampler| {
+            let (min_filter, mipmap_filter, use_mipmaps) =
+                decode_min(sampler.min_filter.unwrap_or(9987))?;
+            Ok(Sampler {
+                wrap_s: decode_wrap(sampler.wrap_s.unwrap_or(10497))?,
+                wrap_t: decode_wrap(sampler.wrap_t.unwrap_or(10497))?,
+                mag_filter: decode_mag(sampler.mag_filter.unwrap_or(9729))?,
+                min_filter,
+                mipmap_filter,
+                use_mipmaps,
+            })
+        })
+        .collect::<Result<Vec<_>, ModelError>>()?;
+    let mut result = Vec::with_capacity(textures.len());
+    for (index, texture) in textures.iter().enumerate() {
+        let source = texture.source.ok_or_else(|| {
+            ModelError::Unsupported(format!("texture {index}: missing image source"))
+        })?;
+        let image = images
+            .get(source)
+            .ok_or_else(|| invalid(format!("texture {index} image source out of range")))?;
+        let sampler = match texture.sampler {
+            Some(sampler) => *decoded_samplers.get(sampler).ok_or_else(|| {
+                invalid(format!("texture {index}: sampler {sampler} out of range"))
+            })?,
+            None => Sampler::default(),
+        };
+        result.push(Texture {
+            image: Arc::clone(image),
+            sampler,
+        });
+    }
+    Ok(result.into())
 }
 
 fn decode_data_uri(rest: &str) -> Result<Vec<u8>, ModelError> {
@@ -866,6 +1155,7 @@ impl View<'_> {
 struct Builder<'a> {
     root: &'a Root,
     buffers: &'a [Cow<'a, [u8]>],
+    textures: Arc<[Texture]>,
     total_vertices: usize,
     total_triangles: usize,
 }
@@ -1057,12 +1347,34 @@ impl Builder<'_> {
                 .material
                 .map(|index| self.material(index, &context))
                 .transpose()?;
+            if let Some(material) = &material {
+                let coords = [
+                    material.base_color_texture.map(|texture| texture.tex_coord),
+                    material
+                        .metallic_roughness_texture
+                        .map(|texture| texture.tex_coord),
+                    material.normal_texture.map(|texture| texture.tex_coord),
+                    material.occlusion_texture.map(|texture| texture.tex_coord),
+                    material.emissive_texture.map(|texture| texture.tex_coord),
+                ];
+                if coords.iter().flatten().any(|&coord| coord != 0) {
+                    return Err(ModelError::Unsupported(format!(
+                        "{context}: only TEXCOORD_0 is supported"
+                    )));
+                }
+                if coords.iter().any(Option::is_some) && tex_coords_0.is_none() {
+                    return Err(invalid(format!(
+                        "{context}: textured material requires TEXCOORD_0"
+                    )));
+                }
+            }
             mesh.render_primitives.push(RenderPrimitive {
                 indices: primitive_triangles.into_iter().flatten().collect(),
                 normals,
                 tex_coords_0,
                 tangents,
                 material,
+                textures: Arc::clone(&self.textures),
             });
         }
         self.total_triangles += mesh.triangles.len();

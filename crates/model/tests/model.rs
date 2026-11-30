@@ -1,4 +1,5 @@
 use flex_model::{MAX_MODEL_BYTES, MAX_VERTICES, Mesh, Model, ModelError, load_file, parse};
+use image::ImageEncoder;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -56,6 +57,22 @@ fn f32_bytes(positions: &[[f32; 3]]) -> Vec<u8> {
         .flatten()
         .flat_map(|v| v.to_le_bytes())
         .collect()
+}
+
+fn png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    bytes
+}
+
+fn jpeg_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95)
+        .encode(rgb, width, height, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    bytes
 }
 
 fn no_loader(_: &str) -> Result<Vec<u8>, String> {
@@ -161,7 +178,10 @@ fn triangle_with_render_data() -> (Value, Vec<u8>) {
             "emissiveTexture": { "index": 0 }
         }],
         "textures": [{ "source": 0 }],
-        "images": [{ "uri": "albedo.png" }],
+        "images": [{ "uri": format!(
+            "data:image/png;base64,{}",
+            base64(&png_rgba(1, 1, &[255, 255, 255, 255]))
+        ) }],
         "accessors": [
             { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
             { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
@@ -383,6 +403,284 @@ fn invalid_material_texture_references_are_rejected() {
 }
 
 #[test]
+fn textures_load_from_external_data_and_glb_views_without_changing_geometry() {
+    let (mut document, mut bin) = triangle_with_render_data();
+    let arm = [17, 128, 224, 255];
+    let external_png = png_rgba(1, 1, &arm);
+    let embedded_jpeg = jpeg_rgb(1, 1, &[80, 120, 160]);
+    let embedded_png = png_rgba(1, 1, &[128, 128, 255, 255]);
+    let image_offset = bin.len();
+    bin.extend_from_slice(&embedded_png);
+    document["buffers"][0]["byteLength"] = json!(bin.len());
+    document["bufferViews"].as_array_mut().unwrap().push(json!({
+        "buffer": 0, "byteOffset": image_offset, "byteLength": embedded_png.len()
+    }));
+    document["images"] = json!([
+        { "uri": "textures%2Farm.png" },
+        { "uri": format!("data:image/jpeg;base64,{}", base64(&embedded_jpeg)) },
+        { "bufferView": 4, "mimeType": "image/png" }
+    ]);
+    document["textures"] = json!([
+        { "source": 0, "sampler": 0 },
+        { "source": 1 },
+        { "source": 2 }
+    ]);
+    document["samplers"] = json!([{
+        "wrapS": 33071, "wrapT": 33648, "magFilter": 9728, "minFilter": 9986
+    }]);
+    let material = &mut document["materials"][0];
+    material["pbrMetallicRoughness"]["baseColorTexture"]["index"] = json!(1);
+    material["normalTexture"]["index"] = json!(2);
+    let mut second = document["meshes"][0]["primitives"][0].clone();
+    second["material"] = json!(1);
+    document["materials"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({}));
+    document["meshes"][0]["primitives"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+
+    let mut loads = 0;
+    let model = parse(&glb(&document, &bin), &mut |uri| {
+        assert_eq!(uri, "textures/arm.png");
+        loads += 1;
+        Ok(external_png.clone())
+    })
+    .unwrap();
+    assert_eq!(loads, 1);
+    let mesh = &model.meshes[0];
+    assert_eq!(mesh.triangles, [[0, 1, 2], [3, 4, 5]]);
+    assert_eq!(mesh.render_primitives.len(), 2);
+    let primitive = &mesh.render_primitives[0];
+    let material = primitive.material.as_ref().unwrap();
+    assert_eq!(material.metallic_roughness_texture.unwrap().index, 0);
+    assert_eq!(material.occlusion_texture.unwrap().index, 0);
+    assert_eq!(primitive.textures[0].image.rgba8, arm);
+    assert_eq!(primitive.textures[2].image.rgba8, [128, 128, 255, 255]);
+    assert_eq!(
+        (
+            primitive.textures[1].image.width,
+            primitive.textures[1].image.height
+        ),
+        (1, 1)
+    );
+    for (actual, expected) in primitive.textures[1].image.rgba8[..3]
+        .iter()
+        .zip([80, 120, 160])
+    {
+        assert!(actual.abs_diff(expected) <= 3);
+    }
+    assert_eq!(
+        primitive.textures[0].sampler,
+        flex_model::Sampler {
+            wrap_s: flex_model::WrapMode::ClampToEdge,
+            wrap_t: flex_model::WrapMode::MirroredRepeat,
+            mag_filter: flex_model::FilterMode::Nearest,
+            min_filter: flex_model::FilterMode::Nearest,
+            mipmap_filter: flex_model::FilterMode::Linear,
+            use_mipmaps: true,
+        }
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &primitive.textures,
+        &mesh.render_primitives[1].textures
+    ));
+    let default_material = mesh.render_primitives[1].material.as_ref().unwrap();
+    assert_eq!(default_material.base_color_factor, [1.0; 4]);
+    assert_eq!(
+        (
+            default_material.metallic_factor,
+            default_material.roughness_factor
+        ),
+        (1.0, 1.0)
+    );
+}
+
+#[test]
+fn polyhaven_arm_variants_preserve_geometry_and_declare_occlusion() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("schemas")
+        .join("examples")
+        .join("models")
+        .join("polyhaven");
+    for asset in ["player", "obstacle", "platform"] {
+        let directory = root.join(asset);
+        let original = load_file(&directory.join("model.gltf")).unwrap();
+        let variant = load_file(&directory.join("model-lit.gltf")).unwrap();
+        assert_eq!(original.meshes.len(), variant.meshes.len(), "{asset}");
+        for (original, variant) in original.meshes.iter().zip(&variant.meshes) {
+            assert_eq!(original.positions, variant.positions, "{asset}");
+            assert_eq!(original.triangles, variant.triangles, "{asset}");
+            assert_eq!(
+                original.render_primitives.len(),
+                variant.render_primitives.len(),
+                "{asset}"
+            );
+            for (original, variant) in original
+                .render_primitives
+                .iter()
+                .zip(&variant.render_primitives)
+            {
+                assert_eq!(original.indices, variant.indices, "{asset}");
+                assert_eq!(original.normals, variant.normals, "{asset}");
+                assert_eq!(original.tex_coords_0, variant.tex_coords_0, "{asset}");
+                let original_material = original.material.as_ref().unwrap();
+                let variant_material = variant.material.as_ref().unwrap();
+                assert!(original_material.occlusion_texture.is_none(), "{asset}");
+                let metallic_roughness = variant_material.metallic_roughness_texture.unwrap();
+                let occlusion = variant_material.occlusion_texture.unwrap();
+                assert_eq!(occlusion.index, metallic_roughness.index, "{asset}");
+                assert_eq!(occlusion.tex_coord, metallic_roughness.tex_coord, "{asset}");
+                assert_eq!(occlusion.strength, 1.0, "{asset}");
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_images_and_texture_coordinates_are_rejected() {
+    let (mut document, bin) = triangle_with_render_data();
+    document["images"][0]["uri"] = json!("missing.png");
+    let error = parse(&glb(&document, &bin), &mut |_| Err("file missing".into())).unwrap_err();
+    assert!(matches!(error, ModelError::Image(message) if message.contains("file missing")));
+
+    let mut corrupt = document.clone();
+    corrupt["images"][0]["uri"] = json!("data:image/png;base64,iVBORw0KGgo=");
+    assert!(matches!(
+        parse_glb(&corrupt, &bin),
+        Err(ModelError::Image(_))
+    ));
+
+    let mut traversal = document.clone();
+    traversal["images"][0]["uri"] = json!("%2e%2e/secret.png");
+    assert!(
+        matches!(parse_glb(&traversal, &bin), Err(ModelError::Buffer(message)) if message.contains("rejected uri"))
+    );
+
+    let mut unsupported = document.clone();
+    unsupported["images"][0]["uri"] = json!("data:image/webp;base64,AAAA");
+    assert!(
+        matches!(parse_glb(&unsupported, &bin), Err(ModelError::Unsupported(message)) if message.contains("image/webp"))
+    );
+
+    let mut conflicting_mime = triangle_with_render_data().0;
+    conflicting_mime["images"][0]["mimeType"] = json!("image/jpeg");
+    assert!(
+        matches!(parse_glb(&conflicting_mime, &bin), Err(ModelError::Image(message)) if message.contains("conflicting MIME"))
+    );
+
+    let mut missing_mime = triangle_with_render_data().0;
+    missing_mime["images"][0] = json!({ "bufferView": 0 });
+    assert!(
+        matches!(parse_glb(&missing_mime, &bin), Err(ModelError::Image(message)) if message.contains("requires mimeType"))
+    );
+
+    let mut bad_uv = triangle_with_render_data().0;
+    bad_uv["materials"][0]["normalTexture"]["texCoord"] = json!(1);
+    assert!(
+        matches!(parse_glb(&bad_uv, &bin), Err(ModelError::Unsupported(message)) if message.contains("TEXCOORD_0"))
+    );
+
+    let mut no_uv = triangle_with_render_data().0;
+    no_uv["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TEXCOORD_0");
+    assert!(
+        matches!(parse_glb(&no_uv, &bin), Err(ModelError::InvalidData(message)) if message.contains("requires TEXCOORD_0"))
+    );
+}
+
+#[test]
+fn sampler_modes_and_image_size_limits_are_checked() {
+    let (mut document, bin) = triangle_with_render_data();
+    for (value, min, mip, enabled) in [
+        (
+            9728,
+            flex_model::FilterMode::Nearest,
+            flex_model::FilterMode::Nearest,
+            false,
+        ),
+        (
+            9729,
+            flex_model::FilterMode::Linear,
+            flex_model::FilterMode::Nearest,
+            false,
+        ),
+        (
+            9984,
+            flex_model::FilterMode::Nearest,
+            flex_model::FilterMode::Nearest,
+            true,
+        ),
+        (
+            9985,
+            flex_model::FilterMode::Linear,
+            flex_model::FilterMode::Nearest,
+            true,
+        ),
+        (
+            9986,
+            flex_model::FilterMode::Nearest,
+            flex_model::FilterMode::Linear,
+            true,
+        ),
+        (
+            9987,
+            flex_model::FilterMode::Linear,
+            flex_model::FilterMode::Linear,
+            true,
+        ),
+    ] {
+        document["samplers"] = json!([{ "minFilter": value }]);
+        document["textures"][0]["sampler"] = json!(0);
+        let model = parse_glb(&document, &bin).unwrap();
+        let sampler = model.meshes[0].render_primitives[0].textures[0].sampler;
+        assert_eq!(
+            (
+                sampler.min_filter,
+                sampler.mipmap_filter,
+                sampler.use_mipmaps
+            ),
+            (min, mip, enabled)
+        );
+    }
+    document["samplers"][0]["wrapS"] = json!(123);
+    assert!(
+        matches!(parse_glb(&document, &bin), Err(ModelError::Unsupported(message)) if message.contains("wrap mode"))
+    );
+
+    let (mut oversized, bin) = triangle_with_render_data();
+    let pixels = vec![255; (flex_model::MAX_IMAGE_DIMENSION as usize + 1) * 4];
+    let png = png_rgba(flex_model::MAX_IMAGE_DIMENSION + 1, 1, &pixels);
+    oversized["images"][0]["uri"] = json!(format!("data:image/png;base64,{}", base64(&png)));
+    assert!(matches!(
+        parse_glb(&oversized, &bin),
+        Err(ModelError::Image(_) | ModelError::LimitExceeded(_))
+    ));
+
+    let (mut too_many, bin) = triangle_with_render_data();
+    too_many["images"] = json!(vec![
+        json!({ "uri": "unused.png" });
+        flex_model::MAX_IMAGES + 1
+    ]);
+    assert!(matches!(
+        parse_glb(&too_many, &bin),
+        Err(ModelError::LimitExceeded(_))
+    ));
+    let (mut too_many, bin) = triangle_with_render_data();
+    too_many["textures"] = json!(vec![json!({ "source": 0 }); flex_model::MAX_TEXTURES + 1]);
+    assert!(matches!(
+        parse_glb(&too_many, &bin),
+        Err(ModelError::LimitExceeded(_))
+    ));
+}
+
+#[test]
 fn normalized_glb_attributes_are_decoded_and_non_opaque_materials_are_rejected() {
     let mut bin = f32_bytes(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
     bin.extend([127_i8, 0, 0, 127, 0, 0, 127, 0, 0].map(|value| value as u8));
@@ -590,7 +888,7 @@ fn document_errors() {
 
     let mut doc = base.clone();
     doc["extensionsRequired"] = json!(["KHR_materials_emissive_strength"]);
-    assert!(parse_json(&doc).is_ok());
+    assert!(matches!(parse_json(&doc), Err(ModelError::Unsupported(_))));
 
     let mut doc = base.clone();
     doc["meshes"][0]["primitives"][0]["mode"] = json!(1);
