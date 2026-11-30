@@ -1,0 +1,61 @@
+{
+  "asset": "wooden_cutting_board",
+  "source": "https://polyhaven.com/a/wooden_cutting_board",
+  "license": "CC0-1.0",
+  "license_url": "https://polyhaven.com/license",
+  "downloaded_utc": "2026-11-30T07:36:50.7119195Z",
+  "resolution": "1k",
+  "authors": {
+    "Kuutti Siitonen": "All"
+  },
+  "files": [
+    {
+      "sha256": "89fa89f6987c5087c0c7a8ac8ccbe451cfa8976ae46377d83a423e658cff9de4",
+      "md5": "557750a30841a91f5d9a8f734bd9ee20",
+      "size": 2852,
+      "path": "wooden_cutting_board.gltf",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/wooden_cutting_board/wooden_cutting_board_1k.gltf"
+    },
+    {
+      "sha256": "d7fa7549afcae99eb4739dfb13039f1e56f03327c2936cb021bfd05c3afad839",
+      "md5": "ce582ea49488bb7def153bdf37082016",
+      "size": 94688,
+      "path": "wooden_cutting_board.bin",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/wooden_cutting_board/wooden_cutting_board.bin"
+    },
+    {
+      "sha256": "b123d7ca0d0be01a31686240c925e85a1d2499172586f119482924b06b0b0c93",
+      "md5": "c57c50618d604c9a742847f4333f3058",
+      "size": 677881,
+      "path": "textures/wooden_cutting_board_nor_gl_1k.jpg",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/wooden_cutting_board/wooden_cutting_board_nor_gl_1k.jpg"
+    },
+    {
+      "sha256": "79274fb86cc7f62363e4448b4597f06933d640a79c746ff6f823d2e4e27ad143",
+      "md5": "11be431e04b3a108eb74d3dd0559a9a4",
+      "size": 788732,
+      "path": "textures/wooden_cutting_board_diff_1k.jpg",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/wooden_cutting_board/wooden_cutting_board_diff_1k.jpg"
+    },
+    {
+      "sha256": "f35dec51ff94e279a9d43a4ee64b75235cc3d6701107ae22a1eea797e3d236d3",
+      "md5": "b391b4029d163e0bde43096d7b39013d",
+      "size": 401619,
+      "path": "textures/wooden_cutting_board_arm_1k.jpg",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/wooden_cutting_board/wooden_cutting_board_arm_1k.jpg"
+    }
+  ],
+  "prepared": {
+    "path": "model.gltf",
+    "sha256": "adcc42dde271b81733ab69e72070b87a6d60e5a891d49cb185e15b9bf59cca7a",
+    "yaw_degrees": 0.0,
+    "triangles": 3520,
+    "centered": true,
+    "vertices": 2299,
+    "size_m": [
+      2.3999999,
+      0.25,
+      1.2
+    ]
+  }
+}
