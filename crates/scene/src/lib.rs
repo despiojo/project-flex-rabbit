@@ -19,8 +19,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+mod campaign;
+pub use campaign::{Campaign, load_campaign};
+
 /// Published JSON Schema (`schemas/scene.schema.json`).
 pub const SCHEMA: &str = include_str!("../../../schemas/scene.schema.json");
+/// Published JSON Schema for version-1 campaigns.
+pub const CAMPAIGN_SCHEMA: &str = include_str!("../../../schemas/campaign.schema.json");
 
 /// Bundled, editable source examples. Hosts choose explicitly when to load them.
 pub struct Example {
@@ -95,6 +100,8 @@ pub const WORLD: &str = "world";
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     TooLarge,
+    /// A campaign or one of its scene files could not be read.
+    FileUnavailable,
     /// Syntax, type, missing or unknown field; reported alone, with line/column.
     InvalidJson,
     UnsupportedFormat,
@@ -335,6 +342,10 @@ struct PlayerDef {
     air_acceleration: f32,
     #[serde(deserialize_with = "lossy")]
     jump_speed: f32,
+    coyote_steps: u32,
+    jump_buffer_steps: u32,
+    #[serde(deserialize_with = "lossy")]
+    jump_release_scale: f32,
     #[serde(deserialize_with = "lossy")]
     ground_normal_min_y: f32,
 }
@@ -348,6 +359,9 @@ impl Default for PlayerDef {
             acceleration: c.acceleration,
             air_acceleration: c.air_acceleration,
             jump_speed: c.jump_speed,
+            coyote_steps: c.coyote_steps,
+            jump_buffer_steps: c.jump_buffer_steps,
+            jump_release_scale: c.jump_release_scale,
             ground_normal_min_y: c.ground_normal_min_y,
         }
     }
@@ -1166,6 +1180,22 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         ] {
             e.non_negative(value, format!("/player/{field}"));
         }
+        for (field, value) in [
+            ("coyote_steps", player.coyote_steps),
+            ("jump_buffer_steps", player.jump_buffer_steps),
+        ] {
+            if value > 30 {
+                e.push(
+                    ErrorCode::InvalidValue,
+                    format!("/player/{field}"),
+                    "must be at most 30 fixed steps",
+                );
+            }
+        }
+        e.unit_interval(
+            player.jump_release_scale,
+            "/player/jump_release_scale".into(),
+        );
         e.unit_interval(
             player.ground_normal_min_y,
             "/player/ground_normal_min_y".into(),
@@ -1193,6 +1223,9 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             acceleration: player.acceleration,
             air_acceleration: player.air_acceleration,
             jump_speed: player.jump_speed,
+            coyote_steps: player.coyote_steps,
+            jump_buffer_steps: player.jump_buffer_steps,
+            jump_release_scale: player.jump_release_scale,
             ground_normal_min_y: player.ground_normal_min_y,
         })
     });

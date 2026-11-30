@@ -407,7 +407,8 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
     );
     let mut doc = doc;
     doc["player"] = json!({"body": "a", "max_speed": 3, "acceleration": 20,
-        "air_acceleration": 8, "jump_speed": 4, "ground_normal_min_y": 0.5});
+        "air_acceleration": 8, "jump_speed": 4, "coyote_steps": 6,
+        "jump_buffer_steps": 5, "jump_release_scale": 0.5, "ground_normal_min_y": 0.5});
     let s = parse(doc.to_string().as_bytes()).unwrap();
     assert_eq!(
         s.scenario().controller,
@@ -417,6 +418,9 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
             acceleration: 20.0,
             air_acceleration: 8.0,
             jump_speed: 4.0,
+            coyote_steps: 6,
+            jump_buffer_steps: 5,
+            jump_release_scale: 0.5,
             ground_normal_min_y: 0.5,
         })
     );
@@ -481,6 +485,26 @@ fn gameplay_validation_reports_precise_paths() {
             json!({"player": {"body": "a", "jump_speed": 1e39}}),
             ErrorCode::InvalidValue,
             "/player/jump_speed",
+        ),
+        (
+            json!({"player": {"body": "a", "coyote_steps": 31}}),
+            ErrorCode::InvalidValue,
+            "/player/coyote_steps",
+        ),
+        (
+            json!({"player": {"body": "a", "jump_buffer_steps": 31}}),
+            ErrorCode::InvalidValue,
+            "/player/jump_buffer_steps",
+        ),
+        (
+            json!({"player": {"body": "a", "jump_release_scale": -0.1}}),
+            ErrorCode::InvalidValue,
+            "/player/jump_release_scale",
+        ),
+        (
+            json!({"player": {"body": "a", "jump_release_scale": 1.1}}),
+            ErrorCode::InvalidValue,
+            "/player/jump_release_scale",
         ),
         (
             json!({"player": {"body": "a", "ground_normal_min_y": 1.1}}),

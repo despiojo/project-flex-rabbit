@@ -217,9 +217,9 @@ pub struct PlatformState {
 /// step. Contacts and impulses still act on the body, so it can push and be
 /// pushed. Contact friction acts after the control update, so on ground the
 /// steady speed is about `mu * g * dt` below `max_speed` (measured 4.918 m/s
-/// for 5 m/s, mu 0.5, 60 Hz). A jump sets the vertical velocity to `jump_speed` on the step the
-/// jump input becomes pressed while grounded. The controlled box gets X/Y/Z
-/// rotation locked so it does not tumble.
+/// for 5 m/s, mu 0.5, 60 Hz). Optional coyote time, jump buffering and variable
+/// jump height are disabled by default. The controlled box gets X/Y/Z rotation
+/// locked so it does not tumble.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControllerSpec {
     pub body: BoxId,
@@ -227,6 +227,12 @@ pub struct ControllerSpec {
     pub acceleration: f32,
     pub air_acceleration: f32,
     pub jump_speed: f32,
+    /// Extra fixed steps after leaving support in which a jump can still fire.
+    pub coyote_steps: u32,
+    /// Fixed steps for which a jump press is remembered before landing.
+    pub jump_buffer_steps: u32,
+    /// Multiplier applied to upward velocity when jump is released.
+    pub jump_release_scale: f32,
     /// Minimum Y component of a support contact normal to count as ground.
     pub ground_normal_min_y: f32,
 }
@@ -239,6 +245,9 @@ impl Default for ControllerSpec {
             acceleration: 40.0,
             air_acceleration: 15.0,
             jump_speed: 6.0,
+            coyote_steps: 0,
+            jump_buffer_steps: 0,
+            jump_release_scale: 1.0,
             ground_normal_min_y: 0.7,
         }
     }
@@ -511,6 +520,9 @@ struct ControllerRuntime {
     spec: ControllerSpec,
     input: ControlInput,
     jump_was_held: bool,
+    steps_since_grounded: u32,
+    buffered_jump: u32,
+    jumped_since_grounded: bool,
     grounded: bool,
     jumps: u64,
 }
@@ -607,6 +619,8 @@ fn valid_controller(c: &ControllerSpec, boxes: usize) -> bool {
         ]
         .iter()
         .all(|x| x.is_finite() && *x >= 0.0)
+        && c.jump_release_scale.is_finite()
+        && (0.0..=1.0).contains(&c.jump_release_scale)
         && c.ground_normal_min_y.is_finite()
         && (0.0..=1.0).contains(&c.ground_normal_min_y)
 }
@@ -711,6 +725,9 @@ impl Simulation {
                 spec,
                 input: ControlInput::default(),
                 jump_was_held: false,
+                steps_since_grounded: 0,
+                buffered_jump: 0,
+                jumped_since_grounded: false,
                 grounded: false,
                 jumps: 0,
             });
@@ -805,8 +822,27 @@ impl Simulation {
         let grounded = self.contacts_valid && self.is_grounded(&spec);
         let c = self.controller.as_mut().expect("checked above");
         c.grounded = grounded;
-        let jump = c.input.jump && !c.jump_was_held && grounded;
+        let jump_pressed = c.input.jump && !c.jump_was_held;
+        let jump_released = !c.input.jump && c.jump_was_held;
         c.jump_was_held = c.input.jump;
+        if jump_pressed {
+            c.buffered_jump = spec.jump_buffer_steps.saturating_add(1);
+        }
+        if grounded {
+            c.steps_since_grounded = 0;
+            c.jumped_since_grounded = false;
+        } else {
+            c.steps_since_grounded = c.steps_since_grounded.saturating_add(1);
+        }
+        let jump = c.buffered_jump > 0
+            && !c.jumped_since_grounded
+            && (grounded || c.steps_since_grounded <= spec.coyote_steps);
+        if jump {
+            c.buffered_jump = 0;
+            c.jumped_since_grounded = true;
+        } else {
+            c.buffered_jump = c.buffered_jump.saturating_sub(1);
+        }
         if jump {
             c.jumps += 1;
         }
@@ -824,6 +860,8 @@ impl Simulation {
         v.x += (target - v.x).clamp(-max_dv, max_dv);
         if jump {
             v.y = v.y.max(spec.jump_speed);
+        } else if jump_released && v.y > 0.0 && spec.jump_release_scale != 1.0 {
+            v.y *= spec.jump_release_scale;
         }
         if v != body.linvel() {
             body.set_linvel(v, true);

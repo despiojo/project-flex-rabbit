@@ -14,6 +14,7 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 #[derive(Default)]
 pub struct Options {
     pub scene: Option<PathBuf>,
+    pub campaign: Option<PathBuf>,
     pub watch_scene: bool,
     pub agent_pipe: Option<String>,
     pub renderer_probe: bool,
@@ -34,6 +35,15 @@ impl Options {
                     return Err("--scene requiere una ruta".into());
                 }
                 options.scene = Some(path.into());
+            } else if arg == "--campaign" {
+                if options.campaign.is_some() {
+                    return Err("--campaign duplicado".into());
+                }
+                let path = args.next().ok_or("--campaign requiere una ruta")?;
+                if path.is_empty() || path.to_string_lossy().starts_with("--") {
+                    return Err("--campaign requiere una ruta".into());
+                }
+                options.campaign = Some(path.into());
             } else if arg == "--watch-scene" {
                 options.watch_scene = true;
             } else if arg == "--agent-pipe" {
@@ -55,8 +65,21 @@ impl Options {
         if options.watch_scene && options.scene.is_none() {
             return Err("--watch-scene requiere --scene PATH".into());
         }
-        if options.renderer_probe && (options.scene.is_some() || options.agent_pipe.is_some()) {
-            return Err("--renderer-probe es incompatible con --scene y --agent-pipe".into());
+        if options.campaign.is_some()
+            && (options.scene.is_some() || options.watch_scene || options.renderer_probe)
+        {
+            return Err(
+                "--campaign es incompatible con --scene, --watch-scene y --renderer-probe".into(),
+            );
+        }
+        if options.renderer_probe
+            && (options.scene.is_some()
+                || options.campaign.is_some()
+                || options.agent_pipe.is_some())
+        {
+            return Err(
+                "--renderer-probe es incompatible con --scene, --campaign y --agent-pipe".into(),
+            );
         }
         Ok(options)
     }
@@ -200,10 +223,13 @@ mod tests {
     #[test]
     fn scene_flags_are_opt_in_and_require_physics_and_a_path() {
         let default = options(&[]).unwrap();
-        assert!(default.scene.is_none() && !default.watch_scene);
+        assert!(default.scene.is_none() && default.campaign.is_none() && !default.watch_scene);
         let enabled = options(&["--watch-scene", "--scene", "my scene.json", "--tools"]).unwrap();
         assert_eq!(enabled.scene.unwrap(), PathBuf::from("my scene.json"));
         assert!(enabled.watch_scene && enabled.tools);
+        let campaign = options(&["--campaign", "campaign.json", "--tools"]).unwrap();
+        assert_eq!(campaign.campaign.unwrap(), PathBuf::from("campaign.json"));
+        assert!(campaign.tools);
         for args in [
             vec!["--watch-scene"],
             vec!["--scene"],
@@ -211,6 +237,12 @@ mod tests {
             vec!["--scene", "a", "--scene", "b"],
             vec!["--scene", "a", "--renderer-probe"],
             vec!["--agent-pipe", "a", "--renderer-probe"],
+            vec!["--campaign"],
+            vec!["--campaign", "--tools"],
+            vec!["--campaign", "a", "--campaign", "b"],
+            vec!["--campaign", "a", "--scene", "b"],
+            vec!["--campaign", "a", "--watch-scene"],
+            vec!["--campaign", "a", "--renderer-probe"],
         ] {
             assert!(options(&args).is_err(), "{args:?}");
         }

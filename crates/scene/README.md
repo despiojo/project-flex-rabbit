@@ -152,10 +152,14 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
 - `player` es opcional y exige `body`, el id de una caja en `bodies`.
   Los parámetros opcionales usan `ControllerSpec::default()`: `max_speed`
   5 m/s, `acceleration` 40 m/s², `air_acceleration` 15 m/s², `jump_speed`
-  6 m/s y `ground_normal_min_y` 0.7. Velocidades y aceleraciones deben ser
-  finitas y no negativas; el umbral de normal está en [0, 1]. La física
-  bloquea las rotaciones del jugador y aplica los controles por paso fijo;
-  el salto exige un flanco de pulsación estando apoyado.
+  6 m/s, `ground_normal_min_y` 0.7, `coyote_steps` 0,
+  `jump_buffer_steps` 0 y `jump_release_scale` 1. Los dos contadores admiten
+  0–30 pasos fijos; la escala debe ser finita y estar en [0, 1]. Velocidades
+  y aceleraciones deben ser finitas y no negativas; el umbral de normal está
+  en [0, 1]. La física bloquea las rotaciones del jugador y aplica los controles
+  por paso fijo. Con los valores por defecto, el salto solo requiere el flanco
+  de pulsación estando apoyado; los contadores opt-in habilitan coyote time y
+  buffer de salto, y soltarlo reduce la velocidad ascendente según la escala.
 - `gameplay` es opcional, requiere un jugador válido y contiene `goal`
   (`center`, `half_extents` positivos) y `kill_y` finito. Todos los vectores
   tienen tres componentes y los números deben ser representables en f32.
@@ -199,6 +203,64 @@ La aplicación evalúa estas reglas tras cada paso físico y conserva el primer
 resultado hasta reiniciar. Como se muestrea el centro y no se barre el
 recorrido entre pasos, una meta suficientemente estrecha puede pasarse por alto.
 Las escenas anteriores siguen sin jugador, gameplay ni plataformas.
+
+### Campaña v1 (TASK-010–014)
+
+`load_campaign(path)` carga un documento `flex-campaign` v1 con 1–16 escenas.
+Las rutas de nivel se resuelven desde el archivo de campaña; deben ser
+relativas y no pueden contener componentes `..`. El archivo y cada escena se
+limitan a 1 MiB; cada nivel debe declarar un jugador y gameplay. Valida el
+ejemplo con:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\scene\Cargo.toml -- validate-campaign schemas\examples\campaign\campaign.json
+```
+
+La aplicación inicia esta secuencia solo con `--campaign PATH`; no modifica
+el arranque predeterminado ni la galería. R reinicia el nivel actual y Enter
+avanza después de `Won`; tras ganar el último nivel, Enter vuelve al primero.
+
+### Campaña: resultados headless (2026-11-30)
+
+Comando: `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+--manifest-path crates\scene\Cargo.toml --test campaign -- --nocapture`.
+Toolchain `rustc 1.99.1` (`58cf8f9c3`), host `x86_64-pc-windows-msvc`;
+Windows 11 Pro `10.0.26300`, AMD Ryzen 9 5950X; perfil `test` (debug), sin
+features y sin GPU. Revisión base `1a3bce0e39ab576cd202f704dd75c46094400a32`
+más los cambios locales de esta campaña. Rapier
+`3406750a38286a0d3c7d0f4be2f9d53153e81d90` con el parche local
+`friction-harness\solver-final.patch`; huella de `git diff --binary HEAD |
+git hash-object --stdin`: `20b183b1edfa643ef73a43d3eee29fcb5c0eac06`.
+
+| Nivel | Mecánica | Victoria | Saltos del controlador |
+|-------|----------|----------|-------------------------|
+| 1 | Correr y saltar entre plataformas | Paso 174 | 2 |
+| 2 | Empujar la caja de 0,8 m y usarla como escalón | Paso 292 | 2 |
+| 3 | Rebotar en la plataforma y cruzar un hueco de 4,1 m | Paso 196 | 1 |
+
+El ensayo ejecuta una ruta por nivel, un control idle por nivel y controles
+negativos sin la caja (nivel 2) y sin rebote (nivel 3). Las rutas ganadoras
+usan contacto con la caja y un rebote observado en la zona de la plataforma;
+todos los estados comprobados son finitos y `|z| == 0`. Estos resultados son
+de scripts deterministas headless, no validan control humano, respuesta
+visual, Vulkan, capturas ni estabilidad fuera de esos 600 pasos máximos.
+La comprobación del rebote usa posición y velocidad del jugador, no mide la
+fuerza del contacto. El APNG y la aceptación interactiva completa siguen pendientes; la observación
+live posterior se registra a continuación.
+
+### Campaña: observación live — 2026-11-30
+
+Se ejecutó `cargo +1.99.1-x86_64-pc-windows-msvc run --locked --
+--campaign schemas\examples\campaign\campaign.json` sobre la revisión base
+`1a3bce0e39ab576cd202f704dd75c46094400a32` con los cambios locales de la
+campaña. El arranque informó Vulkan con NVIDIA GeForce RTX 4090 y controlador
+621.40. Según la persona que jugó, el juego marcaba victoria al llegar a la
+meta. La salida registró la carga sucesiva de los tres niveles, reinicios en
+los niveles 1 y 3 y la vuelta al nivel 1; no registró resultados ni pasos.
+
+No se han confirmado una caída deliberada y reinicio en cada nivel, los
+tiempos o pasos live, los posibles bloqueos ni las sensaciones del control.
+Tampoco se capturó un APNG, por lo que TASK-019 y TASK-020 siguen pendientes.
 
 ### Nivel jugable: medidas headless — 2026-11-29
 
