@@ -13,8 +13,8 @@ use flex_physics::{
     PhysicsError, PlatformSpec, Pose, Scenario, Simulation,
 };
 use flex_plugin_api::{
-    Capability, HostError, Plugin, PluginCommand, PluginError, PluginHost, PluginManifest,
-    StepContext,
+    Capability, Fault, HostError, MAX_PLUGIN_TOOL_IO_BYTES, Plugin, PluginCommand, PluginError,
+    PluginHost, PluginManifest, PluginToolCallError, StepContext, qualified_tool_name,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -746,6 +746,8 @@ pub struct Server {
     recording: Option<Recording>,
     /// Source document when the current baseline came from `sim_load_scene`.
     scene: Option<Value>,
+    client_initialized: bool,
+    pending_tool_list_changed: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -809,6 +811,8 @@ impl Server {
             plugins: None,
             recording: None,
             scene: None,
+            client_initialized: false,
+            pending_tool_list_changed: false,
         }
     }
 
@@ -833,6 +837,9 @@ impl Server {
     /// Stops plugins in reverse order and reports shutdown failures.
     pub fn shutdown_plugins(&mut self) -> Result<(), ToolError> {
         if let Some(mut host) = self.plugins.take() {
+            if self.client_initialized && host.tools().next().is_some() {
+                self.pending_tool_list_changed = true;
+            }
             let faults = host.shutdown().map_err(plugin_host_error)?;
             if let Some((_, fault)) = faults.first() {
                 return Err(ToolError::new(
@@ -858,11 +865,85 @@ impl Server {
 
     /// Handles one parsed JSON-RPC message. Notifications and responses yield `None`.
     pub fn handle(&mut self, message: Value) -> Option<Value> {
-        handle_request(message, false, |name, args| self.call_tool(name, args))
+        if !self.client_initialized
+            && message["jsonrpc"] == "2.0"
+            && message["method"] == "notifications/initialized"
+            && message.get("id").is_none()
+        {
+            self.client_initialized = true;
+            self.pending_tool_list_changed = false;
+        }
+        let plugin_tools = if message["method"] == "tools/list" {
+            self.plugins
+                .as_ref()
+                .into_iter()
+                .flat_map(PluginHost::tools)
+                .map(|(plugin, tool)| {
+                    json!({
+                        "name": qualified_tool_name(plugin, &tool.name),
+                        "description": tool.description,
+                        "inputSchema": tool.input_schema
+                    })
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let is_plugin_tool = message["method"] == "tools/call"
+            && message["params"]["name"].as_str().is_some_and(|name| {
+                self.plugins
+                    .as_ref()
+                    .is_some_and(|host| host.has_tool(name))
+            });
+        let list_changed = self.plugins.is_some();
+        handle_request_with_plugin_tools(
+            message,
+            false,
+            |name, args| self.call_tool(name, args),
+            |_| {
+                Err(ToolError::new(
+                    "live_unavailable",
+                    "host does not supply live measurements",
+                ))
+            },
+            &plugin_tools,
+            list_changed,
+            is_plugin_tool,
+        )
+    }
+
+    /// Returns a coalesced server notification after a catalog change.
+    /// Embedders should drain it after handling each message or direct call.
+    pub fn take_notification(&mut self) -> Option<Value> {
+        std::mem::take(&mut self.pending_tool_list_changed)
+            .then(|| json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }))
     }
 
     /// Executes a tool directly; useful for tests and in-process hosts.
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, ToolError> {
+        let before = self.plugins.as_ref().map(PluginHost::tools_revision);
+        let result = self.call_tool_inner(name, arguments);
+        if self.client_initialized
+            && before != self.plugins.as_ref().map(PluginHost::tools_revision)
+        {
+            self.pending_tool_list_changed = true;
+        }
+        result
+    }
+
+    fn call_tool_inner(&mut self, name: &str, arguments: Value) -> Result<Value, ToolError> {
+        if self
+            .plugins
+            .as_ref()
+            .is_some_and(|host| host.has_tool(name))
+        {
+            return self
+                .plugins
+                .as_mut()
+                .expect("plugin host exists")
+                .call_mcp_tool(&mut self.sim, name, arguments, MAX_BOXES)
+                .map_err(plugin_tool_error);
+        }
         if self.plugins.is_some() && (name == "sim_record" || name == "sim_replay") {
             return Err(ToolError::new(
                 "plugins_incompatible",
@@ -1233,6 +1314,75 @@ impl PluginEvents {
             report["plugin_events"] = json!(self.events);
             report["plugin_events_omitted"] = json!(self.omitted);
         }
+    }
+}
+
+fn bounded_plugin_text(text: &str) -> &str {
+    let mut end = text.len().min(1_024);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn plugin_error_message(error: &PluginError) -> String {
+    match error {
+        PluginError::InvalidArguments(message)
+        | PluginError::InvalidToolDefinition(message)
+        | PluginError::ToolLimitExceeded(message)
+        | PluginError::Failed(message) => bounded_plugin_text(message).to_owned(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn plugin_fault_message(fault: &Fault) -> String {
+    match fault {
+        Fault::Panicked { hook, message } => {
+            format!("plugin {hook:?} panicked: {}", bounded_plugin_text(message))
+        }
+        Fault::Failed { hook, error } => {
+            format!("plugin {hook:?} failed: {}", plugin_error_message(error))
+        }
+    }
+}
+
+fn plugin_tool_error(error: PluginToolCallError) -> ToolError {
+    match error {
+        PluginToolCallError::CommandRejected {
+            command,
+            applied,
+            error,
+        } => {
+            let mut result = physics_error(&error);
+            result.data = Some(json!({ "command": command, "applied_commands": applied }));
+            result
+        }
+        PluginToolCallError::BoxLimit { applied } => {
+            let mut result = ToolError::new(
+                "limit_exceeded",
+                format!("plugin commands may not exceed {MAX_BOXES} boxes"),
+            );
+            result.data = Some(json!({ "command": "add_box", "applied_commands": applied }));
+            result
+        }
+        PluginToolCallError::Plugin(error) => {
+            ToolError::new(error.code(), plugin_error_message(&error))
+        }
+        PluginToolCallError::Fault(fault) => {
+            ToolError::new(fault.code(), plugin_fault_message(&fault))
+        }
+        PluginToolCallError::InvalidArguments(message) => {
+            ToolError::new("invalid_arguments", message)
+        }
+        PluginToolCallError::LimitExceeded(what) => ToolError::new(
+            "limit_exceeded",
+            format!("{what} exceeds {MAX_PLUGIN_TOOL_IO_BYTES} bytes"),
+        ),
+        PluginToolCallError::InvalidOutput => ToolError::new(
+            "invalid_tool_output",
+            "plugin tool output must be an object",
+        ),
+        other => ToolError::new(other.code(), format!("{other:?}")),
     }
 }
 
@@ -1753,8 +1903,20 @@ pub fn handle_request(
 pub fn handle_request_with_resources(
     message: Value,
     live: bool,
+    execute: impl FnMut(&str, Value) -> Result<Value, ToolError>,
+    measure: impl FnMut(&str) -> Result<Value, ToolError>,
+) -> Option<Value> {
+    handle_request_with_plugin_tools(message, live, execute, measure, &[], false, false)
+}
+
+fn handle_request_with_plugin_tools(
+    message: Value,
+    live: bool,
     mut execute: impl FnMut(&str, Value) -> Result<Value, ToolError>,
     measure: impl FnMut(&str) -> Result<Value, ToolError>,
+    plugin_tools: &[Value],
+    list_changed: bool,
+    is_plugin_tool: bool,
 ) -> Option<Value> {
     let Some(object) = message.as_object() else {
         return Some(rpc_error(
@@ -1772,6 +1934,7 @@ pub fn handle_request_with_resources(
     let result = match method {
         "initialize" => {
             let mut result = initialize_result(&params);
+            result["capabilities"]["tools"]["listChanged"] = json!(list_changed);
             if live {
                 result["instructions"] = json!(
                     "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes and 64 platforms. sim_load_scene accepts a document or built-in example without loading model files. sim_control sets held player input without stepping. Box indices become obsolete after reset/create/load_scene. Record/replay and sim_evaluate are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics. frame_screenshot writes a new PNG file and frame_record films agent sim_step calls into a new APNG file (milestone evidence; never overwrites)."
@@ -1787,6 +1950,10 @@ pub fn handle_request_with_resources(
         "prompts/get" => catalog::get_prompt(params),
         "tools/list" => {
             let mut tools = tool_definitions();
+            tools
+                .as_array_mut()
+                .expect("tool definitions are an array")
+                .extend_from_slice(plugin_tools);
             if live {
                 let definitions = tools.as_array_mut().expect("tool definitions are an array");
                 definitions.retain(|t| {
@@ -1855,7 +2022,8 @@ pub fn handle_request_with_resources(
                 }))
             }
             Some(name)
-                if live && (name == "sim_pause" || media::is_media_tool(name))
+                if is_plugin_tool
+                    || live && (name == "sim_pause" || media::is_media_tool(name))
                     || tool_definitions()
                         .as_array()
                         .expect("tool array")

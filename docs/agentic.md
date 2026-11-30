@@ -152,7 +152,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | Adaptador opt-in `crates/plugin-wasm` con pruebas adversariales; falta integración en aplicación/MCP | 🚧 |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api`; equilibrio activo y animación procedural pendientes | 🚧 |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
-| AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | `tools/list_changed` | ⏳ |
+| AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | Opt-in en `flex-mcp` headless con `tools/list_changed` y skill `flex-plugin-tools`; plugin-api 18, agent 65 y raíz 55 pruebas ok (2026-11-30); falta live | 🚧 |
 
 ### Transversal
 
@@ -233,12 +233,12 @@ al paso, a través de la API validada de `Simulation`. Errores y pánicos
 marcan el plugin como `Faulted` y descartan sus comandos del tick. `flex-mcp`
 headless admite plugins nativos enlazados opt-in; mientras están activos
 rechaza grabación y replay. No es un sandbox (AG-31), no hay carga dinámica
-ni herramientas MCP de plugins (AG-34). La aplicación gráfica ejecuta el mismo
+y las herramientas MCP de plugins (AG-34) solo existen en headless. La aplicación gráfica ejecuta el mismo
 host opt-in (`--plugin-demo-gravity`) antes de cada paso de frame, manual o
 live. Validado el 2026-11-30: physics 48, plugin-api 11, agent 58 y raíz 55
 pruebas ok (5 live ignoradas); las 5 pruebas Vulkan ignoradas pasan, incluida
 `live_plugin_is_opt_in_and_runs_during_recorded_steps`. Evidencia en el
-álbum (AG-30). Sigue 🚧 por la carga dinámica y AG-34. Tests, ejemplo `box_rain` y medidas en
+álbum (AG-30). Sigue 🚧 por la carga dinámica. Tests, ejemplo `box_rain` y medidas en
 [`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
 
 `crates/plugin-wasm` adapta módulos WASM al mismo host de forma opt-in
