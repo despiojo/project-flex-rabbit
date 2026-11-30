@@ -4,15 +4,30 @@ version: 1.0
 date_created: 2026-11-28
 last_updated: 2026-11-30
 owner: project-flex-rabbit
-status: 'In Progress'
+status: 'In progress'
 tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
 ---
 
 # Introduction
 
-![Status: In Progress](https://img.shields.io/badge/status-In%20Progress-yellow)
+![Status: In progress](https://img.shields.io/badge/status-In%20progress-yellow)
 
-This plan establishes the architecture and validation sequence for a Windows-first, custom 3D game engine in Rust. Phase 1 documents the workspace and decisions without creating the fork, installing tools, or implementing engine code.
+This plan tracks the architecture and validation of a Windows-first, custom 3D game engine in Rust. The rigid-body foundation, a provisional playable slice, and Blender mesh import are implemented; the plan remains in progress.
+
+### Current checklist — 2026-11-30
+
+- [x] Provisional prototype with player, platforms, goal, restart and bounce pad; the updated route reaches the goal headlessly and replays exactly (TASK-027–032).
+- [x] Import Blender glTF geometry for scene-file loading, rendering and physics, within the limits of TASK-033.
+- [x] Reusable Poly Haven import skill and opt-in player/obstacle/platform scene, with retained textures/provenance and a Vulkan album image (TASK-034).
+- [ ] Resolve the Poly Haven convex-mesh impact limitation before treating this asset scene as physics-precision acceptance: the 600-step drop reaches 56.36 mm floor penetration, above TEST-004's 5 mm limit.
+- [ ] Add glTF materials, textures and a basic directional-plus-ambient lighting setup (TASK-035–038); the current renderer still uses flat shaded colors.
+- [x] Headless scene loading, agent control, recording/replay and candidate evaluation; live capture and measurements are opt-in.
+- [ ] Complete visual acceptance and validate the updated prototype route live; recording shows the route, but the live outcome was not read.
+- [ ] Finish AG-24 live scene loading and exposure of ragdoll/deformables when integrated; integrate the native plugin host into the application and MCP (AG-30).
+- [ ] Continue the partial ragdoll, deformable, destruction and fluid experiments (TASK-018, 020, 022–024); WASM sandboxing and plugin-provided MCP tools remain pending (AG-31, AG-34).
+- [ ] Update `flex://catalog/availability` to list all seven examples; resource discovery already includes `prototype-level`.
+- [ ] Cover the standalone `crates\model` tests in headless CI; the current workflow tests physics, agent, scene and plugin-api, not the model crate's own test suite.
+- [ ] Add a preserved visual album capture for the Blender import milestone; the previously observed live frame was not saved as an album artifact.
 
 ## 1. Requirements & Constraints
 
@@ -26,6 +41,8 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 - **REQ-008**: A Rapier fork shall be retained in-repository or on D: and upstream changes shall be reviewed before integration.
 - **REQ-009**: Keep source, tools, Cargo caches, build outputs, and documentation on D:\project-flex-rabbit when viable; record exceptions.
 - **REQ-010**: The initial Windows build target shall be `x86_64-pc-windows-msvc`.
+- **REQ-011**: Imported assets shall support glTF metallic-roughness materials and base-color, normal, occlusion and metallic-roughness textures without changing collision geometry or fixed-step state.
+- **REQ-012**: Provide a basic, scene-configurable directional key light plus ambient fill before adding shadows or environment lighting. Preserve existing untextured scenes and their diagnostic colors.
 - **CON-001**: wgpu, winit, and egui are proposals to evaluate, not final decisions.
 - **CON-002**: Vulkan through wgpu is the proposed Windows-first rendering backend.
 - **CON-003**: An active ragdoll is a proposed character-architecture experiment, not a mandatory initial implementation or acceptance gate.
@@ -121,19 +138,49 @@ This plan establishes the architecture and validation sequence for a Windows-fir
 | TASK-031 | Let agents playtest headlessly: MCP control input, platforms and controller state in `sim_state`/`sim_load_scene`, and a recorded run that completes the prototype level. | Yes: `sim_control`, player/platform state, recorded inputs and `sim_evaluate` input scripts; the updated 233-step prototype-level run reaches the goal and replays exactly. | 2026-11-29 |
 | TASK-032 | Add one springy interaction (e.g. bounce pad or elastic joint) to the level once the base loop is playable. | Yes: `step_two` uses restitution 0.7 and renders orange; a headless drop produced 2.460685 m/s upward speed, and the three-jump route reaches the goal in 233 steps. | 2026-11-29 |
 
+### Implementation Phase 8
+
+- GOAL-008: Import Blender geometry into declarative scenes without changing implicit loading or physics ownership.
+
+| Task | Description | Completed | Date |
+|------|-------------|-------------|------|
+| TASK-033 | Import glTF 2.0 models and use their triangle meshes for rendering and collision in scene files. | Yes: `crates\model`, scene-relative loading via `--scene` and `flex-scene validate`, dynamic convex hulls and static concave trimeshes. MCP accepts inline meshes but does not resolve model paths; the watcher monitors the scene JSON only. Materials, textures and animation are ignored; large-mesh performance is unmeasured. Evidence: `crates\scene\README.md` and `crates\model\README.md`. | 2026-11-30 |
+| TASK-034 | Add `.github\skills\flex-polyhaven-import` with an explicit, no-overwrite downloader for official glTF assets, their buffers/textures and a checksum provenance manifest; prepare the duck, crate and board in `schemas\examples\polyhaven.scene.json` without changing default startup. | Yes: offline importer regressions, scene-file validation, normalized dimensions, 600 finite headless steps and a preserved Vulkan image. This is asset-import acceptance, not TEST-004 precision acceptance: maximum measured floor penetration is 56.36 mm. Evidence: `crates\scene\README.md` and `docs\album`. | 2026-11-30 |
+
+### Implementation Phase 9
+
+- GOAL-009: Display the imported Poly Haven assets with materials, textures and basic lighting while physics remains authoritative.
+- Prerequisites: TASK-035 requires TASK-033; TASK-036 and TASK-037 each require TASK-035 and may proceed independently; TASK-038 requires TASK-034–037.
+- Initial scope: opaque glTF metallic-roughness materials, one directional
+  key light and constant ambient fill. Shadows, HDRI/IBL, multiple dynamic
+  lights, transmission, transparency and animation are deferred. Unsupported
+  requested features must produce an explicit diagnostic.
+
+| Task | Description | Completed | Date |
+|------|-------------|-------------|------|
+| TASK-035 | Extend `crates\model\src\lib.rs` with render-only primitive/material assignments, vertex normals, UV0 and tangents; preserve authored normals and generate missing normals/tangents when required. Import `baseColorFactor`, `metallicFactor`, `roughnessFactor`, emissive factor and texture references with glTF defaults. Carry this render data through `crates\scene` and `src\scene.rs` without merging away material boundaries or changing the existing physics mesh. | No | |
+| TASK-036 | Add bounded PNG/JPEG image loading for scene-relative glTF URIs, data URIs and GLB buffer views in `crates\model`; reject traversal and unsupported image formats explicitly. In `src\render.rs`, upload and reuse textures/samplers, implement base-color/emissive sRGB versus linear normal/occlusion/metallic-roughness maps, UV0 and glTF sampler wrap/filter modes. Read occlusion from R, roughness from G and metallic from B (including Poly Haven ARM maps). Supply neutral maps only when a texture is omitted; a declared missing or corrupt image is an error. | No | |
+| TASK-037 | Add a backward-compatible optional `lighting` field to `schemas\scene.schema.json` and `crates\scene`: a nonzero directional-light vector, finite nonnegative RGB/intensity and constant ambient RGB/intensity. Add matching render uniforms and world-space normals with the inverse-transpose normal matrix in `src\render.rs` and `src\scene.wgsl`; implement direct metallic-roughness shading plus ambient diffuse fill. `--scene` selects the authored setup explicitly; omitted lighting preserves the current appearance and debug colors, with no physics mutation. | No | |
+| TASK-038 | Add material/texture parser regressions, missing/corrupt image and lighting validation cases, plus an opt-in Vulkan render test that compares textured/untextured and light-on/light-off captures at the same paused physics state. Exercise the duck, crate and board together in `schemas\examples\polyhaven.scene.json`, retain a dated image in `docs\album`, and document measured limits and commands in `crates\model\README.md` and `docs\agentic.md`. | No | |
+
+Acceptance gates: TEST-011–013. These tasks are planned, not capabilities
+provided by the geometry-only importer or the current flat-shading shader.
+
 ### Agentic catalog (AG-22)
 
 AG-22 is implemented: read-only MCP resource
 list/read and prompt list/get, bundled ADRs and experiment READMEs, published
 tool input schemas, the built-in headless scenario, the AG-20 scene schema
-(`flex://schemas/scene`) and the six built-in declarative scene examples
+(`flex://schemas/scene`) and the seven built-in declarative scene examples
 (`flex://scenes/examples/{id}`) as the versioned saved scenes. Prompts supply
 bounded experiment instructions and ADR review.
 The catalog performs no runtime filesystem access or simulation mutation;
 inspector ScenarioFile configurations are not implicitly imported or converted.
 URI templates, subscriptions and change notifications are not supported.
 Headless protocol tests cover discovery, error contracts, stdio and
-state/recording preservation.
+state/recording preservation. The `flex://catalog/availability` text still
+lists the original six examples, although discovery also exposes
+`prototype-level`.
 
 AG-24 is in progress: the headless `sim_load_scene` tool validates a
 flex-scene v1 document (or built-in example id) with `crates\scene`, reports
@@ -157,23 +204,27 @@ paths; size and count limits are 1 MiB and 1,000 bodies/joints. A
 examples against the schema and the physics types, and schema/parser
 agreement on invalid documents; the chain example runs 60 steps without
 fault. There is no timestep or plugin support in the format. Mesh support
-(2026-11-29): box bodies may use a `mesh` shape (convex hull collider) and a
+(2026-11-30): dynamic bodies may use a `mesh` shape (convex hull collider) and a
 `meshes` section adds static trimesh geometry (concave allowed), both inline
 or from a Blender glTF 2.0 model loaded by the host through `crates\model`
-(see DEP-008). `sim_create`,
+(see DEP-008). Only `--scene` and `flex-scene validate` resolve model files;
+MCP accepts inline meshes but rejects model references; the gallery is a
+closed set of bundled examples.
+`sim_create`,
 recordings and default startup are unchanged; files are never read implicitly.
-The developer inspector now exposes six bundled JSON examples (default,
-stack, bounce, friction, two-link chain and 48-box rain) through an explicit
+The developer inspector now exposes seven bundled JSON examples (default,
+stack, bounce, friction, two-link chain, 48-box rain and prototype level) through an explicit
 selector/load command. Loading and restarting preserve pause and rebuild the
 complete scene, including joints, at the host command boundary with fresh
 inspector IDs. Parameter-only recording/draft reset retain their old contract.
-Gallery tests validate the schema and sample 600 headless steps; limits and
-measurements are in `crates\scene\README.md`. Bounce transient floor overlap
+Gallery tests validate the schema and sample 600 headless steps; the original
+six-example measurements and separate prototype measurements are in
+`crates\scene\README.md`. Bounce transient floor overlap
 is 52.56 mm even with CCD: a visual demo, not TEST-004 acceptance evidence.
 No GPU performance or long-run stability claim is made.
 Joints on boxes with the default Z translation lock
 are documented as divergent, not rejected. The previously planned MCP
-publication is implemented: AG-22 publishes the schema and six built-in
+publication is implemented: AG-22 publishes the schema and seven built-in
 examples, and AG-24 provides headless
 `sim_load_scene` for documents and examples. Live MCP scene loading, ragdoll,
 and deformable exposure remain outside the completed scope.
@@ -198,11 +249,12 @@ or GPU performance claim is made.
 
 ### Authoring skills (AG-23)
 
-Three project skills cover declarative scene authoring, isolated experiment
-crates, and reproducible result recording. They retain the existing opt-in
-boundaries and preserve earlier measurements. Arbitrary scene simulation uses
-an explicit headless test of the existing `flex-scene` API; the validation CLI
-does not step physics and MCP does not load scene files.
+Project skills cover declarative scene authoring, isolated experiment
+crates, reproducible result recording and explicit Poly Haven asset import
+(`.github\skills\flex-polyhaven-import`). They retain the existing opt-in
+boundaries and preserve earlier measurements. Headless `sim_load_scene`
+accepts a scene document or bundled example, not a filesystem path; model
+references require a host loader. The validation CLI does not step physics.
 
 ### Live engine control (AG-10/11)
 
@@ -305,7 +357,7 @@ or optimiser is provided; limits and measurements are in
 - **DEP-005**: egui and egui-winit/egui-wgpu integrations for optional diagnostics.
 - **DEP-006**: Rapier 3D and Parry 3D as the rigid/soft-body foundation.
 - **DEP-007**: 3D math types compatible with the selected wgpu, scene, and Rapier interfaces.
-- **DEP-008**: Asset loading only after the first in-code mesh and basic scene prove the runtime. Implemented (2026-11-29) for static geometry: `crates\model` (`flex-model`, only `serde`/`serde_json`) imports glTF 2.0 `.glb`/`.gltf` triangle meshes exported from Blender; `--scene` resolves scene-relative models and the renderer draws them with flat shading. Materials, UVs, textures, skins and animation are ignored; dynamic meshes collide as their convex hull.
+- **DEP-008**: Asset loading only after the first in-code mesh and basic scene prove the runtime. Implemented (2026-11-30) for mesh geometry: `crates\model` (`flex-model`, only `serde`/`serde_json`) imports glTF 2.0 `.glb`/`.gltf` triangle meshes exported from Blender; `--scene` resolves scene-relative models and the renderer draws them with flat shading. Materials, UVs, textures, skins and animation are ignored; dynamic meshes collide as their convex hull.
 
 ## 5. Files
 
@@ -317,7 +369,9 @@ or optimiser is provided; limits and measurements are in
 - **FILE-006**: docs\toolchain.md records local exceptions and installed tool locations without moving existing tools by default.
 - **FILE-007**: docs\arquitectura.md records the proposed component diagram and data boundaries.
 - **FILE-008**: docs\dependencias.md records the version candidates, features, fork provenance, and update policy.
-- **FILE-009**: GLOSSARY.md defines the engine's domain vocabulary.
+- **FILE-009**: `.github\skills\flex-polyhaven-import`, `schemas\examples\polyhaven.scene.json` and `schemas\examples\models\polyhaven` define the asset-authoring workflow and its opt-in reference scene.
+- **FILE-010**: `crates\model\src\lib.rs`, `crates\scene\src\lib.rs`, `schemas\scene.schema.json`, `src\scene.rs`, `src\render.rs` and `src\scene.wgsl` are the planned material, texture and lighting boundaries (TASK-035–038).
+- **FILE-011**: GLOSSARY.md defines the engine's domain vocabulary.
 
 ## 6. Testing
 
@@ -336,6 +390,9 @@ or optimiser is provided; limits and measurements are in
 - **TEST-008**: Bench soft-body and deformable-collider prototypes separately before integrating them into the main scene.
 - **TEST-009**: Verify soft-body tearing/cutting isolates pieces, updates deformable meshes, and does not corrupt fixed-step state.
 - **TEST-010**: Document why fluid and general destruction remain external or future experiments if Rapier core APIs do not provide the required behavior.
+- **TEST-011**: For TASK-035/036, load a fixture with two primitive materials and PNG/JPEG textures in external, data-URI and GLB-buffer-view forms. Assert preserved UVs/material assignments, glTF defaults and the ARM R/G/B mapping. Missing/corrupt images, traversal and unsupported formats must return explicit errors; existing geometry/collider regression outputs must remain unchanged.
+- **TEST-012**: For TASK-037, assert omitted lighting preserves legacy render configuration, valid key/ambient values round-trip, and zero-length directions, negative intensities and non-finite/out-of-range values are rejected with field paths. Rendering changes must not change any paused physics state.
+- **TEST-013**: For TASK-038, capture a fixed paused Vulkan scene at 640x360 with a UV checker and a neutral material. Require at least 100 pixels to differ by >=8/255 in one RGB channel between textured/untextured captures and between key-on/key-off captures with nonzero ambient. Include a nonuniformly scaled model for normal-matrix inspection; preserve the Poly Haven milestone image and document the capture revision, light parameters and limits. Do not claim GPU performance from these image checks.
 - **TEST-005/008/009/010 evidence**: Isolated experiment results and their limitations are documented in `crates\ragdoll\README.md` and `crates\deformables\README.md`. The deformable floor-contact experiment measures contact skin separately from geometric clearance. These do not establish renderer or integrated-engine acceptance.
 - **Core joint API evidence (REQ-006)**: `flex-physics` now creates and removes validated revolute (explicit per-body axes) and spherical impulse joints between boxes or a fixed world frame, with atomic rejection, stale-id errors, and reset reconstruction of a construction-time `Articulation`. Headless tests in `crates\physics\tests\joints.rs` measured maximum anchor separation of 0.0416 mm (revolute, 600 steps), 0.0435 mm (spherical, 600 steps, 0.4387 m out-of-plane swing), and 0.2786 mm (two-link revolute chain, 1,200 steps), plus bit-identical traces after reset. Exposed declaratively through the AG-20 scene format (`crates\scene`) and loadable headless over MCP with `sim_load_scene`; this advances AG-24 but does not complete it or any ragdoll task.
 

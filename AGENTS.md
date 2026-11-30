@@ -35,7 +35,8 @@ Ejecuta solo los crates afectados. Los tests de `crates\tools` con
   headless sin GPU. Úsalo para experimentar y validar física.
 - Skills en `.github\skills\`: `motor-flex` para preparar y validar el motor;
   `flex-scene-authoring` para escenas declarativas; `flex-experiment-authoring`
-  para experimentos aislados; `flex-experiment-results` para registrar evidencia.
+  para experimentos aislados; `flex-experiment-results` para registrar evidencia;
+  `flex-polyhaven-import` para descargar y preparar modelos CC0 de Poly Haven.
 - Necesidades y etapas agentic: `docs\agentic.md`.
 
 ## Reglas

@@ -1,0 +1,32 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "polyhaven",
+  "bodies": [
+    {
+      "id": "player",
+      "center": [-2, 1.5, 0],
+      "ccd": true,
+      "shape": { "type": "mesh", "model": "models/polyhaven/player/model.gltf" }
+    },
+    {
+      "id": "obstacle",
+      "center": [0, 1.5, 0],
+      "ccd": true,
+      "shape": { "type": "mesh", "model": "models/polyhaven/obstacle/model.gltf" }
+    }
+  ],
+  "player": { "body": "player" },
+  "meshes": [
+    {
+      "id": "platform_one",
+      "center": [2, 0.6, 0],
+      "model": "models/polyhaven/platform/model.gltf"
+    },
+    {
+      "id": "platform_two",
+      "center": [4.5, 1.4, 0],
+      "model": "models/polyhaven/platform/model.gltf"
+    }
+  ]
+}

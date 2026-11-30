@@ -1,0 +1,61 @@
+{
+  "asset": "rubber_duck_toy",
+  "source": "https://polyhaven.com/a/rubber_duck_toy",
+  "license": "CC0-1.0",
+  "license_url": "https://polyhaven.com/license",
+  "downloaded_utc": "2026-11-30T07:36:50.6944645Z",
+  "resolution": "1k",
+  "authors": {
+    "Plat251": "All"
+  },
+  "files": [
+    {
+      "sha256": "dcf036297843dad2775841fc41208fae8c776066848d3f6e26efa42eb98d5016",
+      "size": 3180,
+      "md5": "da655b3c5bd4dcf29bc60a7b7bfe903c",
+      "path": "rubber_duck_toy.gltf",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/rubber_duck_toy/rubber_duck_toy_1k.gltf"
+    },
+    {
+      "sha256": "381e1373b99a4ff23d5ee02cb66bfb5e7d897eaa280581f19b652c38ffd83314",
+      "size": 105376,
+      "md5": "2ab5ea380067b76e3ba7e8db8ad0844a",
+      "path": "rubber_duck_toy.bin",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/rubber_duck_toy/rubber_duck_toy.bin"
+    },
+    {
+      "sha256": "fc00541d9708328f383498914a5ed9935231a87f15ec002d5675af3f2347b544",
+      "size": 48768,
+      "md5": "fb224351ee15cb9c0607d3a28a49ce1d",
+      "path": "textures/rubber_duck_toy_nor_gl_1k.jpg",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/rubber_duck_toy/rubber_duck_toy_nor_gl_1k.jpg"
+    },
+    {
+      "sha256": "c968d6185c3ec57a430818e6af85c2ba2880c7ee19ccb1a0171730926175cfd6",
+      "size": 231027,
+      "md5": "49b9676f8d253baf6c054771fd023608",
+      "path": "textures/rubber_duck_toy_diff_1k.jpg",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/rubber_duck_toy/rubber_duck_toy_diff_1k.jpg"
+    },
+    {
+      "sha256": "07df1a805350811e8522dafce6133b98ce2f191326e7256315a15dfaaa4193a0",
+      "size": 346707,
+      "md5": "6128a89af1c8e20e432b54abf30c9371",
+      "path": "textures/rubber_duck_toy_arm_1k.jpg",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/1k/rubber_duck_toy/rubber_duck_toy_arm_1k.jpg"
+    }
+  ],
+  "prepared": {
+    "vertices": 2489,
+    "triangles": 4288,
+    "path": "model.gltf",
+    "centered": true,
+    "sha256": "7bb92ca74a7d749c488aa712f0e772bb78f02039a71df0c1f997ff60041e6a97",
+    "size_m": [
+      0.8,
+      0.8,
+      0.6
+    ],
+    "yaw_degrees": 90.0
+  }
+}

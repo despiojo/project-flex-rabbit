@@ -26,8 +26,9 @@ cuenta, no recarga en caliente y no requiere GPU.
 | `box-rain.scene.json` | 48 cajas, carga comparativa de contactos/solver, dentro del límite live de 64. |
 | `prototype-level.scene.json` | Jugador, caja empujable y cuatro plataformas; `step_two` tiene restitución 0.7 y sirve de plataforma rebotadora. |
 
-`blender-model.scene.json` no forma parte de la galería porque referencia un
-modelo externo; se carga con `--scene` o `flex-scene validate`.
+`blender-model.scene.json` y `polyhaven.scene.json` no forman parte de la
+galería porque referencian modelos externos; se cargan con `--scene` o
+`flex-scene validate`.
 
 Los ejemplos no cambian el arranque. La carga se valida y construye antes
 de sustituir el mundo, fuera del render y los pasos físicos; conserva pausa
@@ -130,8 +131,9 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   (`Scenario::default()`, `BoxSpec::default()`, `AxisLocks::default()`). Si
   se omite `bodies`, la escena no tiene cajas; a diferencia de `sim_create`,
   no se añade una caja implícita.
-- Cuerpos: solo cajas (`shape.type = "box"`). `id` es obligatorio, cumple
-  `^[a-z][a-z0-9_-]{0,63}$` y no puede ser `world`. La caja `i` del array
+- Cuerpos dinámicos: cajas (`shape.type = "box"`) o mallas
+  (`shape.type = "mesh"`). `id` es obligatorio, cumple
+  `^[a-z][a-z0-9_-]{0,63}$` y no puede ser `world`. El cuerpo `i` del array
   se convierte en `BoxId::from_index(i)`; `Scene::box_id` resuelve la
   correspondencia. La componente Z de `linear_velocity` debe ser 0.
 - `locks` es opcional. Si se omite, la caja usa los bloqueos por defecto de
@@ -346,3 +348,71 @@ cerrado de 8 × 2 m, fondo a 0.25 m entre x = ±1.2 y bordes a 1.45 m).
 Límites: solo envolvente convexa para cuerpos; normales planas por triángulo
 en el render; sin materiales, UV, texturas ni animación; no se mide
 rendimiento con mallas grandes.
+
+### Assets Poly Haven: medidas — 2026-11-30
+
+Base `354d6308b35b2a7007b0e90ec3bd0c5d706695d0` más los cambios sin confirmar
+de TASK-034. Windows 11 Pro `10.0.26300`, Ryzen 9 5950X; toolchain
+`+1.99.1-x86_64-pc-windows-msvc` (rustc `58cf8f9c3`), perfil debug, sin features
+adicionales para las pruebas de escena. Rapier
+`3406750a38286a0d3c7d0f4be2f9d53153e81d90` más el parche local, huella de
+`git diff --binary HEAD | git hash-object --stdin`:
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06`.
+
+Los recursos de `schemas\examples\models\polyhaven` son
+[CC0](https://polyhaven.com/license), incluidos los JPEG a 1k para el futuro
+soporte de materiales. Cada directorio contiene el glTF original, buffers,
+texturas, `model.gltf` centrado en su AABB y `provenance.json` con autores,
+URL, fecha, dimensiones y checksums. Los 21 archivos suman 4.955.941 bytes.
+No se ejecutó Blender: el glTF oficial también se puede importar desde su
+interfaz. Comandos desde la raíz; las salidas deben ser directorios nuevos:
+
+```powershell
+& .\.github\skills\flex-polyhaven-import\scripts\import-polyhaven.ps1 -Asset rubber_duck_toy -OutputDirectory schemas\examples\models\polyhaven\player -Size 0.8,0.8,0.6 -YawDegrees 90
+& .\.github\skills\flex-polyhaven-import\scripts\import-polyhaven.ps1 -Asset wooden_crate_02 -OutputDirectory schemas\examples\models\polyhaven\obstacle -Size 0.9,0.65,0.6 -YawDegrees 90
+& .\.github\skills\flex-polyhaven-import\scripts\import-polyhaven.ps1 -Asset wooden_cutting_board -OutputDirectory schemas\examples\models\polyhaven\platform -Size 2.4,0.25,1.2
+& .\.github\skills\flex-polyhaven-import\scripts\test-import-polyhaven.ps1
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\scene\Cargo.toml -- validate schemas\examples\polyhaven.scene.json
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml --test scene polyhaven_assets -- --nocapture
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --manifest-path crates\scene\Cargo.toml --all-targets -- -D warnings
+```
+
+| Recurso | Vértices | Triángulos | Dimensiones X/Y/Z (m) |
+|---|---:|---:|---|
+| [Rubber Duck Toy](https://polyhaven.com/a/rubber_duck_toy) | 2489 | 4288 | 0,8 / 0,8 / 0,6 |
+| [Wooden Crate 02](https://polyhaven.com/a/wooden_crate_02), cuerpo y tapa fusionados | 3719 | 5176 | 0,9 / 0,65 / 0,6 |
+| [Wooden Cutting Board](https://polyhaven.com/a/wooden_cutting_board) | 2299 | 3520 | 2,4 / 0,25 / 1,2 |
+
+El validador devuelve `valid:true`, dos cuerpos, dos mallas estáticas y cero
+uniones. La regresión verifica dimensiones y centrado con tolerancia de
+0,00001 m y carga cada uno de los tres modelos una sola vez. Las 19 pruebas
+de escena pasan; clippy sin warnings. La prueba offline cubre jerarquía,
+normalización, preservación de materiales/texturas, hashes, errores de red,
+integridad, rutas inseguras, compresión no soportada y rechazo de sobrescritura.
+
+En 600 pasos de 1/60 s, gravedad -9,81 m/s², semilla predeterminada 0, entrada
+neutra y dos cuerpos inicialmente en Y=1,5 m, CCD activo: velocidad máxima
+4,905006 m/s, Z absoluto máximo 0 m, estados finitos y ningún fallo.
+**La penetración transitoria máxima es 56,359082 mm**, tanto en la AABB como
+en los vértices transformados: supera los 5 mm de TEST-004. El ensayo previo
+sin CCD dio el mismo máximo. Una variante con centros iniciales Y=0,41 m
+(pato) e Y=0,335 m (caja) todavía dio 7,398223 mm; no se conserva como escena
+final ni se usa para ocultar el límite. La prueba certifica importación e
+invariantes acotadas, no precisión de contactos ni una ruta jugable.
+No se cambió la física para este hito.
+
+Captura real de la escena en Vulkan, NVIDIA GeForce RTX 4090, driver
+`32.0.16.2140` (NVIDIA 621.40), 1280×720:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\polyhaven.scene.json --agent-pipe flex-polyhaven-66b9d18c
+```
+
+Mediante `flex-mcp --agent-pipe flex-polyhaven-66b9d18c`: `sim_pause(true)`,
+`sim_reset`, `frame_screenshot` a
+`docs\album\2026-11-30-task-034-polyhaven.png`. La captura está pausada en el
+paso 0 y no cambia `sim_state`; `ffprobe` confirma PNG de 1280×720. La
+aplicación se cerró al terminar. Véase el [álbum](../../docs/album/README.md).
+Se observan geometría y colores de diagnóstico, no materiales/texturas.
+No se midió rendimiento GPU, aceptación del recorrido ni estabilidad prolongada.

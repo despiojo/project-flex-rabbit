@@ -723,6 +723,79 @@ fn blender_example_loads_each_model_once_and_settles_in_the_valley() {
 }
 
 #[test]
+fn polyhaven_assets_are_centered_scaled_and_load_as_a_scene() {
+    let dir = examples_dir();
+    let source = include_bytes!("../../../schemas/examples/polyhaven.scene.json");
+    let expected = [
+        ("player", [0.8, 0.8, 0.6], 4288),
+        ("obstacle", [0.9, 0.65, 0.6], 5176),
+        ("platform", [2.4, 0.25, 1.2], 3520),
+    ];
+    for (role, size, triangles) in expected {
+        let model = flex_model::load_file(&dir.join(format!("models/polyhaven/{role}/model.gltf")))
+            .unwrap();
+        let mesh = model.merged(role).unwrap();
+        assert_eq!(mesh.triangles.len(), triangles);
+        let (min, max) = mesh.bounds().unwrap();
+        for axis in 0..3 {
+            assert!((max[axis] - min[axis] - size[axis]).abs() < 0.00001);
+            assert!((max[axis] + min[axis]).abs() < 0.00001);
+        }
+    }
+    let mut loads = Vec::new();
+    let scene = flex_scene::parse_with_models(source, &mut |model| {
+        loads.push(model.to_owned());
+        flex_model::load_file(&dir.join(model))
+    })
+    .unwrap();
+    assert_eq!(loads.len(), 3, "the two platforms share one model load");
+    assert_eq!(scene.scenario().static_meshes.len(), 2);
+    assert_eq!(scene.player(), scene.box_id("player"));
+    let mut sim = scene.build().unwrap();
+    let (mut penetration, mut abs_z, mut speed) = (0.0_f32, 0.0_f32, 0.0_f32);
+    let mut aabb_penetration = 0.0_f32;
+    for _ in 0..600 {
+        sim.advance_steps(1).unwrap();
+        assert!(sim.diagnostics().fault.is_none());
+        for id in sim.box_ids() {
+            let state = sim.box_state(id).unwrap();
+            assert!(state.pose.translation.iter().all(|v| v.is_finite()));
+            assert!(state.linear_velocity.iter().all(|v| v.is_finite()));
+            aabb_penetration = aabb_penetration.max(-state.bottom_y);
+            let [x, y, z, w] = state.pose.rotation;
+            let mesh = scene.scenario().boxes[id.index()].mesh.as_ref().unwrap();
+            // Measure actual transformed vertices, not a rotated local AABB.
+            let bottom = mesh
+                .positions
+                .iter()
+                .map(|p| {
+                    state.pose.translation[1]
+                        + 2.0 * (x * y + z * w) * p[0]
+                        + (1.0 - 2.0 * (x * x + z * z)) * p[1]
+                        + 2.0 * (y * z - x * w) * p[2]
+                })
+                .fold(f32::MAX, f32::min);
+            penetration = penetration.max(-bottom);
+            abs_z = abs_z.max(state.pose.translation[2].abs());
+            speed = speed.max(
+                state
+                    .linear_velocity
+                    .iter()
+                    .map(|v| v * v)
+                    .sum::<f32>()
+                    .sqrt(),
+            );
+        }
+    }
+    println!(
+        "polyhaven: vertex_floor_penetration_m={penetration:.9} aabb_floor_overlap_m={aabb_penetration:.9} abs_z_m={abs_z:.9} speed_mps={speed:.6}"
+    );
+    // The measured impact penetration exceeds TEST-004; see the scene README.
+    assert!(abs_z <= 0.001, "{abs_z}");
+    assert!(speed <= 50.0, "{speed}");
+}
+
+#[test]
 fn prototype_bounce_pad_rebounds_the_player() {
     let source = flex_scene::EXAMPLES
         .iter()
