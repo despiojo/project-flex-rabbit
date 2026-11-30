@@ -152,7 +152,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | Adaptador opt-in `crates/plugin-wasm` con pruebas adversariales; falta integración en aplicación/MCP | 🚧 |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api`; equilibrio activo y animación procedural pendientes | 🚧 |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
-| AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | Opt-in en `flex-mcp` headless con `tools/list_changed` y skill `flex-plugin-tools`; plugin-api 18 y agent 61 pruebas ok (2026-11-30); falta live | 🚧 |
+| AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | Opt-in en `flex-mcp` headless con `tools/list_changed` y skill `flex-plugin-tools`; plugin-api 18 y agent 63 pruebas ok (2026-11-30); falta live | 🚧 |
 
 ### Transversal
 
