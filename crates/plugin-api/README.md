@@ -2,7 +2,7 @@
 
 Sistema de plugins nativo (AG-30). Define el trait `Plugin`, el manifiesto
 con capacidades declaradas y `PluginHost`, que valida el registro, aplica el
-ciclo de vida y es el único que muta la simulación. Headless: depende solo de
+ciclo de vida y envía comandos a la física validada. Headless: depende solo de
 `flex-physics`. Decisión y límites en
 [`docs/adr/0006-plugins-nativos.md`](../../docs/adr/0006-plugins-nativos.md).
 
@@ -20,6 +20,9 @@ host.shutdown()?;                     // orden inverso; también en Drop
 
 Si el integrador controla los pasos (p. ej. `advance_frame`), debe llamar a
 `pre_step` una vez antes de cada paso fijo; no avanza el tiempo.
+`pre_step_with_box_limit` aplica la misma frontera, rechaza cada `AddBox`
+que exceda el máximo indicado y devuelve los ids de los plugins rechazados
+además del informe habitual.
 
 Un plugin declara lo que necesita; todo lo demás se deniega:
 
@@ -44,12 +47,14 @@ Un plugin declara lo que necesita; todo lo demás se deniega:
   `HostError::Physics` (`invalid_state`); recupera con `Simulation::reset`.
 - Error o pánico en un hook: el plugin pasa a `Faulted`, se descartan sus
   comandos del tick y no recibe más llamadas, ni siquiera `shutdown`.
+- El cierre explícito devuelve sus fallos; el cierre automático al destruir
+  el host los informa en stderr.
 - Códigos estables: `invalid_name`, `duplicate_name`,
   `unsupported_api_version`, `too_many_plugins`, `invalid_phase`,
   `plugin_panicked`, `plugin_failed`, `capability_denied`, `unknown_box`.
 
-No es un sandbox: ver límites en el ADR. No está integrado todavía en la
-aplicación ni en `flex-mcp`.
+No es un sandbox: ver límites en el ADR. `flex-mcp` permite registrar plugins
+nativos enlazados opt-in en headless; la aplicación gráfica aún no los integra.
 
 ## Ejemplo y validación
 

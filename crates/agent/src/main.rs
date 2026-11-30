@@ -4,12 +4,34 @@
 
 use std::io::{self, BufRead, Write};
 
+use flex_plugin_api::{
+    Capability, Plugin, PluginCommand, PluginError, PluginManifest, StepContext,
+};
+
+struct DemoGravity;
+
+impl Plugin for DemoGravity {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest::new("examples.gravity", &[Capability::CommandWorld])
+    }
+
+    fn on_step(&mut self, ctx: &mut StepContext<'_>) -> Result<(), PluginError> {
+        ctx.submit(PluginCommand::SetGravity([0.0, -4.0, 0.0]))
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let pipe = match args.next().as_deref() {
-        None => None,
-        Some("--agent-pipe") => Some(args.next().ok_or("--agent-pipe requires a name")?),
-        Some(_) => return Err("usage: flex-mcp [--agent-pipe NAME]".into()),
+    let (pipe, demo) = match args.next().as_deref() {
+        None => (None, false),
+        Some("--agent-pipe") => (
+            Some(args.next().ok_or("--agent-pipe requires a name")?),
+            false,
+        ),
+        Some("--plugin-demo-gravity") => (None, true),
+        Some(_) => {
+            return Err("usage: flex-mcp [--agent-pipe NAME | --plugin-demo-gravity]".into());
+        }
     };
     if args.next().is_some() {
         return Err("unexpected argument".into());
@@ -22,7 +44,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if pipe.is_some() {
         return Err("named-pipe live mode requires Windows".into());
     }
-    let mut server = pipe.is_none().then(flex_agent::Server::new);
+    let mut server = if demo {
+        Some(
+            flex_agent::Server::with_plugins(vec![Box::new(DemoGravity)])
+                .map_err(|error| format!("{}: {}", error.code, error.message))?,
+        )
+    } else {
+        pipe.is_none().then(flex_agent::Server::new)
+    };
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -83,6 +112,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             break;
         }
+    }
+    if let Some(server) = &mut server {
+        server
+            .shutdown_plugins()
+            .map_err(|error| format!("{}: {}", error.code, error.message))?;
     }
     Ok(())
 }
