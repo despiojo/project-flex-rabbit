@@ -335,7 +335,11 @@ pub fn shoulder_sweep_trace() -> Result<String, String> {
                 out.push_str("{\"center\":");
                 json_array(
                     &mut out,
-                    &[state.position.x + dx, state.position.y + dy, state.position.z],
+                    &[
+                        state.position.x + dx,
+                        state.position.y + dy,
+                        state.position.z,
+                    ],
                 );
                 out.push_str(",\"rotation\":");
                 json_array(&mut out, &state.rotation);

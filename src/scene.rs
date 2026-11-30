@@ -3071,7 +3071,10 @@ mod tests {
         let mut traced = example_scene("default.scene.json");
         traced.set_trace(crate::trace::Trace::parse(trace.as_bytes()).unwrap());
         let base_lines = plain.debug_lines().unwrap().len();
-        assert_eq!(traced.poses().unwrap().len(), plain.poses().unwrap().len() + 1);
+        assert_eq!(
+            traced.poses().unwrap().len(),
+            plain.poses().unwrap().len() + 1
+        );
         assert_eq!(traced.debug_lines().unwrap().len(), base_lines);
         for _ in 0..30 {
             plain.single_step().unwrap();
@@ -3081,6 +3084,9 @@ mod tests {
         assert_eq!(traced.debug_lines().unwrap().len(), base_lines + 1);
         assert_eq!(body_poses(&traced), body_poses(&plain));
         traced.reset(Instant::now()).unwrap();
-        assert_eq!(traced.poses().unwrap().len(), plain.poses().unwrap().len() + 1);
+        assert_eq!(
+            traced.poses().unwrap().len(),
+            plain.poses().unwrap().len() + 1
+        );
     }
 }

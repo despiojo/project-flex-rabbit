@@ -67,11 +67,21 @@ fn main() -> Result<(), String> {
                     out.push(',');
                 }
                 first = false;
-                boxed(&mut out, at([p.x, p.y, 0.0]), [radius, radius, radius], [0.3, 0.75, 1.0, 1.0]);
+                boxed(
+                    &mut out,
+                    at([p.x, p.y, 0.0]),
+                    [radius, radius, radius],
+                    [0.3, 0.75, 1.0, 1.0],
+                );
             }
             let b = run.body_translation();
             out.push(',');
-            boxed(&mut out, at([b.x, b.y, b.z]), [half.x, half.y, half.z], [1.0, 0.5, 0.1, 1.0]);
+            boxed(
+                &mut out,
+                at([b.x, b.y, b.z]),
+                [half.x, half.y, half.z],
+                [1.0, 0.5, 0.1, 1.0],
+            );
             let corners = [
                 [min.x, min.y],
                 [max.x, min.y],
@@ -103,6 +113,10 @@ fn main() -> Result<(), String> {
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.to_string_lossy()))?;
     file.write_all(out.as_bytes()).map_err(|e| e.to_string())?;
-    println!("{} frames -> {}", STEPS / STRIDE + 1, path.to_string_lossy());
+    println!(
+        "{} frames -> {}",
+        STEPS / STRIDE + 1,
+        path.to_string_lossy()
+    );
     Ok(())
 }

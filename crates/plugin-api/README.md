@@ -126,7 +126,13 @@ como plugin opt-in (`read_bodies` + `command_bodies`), con un arnés de
 ensayos deterministas (`run_trial`) y un barrido. Mientras la caja se inclina
 alejándose de la vertical (|θ| > 0.02 rad y θ·ω > 0) sube su amortiguamiento
 angular con `SetBoxProperties`; en otro caso restaura el valor inicial. Solo
-disipa energía: no puede aplicar un par restaurador.
+disipa energía: no puede aplicar un par restaurador. Desde el 2026-11-30 el
+plugin compara con el amortiguamiento actual del mundo en lugar de guardar si
+está activo, de modo que un reset live no lo deja desfasado; solo emite un
+comando al cambiar el valor, como antes; repetido el barrido release tras el
+cambio, umbrales, máximos y comandos coinciden con la tabla siguiente. La
+aplicación gráfica lo ejecuta con
+`--plugin-demo-balance-damper` (ver `crates\agent\README.md`).
 
 Ensayo: caja de semiejes `[0.2, 0.8, 0.2]` m (ángulo crítico
 `atan(0.2/0.8)` = 0.2450 rad), apoyada en el suelo por defecto, que empieza

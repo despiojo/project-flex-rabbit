@@ -18,7 +18,8 @@ fn main() -> Result<(), String> {
             .create_new(true)
             .open(&args[1])
             .map_err(|e| format!("{}: {e}", args[1]))?;
-        file.write_all(trace.as_bytes()).map_err(|e| e.to_string())?;
+        file.write_all(trace.as_bytes())
+            .map_err(|e| e.to_string())?;
         println!("trace -> {}", args[1]);
         return Ok(());
     }

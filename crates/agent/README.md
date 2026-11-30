@@ -52,6 +52,29 @@ inspector y stderr. Durante `frame_record`, los eventos se agregan entre los
 fragmentos de cada llamada. Reset y cambios de escena conservan estado y ticks
 del plugin; las grabaciones de parámetros del inspector no capturan ese estado.
 
+`--plugin-demo-balance-damper`, solo en la aplicación gráfica y combinable con
+`--agent-pipe`, activa el controlador AG-32 de
+`crates\plugin-api\examples\balance_damper.rs` (el mismo código que su
+evaluación headless) sobre la primera caja del escenario, con banda muerta
+0,02 rad y amortiguamiento activo 80. Está pensado para
+`schemas\examples\balance-damper.scene.json`: caja amortiguada a la izquierda y
+control sin plugin a la derecha. Como el plugin sobrevive al reset, lee del
+mundo si el amortiguamiento ya está activo en lugar de guardarlo.
+
+## Reproducción de trazas (`--trace`)
+
+La aplicación gráfica acepta `--trace PATH` (opt-in, incompatible con
+`--renderer-probe`) para ver experimentos aislados que usan su propio Rapier
+(`crates\deformables`, `crates\fluids`, `crates\ragdoll`). La traza es JSON
+`flex-trace` versión 1: `frames[n]` contiene cajas
+(`center`, `rotation` opcional, `half_extents`, `color` en 0..=1) y grupos de
+segmentos (`color`, `segments` como `[ax, ay, az, bx, by, bz]`). El fotograma
+`n` se dibuja tras `n` pasos de la física live y el último se mantiene; se
+añade a la ventana y a las capturas, pero no lee ni modifica la física.
+Límites: 64 MiB, 20.000 fotogramas, 256 cajas y 20.000 segmentos por
+fotograma. `schemas\examples\trace-replay.scene.json` deja el mundo vacío. Es
+una reproducción de datos headless, no una simulación live.
+
 ## Herramientas MCP dinámicas
 
 Un plugin enlazado puede aportar herramientas propias mediante `mcp_tools` y

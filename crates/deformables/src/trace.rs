@@ -227,20 +227,31 @@ pub fn impact_frames() -> Result<Vec<Frame>, String> {
 }
 
 /// TASK-023 rows: (impact speed, break threshold, vertical offset).
-pub const BONDED_ROWS: [(f32, Option<f32>, f32); 3] =
-    [(0.4, Some(0.1), 3.4), (6.0, Some(0.1), 0.9), (6.0, None, -1.6)];
+pub const BONDED_ROWS: [(f32, Option<f32>, f32); 3] = [
+    (0.4, Some(0.1), 3.4),
+    (6.0, Some(0.1), 0.9),
+    (6.0, None, -1.6),
+];
 const BONDED_DX: f32 = -4.0;
 
-fn bonded_row(speed: f32, threshold: Option<f32>, dy: f32, color: Rgba) -> Result<Vec<Frame>, String> {
+fn bonded_row(
+    speed: f32,
+    threshold: Option<f32>,
+    dy: f32,
+    color: Rgba,
+) -> Result<Vec<Frame>, String> {
     let shift = |p: Vector| Vector::new(p.x + BONDED_DX, p.y + dy, p.z);
     let mut frames = Vec::new();
     measure_bonded_impact_observed(speed, threshold, &mut |f: BondedFrame<'_>| {
         let mut frame = Frame::default();
         for &handle in f.fragments {
             let body = &f.world.bodies[handle];
-            frame
-                .boxes
-                .push((shift(body.translation()), quaternion(body), FRAGMENT_HALF, color));
+            frame.boxes.push((
+                shift(body.translation()),
+                quaternion(body),
+                FRAGMENT_HALF,
+                color,
+            ));
         }
         let projectile = &f.world.bodies[f.projectile];
         frame.boxes.push((

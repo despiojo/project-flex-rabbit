@@ -69,8 +69,8 @@ el centro del jugador y no barre el trayecto entre pasos.
   aplicación gráfica.
 - [ ] Continuar el experimento aislado de fluidos TASK-024: el intercambio
   manual de impulsos con Rapier se ha medido en 2D, pero el sólido sale del
-  recipiente y no hay integración de producción ni captura visual.
-  Detalles en [`crates/fluids/README.md`](../crates/fluids/README.md).
+  recipiente y no hay integración de producción. Detalles en
+  [`crates/fluids/README.md`](../crates/fluids/README.md).
 - [ ] Continuar TASK-018/020: un barrido de ganancias del hombro no alcanzó
   el objetivo ni completó la ventana de recuperación en los 27 pares
   ganancia/semilla. Límites y datos en `crates/ragdoll/README.md`.
@@ -78,6 +78,13 @@ el centro del jugador y no barre el trayecto entre pasos.
   concreto, pero no la bloquea; un ensayo de fragmentos unidos rompe una
   unión con unos 50 mm de penetración de manifold. Detalles y límites en
   `crates/deformables/README.md`.
+- [x] Vistas opt-in para el álbum (2026-11-30): `--plugin-demo-balance-damper`
+  ejecuta en live el controlador AG-32 junto a un control sin plugin, y
+  `--trace PATH` reproduce trazas `flex-trace` exportadas por los
+  experimentos aislados TASK-022/023, TASK-024 y TASK-018/020 sin tocar la
+  física. Las cinco capturas están en el [álbum](album/README.md) y se
+  identifican como reproducciones; AG-31 sigue sin captura porque el host
+  WASM no está en la aplicación. Contrato en `crates/agent/README.md`.
 - [x] `flex://catalog/availability` enumera los siete ejemplos; una prueba
   contrasta la lista con los recursos descubiertos.
 - [x] El flujo de CI headless incluye las pruebas propias de `crates/model`.
@@ -152,7 +159,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 |----|-----------|----------------------|--------|
 | AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api`, [ADR 0006](adr/0006-plugins-nativos.md); host opt-in en `flex-mcp` headless y en la aplicación gráfica (live y `frame_record`); sin carga dinámica | 🚧 |
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | Adaptador opt-in `crates/plugin-wasm` con pruebas adversariales; falta integración en aplicación/MCP | 🚧 |
-| AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api`; equilibrio activo y animación procedural pendientes | 🚧 |
+| AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api` y ejecutable live con `--plugin-demo-balance-damper` (captura en el álbum); equilibrio activo y animación procedural pendientes | 🚧 |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
 | AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | Opt-in en `flex-mcp` headless con `tools/list_changed` y skill `flex-plugin-tools`; plugin-api 18, agent 65 y raíz 55 pruebas ok (2026-11-30); falta live | 🚧 |
 
