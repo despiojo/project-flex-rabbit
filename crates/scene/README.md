@@ -302,7 +302,21 @@ los niveles 1 y 3 y la vuelta al nivel 1; no registró resultados ni pasos.
 
 No se han confirmado una caída deliberada y reinicio en cada nivel, los
 tiempos o pasos live, los posibles bloqueos ni las sensaciones del control.
-Tampoco se capturó un APNG, por lo que TASK-019 y TASK-020 siguen pendientes.
+En esa sesión tampoco se capturó un APNG.
+
+### Campaña: grabación live — 2026-11-30
+
+Sobre `78d9e04` (binario debug, Vulkan, RTX 4090, driver 621.40), un script
+por la pipe cargó `level-1.scene.json` con `--scene`, pausó, reinició y grabó
+con `frame_record` (`every_steps` 2, `max_side` 640). Aplicó las rutas de
+`campaign_levels_win_by_script_idle_never_wins_and_states_stay_finite` con
+`sim_control` y `sim_step`, y cargó los niveles 2 y 3 con `sim_load_scene`.
+El título de la ventana marcó `¡Meta alcanzada!` en los pasos 174, 292 y 196,
+idénticos a headless, con 2, 2 y 1 saltos y sin `fault`. Tras cada carga, el
+título volvió al objetivo. Dos ejecuciones produjeron el mismo APNG (2.853.535
+bytes, 377 fotogramas): `docs\album\2026-11-30-game-prototype-campaign.png`.
+Cierra TASK-020. No usa `--campaign` ni el teclado (Enter, R, pérdidas), así que
+TASK-019 sigue pendiente.
 
 ### Nivel jugable: medidas headless — 2026-11-29
 
@@ -614,6 +628,15 @@ máximo de 7,398204 mm durante el reposo. Aumentar la frecuencia de contacto
 estático por sí solo no evita el impacto; combinando ambos ajustes, el máximo
 medido es 2,741128 mm. No se han medido otras alturas, velocidades, escenas,
 coste de detección ni estabilidad prolongada, ni se ha probado visualmente.
+
+#### Caída live — 2026-11-30
+
+Sobre `78d9e04` (binario debug, Vulkan), `polyhaven.scene.json` con soft CCD
+de 0,1 m, contactos estáticos a 240 Hz, texturas e iluminación: tras
+`sim_pause` y `sim_reset`, 10 × `sim_step(60)` sin `fault`. El
+`max_penetration_m` de cada respuesta fue como máximo 2,661 mm (headless: 2,741
+mm). APNG en `docs\album\2026-11-30-task-034-polyhaven-fall.png` (301
+fotogramas). No se midió rendimiento.
 
 ### Corrección opt-in del impacto Poly Haven — 2026-11-30
 
