@@ -182,7 +182,64 @@ velocidad fue 0,026226 frente a 0,012693 m/s, sin que eso demuestre recuperació
 de postura. Una prueba verifica que el impulso cambia la velocidad, que los
 objetivos pasan por sus fases y que se mantiene su acotación.
 
-Quedan sin evaluar objetivos de pie realistas con fuerzas internas, contacto
-de pie completo, detección anticipada de aterrizaje, caídas variadas,
-optimización de ganancias, alcance con codo/mano, cargas distintas, mallas,
-auto-colisión, percepción visual y estabilidad prolongada o multiplataforma.
+En el segundo escenario quedaron sin evaluar objetivos de pie realistas con
+fuerzas internas, contacto de pie completo, detección anticipada de aterrizaje,
+caídas variadas, optimización de ganancias, alcance con codo/mano, cargas
+distintas, mallas, auto-colisión, percepción visual y estabilidad prolongada
+o multiplataforma.
+
+## Ensayo de ajuste del hombro — 2026-11-30
+
+**Pendiente de ejecución:** el barrido y sus pruebas aún no se han compilado
+ni medido; no hay resultados para esta cuadrícula.
+
+Se evalúa si variar sistemáticamente la elasticidad del hombro reduce el error
+de alcance sin disparar las guardas del escenario esférico. No se presupone que
+la configuración con menor error sea estable en otros escenarios ni que el
+resultado sea expresivo visualmente.
+
+El diseño fija de antemano una cuadrícula de rigidez `10, 20, 40` y
+amortiguación `2, 4, 8` para los tres motores de la esférica, manteniendo el
+límite de 8 N·m por eje y el modelo de motor predeterminado de Rapier,
+`AccelerationBased`. Las piernas y el PD externo del torso conservan sus
+parámetros anteriores. Se ejecutan las semillas 24301, 24302 y 24303, con el
+mismo escenario 3D y un paso fijo de 1/60 s durante 600 pasos. Hasta el paso
+180 todas las variantes usan la configuración original `(20, 4)`; después
+aplican el par de ganancias candidato.
+
+Por cada candidato y semilla se compara el alcance activo con un control sin
+objetivo de alcance, partiendo ambos del mismo estado al paso 180 y usando el
+mismo punto fijo. Un tercer caso conserva el alcance, pero omite el impulso de
+retroceso; su estado coincide con el activo hasta el paso 360. Se mide el
+error de la punta del brazo al inicio y al final del alcance, la respuesta al
+impulso en el paso 361, la orientación relativa del hombro y la velocidad
+del brazo en el paso 600. Entre los pasos 421 y 600 se mide el pico de ángulo
+relativo y el fin de la primera ventana de 30 pasos consecutivos con ángulo
+≤0,1 rad y velocidad angular relativa ≤0,1 rad/s. Ese instante no garantiza
+que el brazo permanezca después en la ventana ni que el cuerpo se levante.
+También se registra la altura del punto fijo con respecto al suelo y los
+máximos de velocidad, deriva Z, penetración geométrica y separación de
+anclas. Los controles mantienen las demás fuerzas y objetivos; el control sin
+impulso conserva también el objetivo angular de retroceso.
+
+El criterio de comparación es la media del error final de alcance en las tres
+semillas, acompañada por el error del control emparejado. Para este ensayo se
+considera alcanzado un punto si la punta queda a 0,05 m o menos al paso 360;
+no es un umbral de aceptación del motor. El estado no finito, la cuarentena o
+las velocidades superiores a 50 m/s lineales o 100 rad/s angulares detienen la
+ejecución y requieren reconstruir el mundo con `reset`.
+
+Para repetir el barrido opt-in:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml --quiet -- --shoulder-sweep
+```
+
+La salida CSV contiene una fila por par de ganancias y semilla: 27 filas,
+cada una calculada a partir de las tres ejecuciones emparejadas. El ángulo del
+hombro es la norma de su vector de rotación relativo, no un ángulo de Euler.
+La diferencia de velocidad tras el impulso es la norma de la diferencia entre
+los vectores de velocidad del brazo. Los máximos de cada fila incluyen las
+tres ejecuciones hasta el paso 600. El reset conserva las ganancias elegidas,
+reconstruye los cuerpos y aplica de nuevo la configuración base durante los
+primeros 180 pasos; no mueve cuerpos directamente para recuperarlos.
