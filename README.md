@@ -30,8 +30,10 @@ La skill [`flex-polyhaven-import`](.github/skills/flex-polyhaven-import/SKILL.md
 descarga y prepara modelos CC0 de Poly Haven con procedencia y texturas
 conservadas. La escena opt-in `schemas\examples\polyhaven.scene.json` incluye
 pato, caja y plataformas; no cambia el arranque. El motor todavía ignora
-materiales y texturas: su soporte e iluminación básica están en la fase 9
-del plan. Los límites físicos medidos están en el README de `crates/scene`.
+materiales y texturas al dibujar, aunque TASK-035 ya importa y conserva sus
+factores, referencias y atributos de render. La carga de imágenes y la
+iluminación básica siguen en la fase 9 del plan. Los límites físicos medidos
+están en el README de `crates/scene`.
 
 Los plugins nativos con capacidades declaradas se definen en
 [`crates/plugin-api`](crates/plugin-api/README.md), aún sin integrar en la

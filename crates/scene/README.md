@@ -174,7 +174,13 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   `invalid_model`. La aplicación resuelve rutas respecto al archivo de
   `--scene` con `crates/model`; `sim_state` no informa de las mallas
   estáticas y `--watch-scene` solo observa el JSON.
-- No hay paso de tiempo, materiales visuales ni extensiones en v1.
+- Los modelos de archivo conservan sus atributos de render y primitivas con
+  asignación de material, separados de `MeshShape`, que sigue conteniendo solo
+  posiciones y triángulos físicos. `Scene::body_render_mesh`,
+  `Scene::static_render_meshes` y `src/scene.rs` los exponen a las poses de
+  render; la carga de imágenes, el shading de materiales y la iluminación
+  quedan para TASK-036–038.
+- No hay paso de tiempo ni extensiones de escena en v1.
 
 ### API de gameplay (TASK-028)
 

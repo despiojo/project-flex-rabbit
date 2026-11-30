@@ -2,7 +2,7 @@
 //!
 //! glTF is Y-up, right-handed and measured in metres, which matches the
 //! engine's convention, so no axis conversion is applied. Only triangle
-//! geometry (`POSITION` plus indices) is read; materials, normals, UVs,
+//! geometry and render attributes from the default scene are imported;
 //! skins, animations and cameras are ignored.
 
 mod base64;
@@ -31,9 +31,15 @@ const CHUNK_JSON: u32 = 0x4E4F_534A;
 const CHUNK_BIN: u32 = 0x004E_4942;
 
 const FLOAT: u32 = 5126;
+const BYTE: u32 = 5120;
+const SHORT: u32 = 5122;
 const UNSIGNED_BYTE: u32 = 5121;
 const UNSIGNED_SHORT: u32 = 5123;
 const UNSIGNED_INT: u32 = 5125;
+
+fn one() -> f32 {
+    1.0
+}
 
 // Required extensions that only affect data this importer ignores.
 const IGNORABLE_EXTENSION_PREFIXES: &[&str] = &[
@@ -51,6 +57,54 @@ pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     /// Counter-clockwise triangles indexing `positions`.
     pub triangles: Vec<[u32; 3]>,
+    /// Renderable source primitives, retaining their material boundaries.
+    pub render_primitives: Vec<RenderPrimitive>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderPrimitive {
+    /// Indices into the owning mesh's positions.
+    pub indices: Vec<u32>,
+    /// World-baked, normalized normals for this primitive.
+    pub normals: Vec<[f32; 3]>,
+    /// TEXCOORD_0, when authored.
+    pub tex_coords_0: Option<Vec<[f32; 2]>>,
+    /// World-baked tangents; generated when UV0 is available.
+    pub tangents: Option<Vec<[f32; 4]>>,
+    pub material: Option<Material>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    pub base_color_factor: [f32; 4],
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
+    pub emissive_factor: [f32; 3],
+    pub base_color_texture: Option<TextureReference>,
+    pub metallic_roughness_texture: Option<TextureReference>,
+    pub normal_texture: Option<NormalTextureReference>,
+    pub occlusion_texture: Option<OcclusionTextureReference>,
+    pub emissive_texture: Option<TextureReference>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureReference {
+    pub index: usize,
+    pub tex_coord: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NormalTextureReference {
+    pub index: usize,
+    pub tex_coord: u32,
+    pub scale: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OcclusionTextureReference {
+    pub index: usize,
+    pub tex_coord: u32,
+    pub strength: f32,
 }
 
 impl Mesh {
@@ -102,6 +156,7 @@ impl Model {
             name: name.to_owned(),
             positions: Vec::with_capacity(vertices),
             triangles: Vec::with_capacity(triangles),
+            render_primitives: Vec::new(),
         };
         for mesh in &self.meshes {
             let base = merged.positions.len() as u32;
@@ -109,6 +164,14 @@ impl Model {
             merged
                 .triangles
                 .extend(mesh.triangles.iter().map(|t| t.map(|i| i + base)));
+            merged
+                .render_primitives
+                .extend(mesh.render_primitives.iter().cloned().map(|mut primitive| {
+                    for index in &mut primitive.indices {
+                        *index += base;
+                    }
+                    primitive
+                }));
         }
         Ok(merged)
     }
@@ -222,6 +285,12 @@ struct Root {
     #[serde(default)]
     meshes: Vec<GltfMesh>,
     #[serde(default)]
+    materials: Vec<GltfMaterial>,
+    #[serde(default)]
+    textures: Vec<GltfTexture>,
+    #[serde(default)]
+    images: Vec<serde_json::Value>,
+    #[serde(default)]
     accessors: Vec<Accessor>,
     #[serde(default)]
     buffer_views: Vec<BufferView>,
@@ -269,7 +338,70 @@ struct Primitive {
     #[serde(default)]
     attributes: BTreeMap<String, usize>,
     indices: Option<usize>,
+    material: Option<usize>,
     mode: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct GltfMaterial {
+    pbr_metallic_roughness: Option<PbrMetallicRoughness>,
+    #[serde(default)]
+    emissive_factor: Option<[f32; 3]>,
+    alpha_mode: Option<String>,
+    normal_texture: Option<GltfNormalTexture>,
+    occlusion_texture: Option<GltfOcclusionTexture>,
+    emissive_texture: Option<GltfTextureInfo>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PbrMetallicRoughness {
+    base_color_factor: Option<[f32; 4]>,
+    metallic_factor: Option<f32>,
+    roughness_factor: Option<f32>,
+    base_color_texture: Option<GltfTextureInfo>,
+    metallic_roughness_texture: Option<GltfTextureInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfTextureInfo {
+    index: usize,
+    #[serde(default)]
+    tex_coord: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfNormalTexture {
+    index: usize,
+    #[serde(default)]
+    tex_coord: u32,
+    #[serde(default = "one")]
+    scale: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfOcclusionTexture {
+    index: usize,
+    #[serde(default)]
+    tex_coord: u32,
+    #[serde(default = "one")]
+    strength: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfTexture {
+    source: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum AttributeEncoding {
+    FloatOrNormalizedSigned,
+    FloatOrNormalizedUnsigned,
 }
 
 #[derive(Deserialize)]
@@ -529,6 +661,148 @@ fn determinant3(m: &Mat4) -> f64 {
         + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
+fn transform_direction(m: &Mat4, v: [f32; 3]) -> [f32; 3] {
+    [
+        (m[0] * f64::from(v[0]) + m[4] * f64::from(v[1]) + m[8] * f64::from(v[2])) as f32,
+        (m[1] * f64::from(v[0]) + m[5] * f64::from(v[1]) + m[9] * f64::from(v[2])) as f32,
+        (m[2] * f64::from(v[0]) + m[6] * f64::from(v[1]) + m[10] * f64::from(v[2])) as f32,
+    ]
+}
+
+fn transform_normal(m: &Mat4, normal: [f32; 3]) -> Option<[f32; 3]> {
+    let det = determinant3(m);
+    if !det.is_finite() || det.abs() <= f64::EPSILON {
+        return None;
+    }
+    let [x, y, z] = normal.map(f64::from);
+    let transformed = [
+        ((m[5] * m[10] - m[9] * m[6]) * x
+            + (m[9] * m[2] - m[1] * m[10]) * y
+            + (m[1] * m[6] - m[5] * m[2]) * z)
+            / det,
+        ((m[8] * m[6] - m[4] * m[10]) * x
+            + (m[0] * m[10] - m[8] * m[2]) * y
+            + (m[4] * m[2] - m[0] * m[6]) * z)
+            / det,
+        ((m[4] * m[9] - m[8] * m[5]) * x
+            + (m[8] * m[1] - m[0] * m[9]) * y
+            + (m[0] * m[5] - m[4] * m[1]) * z)
+            / det,
+    ]
+    .map(|component| component as f32);
+    normalize3(transformed)
+}
+
+fn generate_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]], base: usize) -> Vec<[f32; 3]> {
+    let mut normals = vec![[0.0; 3]; positions.len() - base];
+    for triangle in triangles {
+        let [a, b, c] = triangle.map(|index| positions[index as usize]);
+        let normal = cross3(sub3(b, a), sub3(c, a));
+        for index in triangle {
+            let local = *index as usize - base;
+            normals[local] = add3(normals[local], normal);
+        }
+    }
+    normals
+        .into_iter()
+        .map(|normal| normalize3(normal).unwrap_or([0.0, 1.0, 0.0]))
+        .collect()
+}
+
+fn generate_tangents(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    base: usize,
+    tex_coords: &[[f32; 2]],
+    normals: &[[f32; 3]],
+) -> Vec<[f32; 4]> {
+    let mut tangents = vec![[0.0; 3]; tex_coords.len()];
+    let mut bitangents = vec![[0.0; 3]; tex_coords.len()];
+    for triangle in triangles {
+        let local = triangle.map(|index| index as usize - base);
+        let [a, b, c] = triangle.map(|index| positions[index as usize]);
+        let edge1 = sub3(b, a);
+        let edge2 = sub3(c, a);
+        let uv1 = [
+            tex_coords[local[1]][0] - tex_coords[local[0]][0],
+            tex_coords[local[1]][1] - tex_coords[local[0]][1],
+        ];
+        let uv2 = [
+            tex_coords[local[2]][0] - tex_coords[local[0]][0],
+            tex_coords[local[2]][1] - tex_coords[local[0]][1],
+        ];
+        let determinant = uv1[0] * uv2[1] - uv1[1] * uv2[0];
+        if determinant.abs() <= f32::EPSILON {
+            continue;
+        }
+        let reciprocal = determinant.recip();
+        let tangent = scale3(
+            sub3(scale3(edge1, uv2[1]), scale3(edge2, uv1[1])),
+            reciprocal,
+        );
+        let bitangent = scale3(
+            sub3(scale3(edge2, uv1[0]), scale3(edge1, uv2[0])),
+            reciprocal,
+        );
+        for index in local {
+            tangents[index] = add3(tangents[index], tangent);
+            bitangents[index] = add3(bitangents[index], bitangent);
+        }
+    }
+    tangents
+        .into_iter()
+        .zip(bitangents)
+        .zip(normals)
+        .map(|((tangent, bitangent), normal)| {
+            let tangent = sub3(tangent, scale3(*normal, dot3(*normal, tangent)));
+            let tangent = normalize3(tangent).unwrap_or_else(|| {
+                let axis = if normal[0].abs() < 0.9 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                normalize3(sub3(axis, scale3(*normal, dot3(*normal, axis))))
+                    .unwrap_or([1.0, 0.0, 0.0])
+            });
+            let handedness = if dot3(cross3(*normal, tangent), bitangent) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            };
+            [tangent[0], tangent[1], tangent[2], handedness]
+        })
+        .collect()
+}
+
+fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale3(v: [f32; 3], scale: f32) -> [f32; 3] {
+    [v[0] * scale, v[1] * scale, v[2] * scale]
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize3(v: [f32; 3]) -> Option<[f32; 3]> {
+    let length = dot3(v, v).sqrt();
+    (length.is_finite() && length > f32::EPSILON).then(|| scale3(v, length.recip()))
+}
+
 fn local_matrix(node: &Node, index: usize) -> Result<Mat4, ModelError> {
     let non_finite = || invalid(format!("node {index} has a non-finite transform"));
     if let Some(matrix) = node.matrix {
@@ -704,6 +978,7 @@ impl Builder<'_> {
             name,
             positions: Vec::new(),
             triangles: Vec::new(),
+            render_primitives: Vec::new(),
         };
         for (primitive_index, primitive) in gltf_mesh.primitives.iter().enumerate() {
             let context = format!("mesh {mesh_index} primitive {primitive_index}");
@@ -745,13 +1020,50 @@ impl Builder<'_> {
                 let t = [indices[a] + base, indices[b] + base, indices[c] + base];
                 if flip { [t[0], t[2], t[1]] } else { t }
             };
-            mesh.triangles
-                .extend((0..triangle_count).map(|i| match mode {
+            let primitive_triangles: Vec<[u32; 3]> = (0..triangle_count)
+                .map(|i| match mode {
                     4 => triangle(3 * i, 3 * i + 1, 3 * i + 2),
                     5 if i.is_multiple_of(2) => triangle(i, i + 1, i + 2),
                     5 => triangle(i, i + 2, i + 1),
                     _ => triangle(i + 1, i + 2, 0),
-                }));
+                })
+                .collect();
+            mesh.triangles.extend_from_slice(&primitive_triangles);
+
+            let normals = match primitive.attributes.get("NORMAL") {
+                Some(&accessor) => self.read_normals(accessor, vertex_count, world)?,
+                None => generate_normals(&mesh.positions, &primitive_triangles, base as usize),
+            };
+            let tex_coords_0 = primitive
+                .attributes
+                .get("TEXCOORD_0")
+                .map(|&accessor| self.read_vec2(accessor, vertex_count))
+                .transpose()?;
+            let tangents = match primitive.attributes.get("TANGENT") {
+                Some(&accessor) => {
+                    Some(self.read_tangents(accessor, vertex_count, world, flip, &normals)?)
+                }
+                None => tex_coords_0.as_ref().map(|uv| {
+                    generate_tangents(
+                        &mesh.positions,
+                        &primitive_triangles,
+                        base as usize,
+                        uv,
+                        &normals,
+                    )
+                }),
+            };
+            let material = primitive
+                .material
+                .map(|index| self.material(index, &context))
+                .transpose()?;
+            mesh.render_primitives.push(RenderPrimitive {
+                indices: primitive_triangles.into_iter().flatten().collect(),
+                normals,
+                tex_coords_0,
+                tangents,
+                material,
+            });
         }
         self.total_triangles += mesh.triangles.len();
         Ok(mesh)
@@ -769,6 +1081,256 @@ impl Builder<'_> {
             )));
         }
         Ok(())
+    }
+
+    fn material(&self, index: usize, context: &str) -> Result<Material, ModelError> {
+        let source = self
+            .root
+            .materials
+            .get(index)
+            .ok_or_else(|| invalid(format!("{context}: material {index} out of range")))?;
+        if let Some(mode) = source
+            .alpha_mode
+            .as_deref()
+            .filter(|mode| *mode != "OPAQUE")
+        {
+            return Err(ModelError::Unsupported(format!(
+                "{context}: alphaMode {mode} is not supported"
+            )));
+        }
+        let pbr = source.pbr_metallic_roughness.as_ref();
+        let base_color_factor = pbr
+            .and_then(|pbr| pbr.base_color_factor)
+            .unwrap_or([1.0; 4]);
+        let metallic_factor = pbr.and_then(|pbr| pbr.metallic_factor).unwrap_or(1.0);
+        let roughness_factor = pbr.and_then(|pbr| pbr.roughness_factor).unwrap_or(1.0);
+        let emissive_factor = source.emissive_factor.unwrap_or([0.0; 3]);
+        if base_color_factor
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+            || !metallic_factor.is_finite()
+            || !(0.0..=1.0).contains(&metallic_factor)
+            || !roughness_factor.is_finite()
+            || !(0.0..=1.0).contains(&roughness_factor)
+            || emissive_factor
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+        {
+            return Err(invalid(format!("{context}: invalid material factors")));
+        }
+        let texture = |info: &GltfTextureInfo| self.texture_reference(info, context);
+        let base_color_texture = pbr
+            .and_then(|pbr| pbr.base_color_texture.as_ref())
+            .map(texture)
+            .transpose()?;
+        let metallic_roughness_texture = pbr
+            .and_then(|pbr| pbr.metallic_roughness_texture.as_ref())
+            .map(texture)
+            .transpose()?;
+        let normal_texture = source
+            .normal_texture
+            .as_ref()
+            .map(|info| {
+                self.check_texture(info.index, context)?;
+                if !info.scale.is_finite() {
+                    return Err(invalid(format!("{context}: invalid normal texture scale")));
+                }
+                Ok(NormalTextureReference {
+                    index: info.index,
+                    tex_coord: info.tex_coord,
+                    scale: info.scale,
+                })
+            })
+            .transpose()?;
+        let occlusion_texture = source
+            .occlusion_texture
+            .as_ref()
+            .map(|info| {
+                self.check_texture(info.index, context)?;
+                if !info.strength.is_finite() || !(0.0..=1.0).contains(&info.strength) {
+                    return Err(invalid(format!(
+                        "{context}: invalid occlusion texture strength"
+                    )));
+                }
+                Ok(OcclusionTextureReference {
+                    index: info.index,
+                    tex_coord: info.tex_coord,
+                    strength: info.strength,
+                })
+            })
+            .transpose()?;
+        let emissive_texture = source.emissive_texture.as_ref().map(texture).transpose()?;
+        Ok(Material {
+            base_color_factor,
+            metallic_factor,
+            roughness_factor,
+            emissive_factor,
+            base_color_texture,
+            metallic_roughness_texture,
+            normal_texture,
+            occlusion_texture,
+            emissive_texture,
+        })
+    }
+
+    fn texture_reference(
+        &self,
+        info: &GltfTextureInfo,
+        context: &str,
+    ) -> Result<TextureReference, ModelError> {
+        self.check_texture(info.index, context)?;
+        Ok(TextureReference {
+            index: info.index,
+            tex_coord: info.tex_coord,
+        })
+    }
+
+    fn check_texture(&self, index: usize, context: &str) -> Result<(), ModelError> {
+        let texture = self
+            .root
+            .textures
+            .get(index)
+            .ok_or_else(|| invalid(format!("{context}: texture {index} out of range")))?;
+        if texture
+            .source
+            .is_some_and(|source| source >= self.root.images.len())
+        {
+            return Err(invalid(format!(
+                "{context}: texture {index} image source out of range"
+            )));
+        }
+        Ok(())
+    }
+
+    fn read_normals(
+        &self,
+        index: usize,
+        vertex_count: usize,
+        world: &Mat4,
+    ) -> Result<Vec<[f32; 3]>, ModelError> {
+        let values = self.read_attribute::<3>(
+            index,
+            vertex_count,
+            "VEC3",
+            AttributeEncoding::FloatOrNormalizedSigned,
+        )?;
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(vertex, normal)| {
+                transform_normal(world, normal)
+                    .ok_or_else(|| invalid(format!("accessor {index}: invalid normal {vertex}")))
+            })
+            .collect()
+    }
+
+    fn read_vec2(&self, index: usize, vertex_count: usize) -> Result<Vec<[f32; 2]>, ModelError> {
+        self.read_attribute::<2>(
+            index,
+            vertex_count,
+            "VEC2",
+            AttributeEncoding::FloatOrNormalizedUnsigned,
+        )
+    }
+
+    fn read_tangents(
+        &self,
+        index: usize,
+        vertex_count: usize,
+        world: &Mat4,
+        flip: bool,
+        normals: &[[f32; 3]],
+    ) -> Result<Vec<[f32; 4]>, ModelError> {
+        let values = self.read_attribute::<4>(
+            index,
+            vertex_count,
+            "VEC4",
+            AttributeEncoding::FloatOrNormalizedSigned,
+        )?;
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(vertex, tangent)| {
+                let direction = transform_direction(world, [tangent[0], tangent[1], tangent[2]]);
+                let normal = normals[vertex];
+                let projected = sub3(direction, scale3(normal, dot3(normal, direction)));
+                let direction = normalize3(projected).ok_or_else(|| {
+                    invalid(format!("accessor {index}: invalid tangent {vertex}"))
+                })?;
+                let handedness = if flip { -tangent[3] } else { tangent[3] };
+                Ok([direction[0], direction[1], direction[2], handedness])
+            })
+            .collect()
+    }
+
+    fn read_attribute<const N: usize>(
+        &self,
+        index: usize,
+        vertex_count: usize,
+        kind: &str,
+        encoding: AttributeEncoding,
+    ) -> Result<Vec<[f32; N]>, ModelError> {
+        let accessor = self.accessor(index)?;
+        if accessor.kind != kind {
+            return Err(ModelError::Unsupported(format!(
+                "accessor {index}: attribute must be {kind}"
+            )));
+        }
+        let component_size = match (encoding, accessor.component_type, accessor.normalized) {
+            (_, FLOAT, false) => 4,
+            (AttributeEncoding::FloatOrNormalizedSigned, BYTE, true)
+            | (AttributeEncoding::FloatOrNormalizedUnsigned, UNSIGNED_BYTE, true) => 1,
+            (AttributeEncoding::FloatOrNormalizedSigned, SHORT, true)
+            | (AttributeEncoding::FloatOrNormalizedUnsigned, UNSIGNED_SHORT, true) => 2,
+            _ => {
+                return Err(ModelError::Unsupported(format!(
+                    "accessor {index}: unsupported component type/normalization for {kind}"
+                )));
+            }
+        };
+        if accessor.count != vertex_count {
+            return Err(invalid(format!(
+                "accessor {index}: attribute count {} does not match {vertex_count} positions",
+                accessor.count
+            )));
+        }
+        let element_size = N * component_size;
+        let view = self.view(index, accessor, element_size, component_size)?;
+        (0..vertex_count)
+            .map(|vertex| {
+                let bytes = view.element(vertex, element_size);
+                let value = std::array::from_fn(|component| {
+                    let offset = component * component_size;
+                    match (accessor.component_type, component_size) {
+                        (FLOAT, 4) => f32::from_le_bytes([
+                            bytes[offset],
+                            bytes[offset + 1],
+                            bytes[offset + 2],
+                            bytes[offset + 3],
+                        ]),
+                        (BYTE, 1) => {
+                            (i8::from_le_bytes([bytes[offset]]) as f32 / i8::MAX as f32).max(-1.0)
+                        }
+                        (SHORT, 2) => (i16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+                            as f32
+                            / i16::MAX as f32)
+                            .max(-1.0),
+                        (UNSIGNED_BYTE, 1) => bytes[offset] as f32 / u8::MAX as f32,
+                        (UNSIGNED_SHORT, 2) => {
+                            u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) as f32
+                                / u16::MAX as f32
+                        }
+                        _ => unreachable!("component type validated above"),
+                    }
+                });
+                if value.iter().any(|component| !component.is_finite()) {
+                    return Err(invalid(format!(
+                        "accessor {index}: non-finite attribute {vertex}"
+                    )));
+                }
+                Ok(value)
+            })
+            .collect()
     }
 
     fn view(

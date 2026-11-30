@@ -809,7 +809,8 @@ impl PhysicalScene {
         let mut poses =
             self.simulation
                 .box_ids()
-                .map(|id| {
+                .enumerate()
+                .map(|(index, id)| {
                     let state = self
                         .simulation
                         .box_state(id)
@@ -830,6 +831,10 @@ impl PhysicalScene {
                         half_extents: state.half_extents,
                         color: (player == Some(id)).then_some(crate::render::PLAYER_COLOR),
                         mesh,
+                        render_mesh: self
+                            .active_scene_document
+                            .as_ref()
+                            .and_then(|scene| scene.body_render_mesh_at(index)),
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -848,18 +853,26 @@ impl PhysicalScene {
                         crate::render::PLATFORM_COLOR
                     }),
                     mesh: None,
+                    render_mesh: None,
                 }),
         );
         poses.extend(
             self.simulation
                 .static_mesh_states()
                 .into_iter()
-                .map(|state| BoxPose {
+                .enumerate()
+                .map(|(index, state)| BoxPose {
                     position: state.pose.translation,
                     rotation: state.pose.rotation,
                     half_extents: state.mesh.half_extents().unwrap_or([0.0; 3]),
                     color: Some(crate::render::PLATFORM_COLOR),
                     mesh: Some(state.mesh),
+                    render_mesh: self
+                        .active_scene_document
+                        .as_ref()
+                        .and_then(|scene| scene.static_render_meshes().get(index))
+                        .cloned()
+                        .flatten(),
                 }),
         );
         Ok(poses)
@@ -873,6 +886,7 @@ impl PhysicalScene {
             half_extents: floor.properties.half_extents,
             color: None,
             mesh: None,
+            render_mesh: None,
         }
     }
 }
@@ -1096,6 +1110,7 @@ fn cuboid_lines(
 mod tests {
     use super::*;
     use flex_physics::STEP_SECONDS;
+    use serde_json::json;
     use std::time::Duration;
 
     fn player_scene() -> PhysicalScene {
@@ -1112,6 +1127,48 @@ mod tests {
         })
         .unwrap();
         scene
+    }
+
+    #[test]
+    fn model_render_data_reaches_scene_poses_without_mutating_physics_mesh() {
+        let document = json!({
+            "format": "flex-scene",
+            "version": 1,
+            "meshes": [{
+                "id": "platform",
+                "model": "platform.glb",
+                "object": "Board"
+            }]
+        });
+        let model = flex_model::Model {
+            meshes: vec![flex_model::Mesh {
+                name: "Board".into(),
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                triangles: vec![[0, 1, 2]],
+                render_primitives: vec![flex_model::RenderPrimitive {
+                    indices: vec![0, 1, 2],
+                    normals: vec![[0.0, 0.0, 1.0]; 3],
+                    tex_coords_0: None,
+                    tangents: None,
+                    material: None,
+                }],
+            }],
+        };
+        let mut loader = |_: &str| Ok(model.clone());
+        let scene =
+            flex_scene::parse_with_models(document.to_string().as_bytes(), &mut loader).unwrap();
+        let mut physical_scene = PhysicalScene::new().unwrap();
+        physical_scene
+            .load_document(scene, "render data".into(), None, Instant::now())
+            .unwrap();
+
+        let poses = physical_scene.poses().unwrap();
+        assert_eq!(poses.len(), 1);
+        assert_eq!(poses[0].mesh.as_ref().unwrap().triangles, [[0, 1, 2]]);
+        assert_eq!(
+            poses[0].render_mesh.as_ref().unwrap().render_primitives[0].indices,
+            [0, 1, 2]
+        );
     }
 
     #[test]

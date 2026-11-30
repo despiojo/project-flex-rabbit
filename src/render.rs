@@ -25,6 +25,7 @@ pub struct BoxPose {
     pub half_extents: [f32; 3],
     pub color: Option<[f32; 4]>,
     pub mesh: Option<Arc<MeshShape>>,
+    pub render_mesh: Option<Arc<flex_model::Mesh>>,
 }
 
 /// A world-space debug segment with a linear RGBA color.
@@ -43,6 +44,7 @@ impl Default for BoxPose {
             half_extents: [0.5; 3],
             color: None,
             mesh: None,
+            render_mesh: None,
         }
     }
 }
@@ -68,10 +70,30 @@ fn mesh_key(mesh: &Arc<MeshShape>) -> usize {
 /// Duplicates vertices per triangle so each face gets one shade from its normal;
 /// both sides are lit because the pipeline does not cull.
 fn mesh_vertices(mesh: &MeshShape) -> Vec<Vertex> {
+    mesh_vertices_from_triangles(&mesh.positions, &mesh.triangles)
+}
+
+fn render_mesh_vertices(mesh: &flex_model::Mesh) -> Vec<Vertex> {
+    let triangles = mesh
+        .render_primitives
+        .iter()
+        .flat_map(|primitive| {
+            primitive
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|indices| [indices[0], indices[1], indices[2]])
+        })
+        .collect::<Vec<_>>();
+    mesh_vertices_from_triangles(&mesh.positions, &triangles)
+}
+
+fn mesh_vertices_from_triangles(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<Vertex> {
     let light = Vec3::new(0.3, 0.8, 0.5).normalize();
-    let mut vertices = Vec::with_capacity(mesh.triangles.len() * 3);
-    for triangle in &mesh.triangles {
-        let [a, b, c] = triangle.map(|i| Vec3::from_array(mesh.positions[i as usize]));
+    let mut vertices = Vec::with_capacity(triangles.len() * 3);
+    for triangle in triangles {
+        let [a, b, c] = triangle.map(|i| Vec3::from_array(positions[i as usize]));
         let normal = (b - a).cross(c - a).normalize_or_zero();
         let shade = 0.45 + 0.55 * normal.dot(light).abs();
         vertices.extend([a, b, c].map(|p| Vertex {
@@ -649,6 +671,7 @@ impl Renderer {
             half_extents: [6.0, 0.15, 2.0],
             color: None,
             mesh: None,
+            render_mesh: None,
         });
         objects.push(Instance::new(
             Mat4::from_scale_rotation_translation(
@@ -690,7 +713,10 @@ impl Renderer {
                     if !self.meshes.contains_key(&key) {
                         mesh.check(false)
                             .map_err(|error| format!("Malla no dibujable: {error}"))?;
-                        let vertices = mesh_vertices(mesh);
+                        let vertices = pose.render_mesh.as_ref().map_or_else(
+                            || mesh_vertices(mesh),
+                            |render| render_mesh_vertices(render),
+                        );
                         let vertex_count = u32::try_from(vertices.len())
                             .map_err(|_| "Malla con demasiados vértices")?;
                         let buffer =
