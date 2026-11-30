@@ -180,6 +180,134 @@ pub fn measure_ground_contact(controlled: bool) -> Result<GroundContactMeasureme
     Ok(result)
 }
 
+#[derive(Debug, PartialEq)]
+pub struct RigidImpactMeasurement {
+    pub contact_steps: usize,
+    pub combined_contact_skin: f32,
+    pub max_manifold_penetration: Option<f32>,
+    pub max_particle_z: f32,
+    pub max_center_z: f32,
+    pub max_radius_change: f32,
+    pub max_particle_speed: f32,
+    pub max_box_speed: f32,
+    pub max_box_z_drift: f32,
+    pub final_soft_center: Vector,
+    pub final_box_velocity: Vector,
+    pub initial_momentum_x: f32,
+    pub final_momentum_x: f32,
+}
+
+/// Impacts the surface off-center in Z with a dynamic, laterally constrained box.
+pub fn measure_rigid_impact(controlled: bool) -> Result<RigidImpactMeasurement, String> {
+    let (mut world, handle) = make_scene(Scenario::DeformableCollider);
+    world.gravity = Vector::ZERO;
+    let body = &world.soft_bodies[handle];
+    let surface = body
+        .collision_mesh()
+        .ok_or("surface collider missing")?
+        .collider();
+    let initial_center = body.center_of_mass();
+    let targets: Vec<_> = body.particle_positions().map(|p| p.z).collect();
+    let initial_radii: Vec<_> = body
+        .particle_positions()
+        .map(|p| (p - initial_center).length())
+        .collect();
+
+    let other_colliders: Vec<_> = world
+        .colliders
+        .iter()
+        .map(|(h, _)| h)
+        .filter(|&h| h != surface)
+        .collect();
+    if other_colliders.len() != 1 {
+        return Err("expected only the ground and soft surface colliders".into());
+    }
+    world
+        .remove_collider(other_colliders[0])
+        .ok_or("ground collider missing")?;
+    let (projectile, projectile_collider) = world.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::new(-2.2, 1.65, 0.25))
+            .linvel(Vector::new(2.5, 0.0, 0.0))
+            .enabled_translations(true, true, false)
+            .enabled_rotations(false, false, true)
+            .can_sleep(false),
+        ColliderBuilder::cuboid(0.3, 0.3, 0.3).mass(1.0),
+    );
+    let projectile_mass = world.bodies[projectile].mass();
+    if !projectile_mass.is_finite() || projectile_mass <= 0.0 {
+        return Err("invalid projectile mass".into());
+    }
+    let mut result = RigidImpactMeasurement {
+        contact_steps: 0,
+        combined_contact_skin: world.colliders[surface].contact_skin()
+            + world.colliders[projectile_collider].contact_skin(),
+        max_manifold_penetration: None,
+        max_particle_z: 0.0,
+        max_center_z: 0.0,
+        max_radius_change: 0.0,
+        max_particle_speed: 0.0,
+        max_box_speed: 2.5,
+        max_box_z_drift: 0.0,
+        final_soft_center: initial_center,
+        final_box_velocity: world.bodies[projectile].linvel(),
+        initial_momentum_x: projectile_mass * world.bodies[projectile].linvel().x,
+        final_momentum_x: 0.0,
+    };
+
+    for _ in 0..STEPS {
+        apply_z_forces(&mut world.soft_bodies[handle], &targets, controlled, 0.0);
+        world.step();
+        check_state(&world)?;
+        if let Some(pair) = world.contact_pair(surface, projectile_collider) {
+            if pair.has_any_active_contact() {
+                result.contact_steps += 1;
+            }
+            if let Some((_, contact)) = pair.find_deepest_contact() {
+                if !contact.dist.is_finite() {
+                    return Err("non-finite contact distance".into());
+                }
+                let penetration = (-contact.dist).max(0.0);
+                result.max_manifold_penetration = Some(
+                    result
+                        .max_manifold_penetration
+                        .unwrap_or(0.0)
+                        .max(penetration),
+                );
+            }
+        }
+        let projectile_body = &world.bodies[projectile];
+        result.max_box_speed = result.max_box_speed.max(projectile_body.linvel().length());
+        result.max_box_z_drift = result
+            .max_box_z_drift
+            .max((projectile_body.translation().z - 0.25).abs());
+        let body = &world.soft_bodies[handle];
+        result.final_soft_center = body.center_of_mass();
+        result.max_center_z = result
+            .max_center_z
+            .max((result.final_soft_center.z - initial_center.z).abs());
+        for (i, (&target, &radius)) in targets.iter().zip(&initial_radii).enumerate() {
+            let position = body.particle_position(i);
+            result.max_particle_z = result.max_particle_z.max((position.z - target).abs());
+            result.max_radius_change = result
+                .max_radius_change
+                .max(((position - result.final_soft_center).length() - radius).abs());
+            result.max_particle_speed = result
+                .max_particle_speed
+                .max(body.particle_velocity(i).length());
+        }
+    }
+    let body = &world.soft_bodies[handle];
+    result.final_box_velocity = world.bodies[projectile].linvel();
+    result.final_momentum_x = projectile_mass * result.final_box_velocity.x
+        + body
+            .particles()
+            .iter()
+            .map(|particle| particle.mass() * particle.velocity().x)
+            .sum::<f32>();
+    Ok(result)
+}
+
 #[derive(Debug)]
 pub struct TearMeasurement {
     pub events: usize,

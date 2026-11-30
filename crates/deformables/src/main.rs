@@ -1,5 +1,7 @@
+use deformables_experiment::destruction::measure_bonded_impact;
 use deformables_experiment::lateral::{
     Disturbance, measure_automatic_tearing, measure_drift, measure_ground_contact,
+    measure_rigid_impact,
 };
 use deformables_experiment::{Scenario, benchmark, check_state, cut_in_half, skinned_scene};
 
@@ -51,6 +53,14 @@ fn main() -> Result<(), String> {
     for controlled in [false, true] {
         let measurement = measure_ground_contact(controlled)?;
         println!("Ground contact controlled={controlled}: {measurement:?}");
+    }
+    for controlled in [false, true] {
+        let measurement = measure_rigid_impact(controlled)?;
+        println!("Rigid impact controlled={controlled}: {measurement:?}");
+    }
+    for (speed, threshold) in [(0.4, Some(0.3)), (3.0, Some(0.3)), (3.0, None)] {
+        let measurement = measure_bonded_impact(speed, threshold)?;
+        println!("Bonded impact speed={speed} threshold={threshold:?}: {measurement:?}");
     }
     Ok(())
 }

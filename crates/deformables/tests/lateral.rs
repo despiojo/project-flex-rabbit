@@ -1,5 +1,6 @@
 use deformables_experiment::lateral::{
     Disturbance, measure_automatic_tearing, measure_drift, measure_ground_contact,
+    measure_rigid_impact,
 };
 
 #[test]
@@ -29,6 +30,35 @@ fn z_springs_reduce_kick_and_sustained_particle_drift_without_locking_xy() {
     }
     let rest = measure_drift(true, Disturbance::Uniform, 0.0).unwrap();
     assert!(rest.max_particle_z < 0.001, "unforced drift: {rest:?}");
+}
+
+#[test]
+fn lateral_control_is_exercised_by_an_off_center_dynamic_box_impact() {
+    let free = measure_rigid_impact(false).unwrap();
+    let controlled = measure_rigid_impact(true).unwrap();
+    for measurement in [&free, &controlled] {
+        assert!(measurement.contact_steps > 0, "{measurement:?}");
+        assert!(
+            measurement.max_manifold_penetration.is_some(),
+            "{measurement:?}"
+        );
+        assert!(measurement.max_radius_change > 0.01, "{measurement:?}");
+        assert!(measurement.final_soft_center.x > 0.05, "{measurement:?}");
+        assert!(measurement.final_box_velocity.x < 2.4, "{measurement:?}");
+        assert!(measurement.max_particle_speed < 50.0, "{measurement:?}");
+        assert!(measurement.max_box_speed < 50.0, "{measurement:?}");
+        assert!(measurement.max_box_z_drift < 0.001, "{measurement:?}");
+    }
+    assert!(free.max_particle_z > 0.001, "{free:?}");
+    assert!(controlled.max_particle_z > 0.001, "{controlled:?}");
+    assert!(
+        controlled.max_particle_z < free.max_particle_z,
+        "free {free:?}, controlled {controlled:?}"
+    );
+    let repeated = measure_rigid_impact(true).unwrap();
+    assert_eq!(controlled.contact_steps, repeated.contact_steps);
+    assert!((controlled.final_soft_center - repeated.final_soft_center).length() < 1.0e-5);
+    assert!((controlled.final_box_velocity - repeated.final_box_velocity).length() < 1.0e-5);
 }
 
 #[test]

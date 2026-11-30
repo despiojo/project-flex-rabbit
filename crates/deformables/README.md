@@ -171,14 +171,73 @@ independencia mecánica o correspondencia de todos los materiales, cargas,
 triangulaciones o escenarios de juego. El corte volumétrico anterior sí
 comprueba la separación por impulsos de sus piezas.
 
+### Impacto de una caja rígida en el deformable — 2026-11-30
+
+Se evalúa si un impacto dinámico descentrado también induce deriva Z y cómo
+responde el control anterior. Se reutiliza el bloque de 45 partículas y su
+collider deformable, se elimina el suelo y se anula la gravedad. Una caja
+dinámica de 1 kg y 0,6 m de lado parte de (-2,2; 1,65; 0,25) m con velocidad
+(2,5; 0; 0) m/s. La caja tiene traslación Z y rotaciones X/Y bloqueadas; las
+partículas no. Se comparan los mismos 180 pasos de 1/60 s con y sin los
+resortes/amortiguadores Z de la sección anterior. No hay azar ni semilla.
+
+Se registran pasos con contacto activo, piel combinada, mayor penetración
+observada en manifolds, deriva Z máxima de partículas, centro de masa y caja,
+mayor cambio del radio de una partícula respecto al centro de masa, velocidades
+y momento lineal X de la caja más las partículas. El cambio de radio es
+invariante ante una rotación rígida, pero no describe toda la deformación. Los
+manifolds son muestras de la fase estrecha y no garantizan la penetración
+máxima de toda la geometría. El contacto activo puede incluir piel sin
+intersección geométrica.
+
+Las pruebas requieren contacto, transferencia de movimiento y cambio de radio,
+finitud/topología sin cuarentena en cada paso, velocidades inferiores a 50 m/s,
+deriva Z de la caja inferior a 1 mm y repetición del caso controlado. La
+hipótesis de menor deriva del control se comprueba solo para esta carga; los
+resortes siguen sin ser un bloqueo exacto. Los resultados están pendientes de
+ejecución.
+
+### Fragmentos rígidos unidos — 2026-11-30
+
+Se evalúa una destrucción **prefragmentada**, no generación de fractura. Tres
+cubos rígidos dinámicos de 0,5 m de lado y 1 kg cada uno empiezan en una fila
+vertical, unidos por dos `FixedJoint` con anclajes en las caras compartidas.
+Los contactos entre vecinos unidos están desactivados. Un proyectil cúbico de
+0,4 m y 1 kg parte de (-1; 2; 0) m hacia el fragmento superior. No hay suelo,
+gravedad ni azar; todas las traslaciones y la rotación Z están libres, mientras
+las rotaciones X/Y están bloqueadas. Se ejecutan 240 pasos de 1/60 s.
+
+Al final de cada paso se lee la norma de las tres componentes lineales del
+impulso almacenado por cada joint y se elimina en orden cualquier unión que
+supere 0,3 N·s. Es una regla propia, dependiente del solver y del timestep:
+no mide tensión de material, fatiga ni torsión, ni se afirma conservación de
+energía. Se comparan un impacto de 0,4 m/s con umbral, otro de 3 m/s con el
+mismo umbral y el de 3 m/s sin rotura. Tras eliminar una unión sus fragmentos
+conservan sus colliders y pueden volver a entrar en contacto.
+
+Se registran contactos activos entre proyectil y fragmentos y entre vecinos
+separados, penetración observada en los manifolds del proyectil (no entre
+fragmentos), momento lineal X, impulsos,
+pasos y uniones rotas, error máximo entre anclajes unidos, separación máxima
+entre los anclajes de una unión rota, masa y posiciones de fragmentos,
+velocidades y deriva Z. Las pruebas piden contacto, masa conservada, ausencia de
+rotura con la carga suave o sin umbral, rotura y separación superior a 0,05 m
+con la carga fuerte, error de anclaje unido inferior a 0,05 m, deriva Z inferior
+a 1 mm, velocidades inferiores a 50 m/s y repetición de eventos y posiciones.
+Estos son controles del ejemplo, no gates generales. Los resultados están
+pendientes de ejecución.
+
+La evidencia visual del álbum está pendiente: este experimento headless no
+está expuesto en la ventana live del motor.
+
 ### TEST-010: destrucción general y fluidos
 
 El corte anterior es destrucción **de soft body**, no fractura de sólidos
 rígidos. En el código del fork revisado hay juntas/colliders y rotura de
 soft bodies, pero no se identificó un generador general de fractura rígida,
-teselación, escombros ni gestión de fragmentos. Una vía futura es preautorizar
-fragmentos rígidos unidos por juntas y romperlas bajo una regla propia, o
-integrar un fracturador externo; ninguna de las dos se ha implementado aquí.
+teselación, escombros ni gestión de fragmentos. El ensayo anterior explora
+fragmentos rígidos preautorizados unidos por juntas; un fracturador externo
+no se ha integrado.
 El corte no convierte piezas blandas en escombros rígidos.
 
 Las partículas de Rapier pertenecen a sus soft bodies; no constituyen por sí
