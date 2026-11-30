@@ -112,6 +112,21 @@ con `--agent-pipe flex-demo` (sin la opción del ejemplo en el proxy).
 Los integradores pueden registrar implementaciones de `Plugin` de confianza
 en `PhysicalScene::enable_plugins`; se inicializan sobre la escena cargada.
 
+Plugins WebAssembly en sandbox (AG-31), también opt-in:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --start-paused --plugin-wasm schemas\examples\plugins\wasm-rain.wasm --plugin-wasm-allow spawn_bodies --agent-pipe flex-wasm
+```
+
+`--plugin-wasm PATH` (repetible, máximo 8) carga un módulo `.wasm` local en el
+mismo host. Por defecto no concede ninguna capacidad: `--plugin-wasm-allow`
+recibe la lista permitida (`read_world`, `read_bodies`, `read_contacts`,
+`read_diagnostics`, `command_world`, `command_bodies`, `spawn_bodies`).
+`--plugin-wasm-fuel N` cambia el fuel por llamada (1.000.000 por defecto).
+`--start-paused` arranca con la física en pausa, de modo que no se ejecuta ningún
+paso automático ni ningún hook hasta que se reanuda. Límites y medidas en
+[`crates/plugin-wasm/README.md`](crates/plugin-wasm/README.md).
+
 Los comandos del inspector y live se aplican en orden en el hilo del
 `EventLoop`; en el siguiente paso se ejecutan los hooks y después sus comandos
 validados, tanto para frames como para S y `sim_step` en pausa. Un plugin

@@ -19,8 +19,8 @@ preparado con el parche versionado, no desde crates.io.
 | `jsonschema` (desarrollo, `crates/scene`) | `=0.63.2`, sin features predeterminadas | Solo pruebas: valida ejemplos y casos inválidos contra el esquema publicado; sin resolución HTTP ni de archivos. | 1.85. |
 | `serde`, `serde_json` en `crates/model` | `=1.0.229`, `=1.0.154` | Importador glTF 2.0 (Blender) `flex-model`, usado por `crates/scene` y la aplicación; base64 propio. | MSRV transitivo no validado. |
 | `image` en `crates/model` | `=0.25.9`, sin features predeterminadas; `png`, `jpeg` | Decodificación PNG/JPEG glTF con validación de dimensiones y formato; evita implementar decodificadores propios. Licencia MIT o Apache-2.0. | 1.85. |
-| `wasmi` en `crates/plugin-wasm` | `=2.0.4`, sin features predeterminadas; `std`, `validate`, `stable`, `auto-dispatch` | Intérprete del sandbox WASM de plugins (AG-31, [ADR 0007](adr/0007-plugins-wasm.md)); no usado por la aplicación. Licencia MIT/Apache-2.0. | 1.86. |
-| `wat` (desarrollo, `crates/plugin-wasm`) | `=1.263.0` | Solo pruebas: compila los módulos WAT adversariales. | 1.88. |
+| `wasmi` en `crates/plugin-wasm` | `=2.0.4`, sin features predeterminadas; `std`, `validate`, `stable`, `auto-dispatch` | Intérprete del sandbox WASM de plugins (AG-31, [ADR 0007](adr/0007-plugins-wasm.md)); la aplicación lo enlaza y solo lo usa con `--plugin-wasm`. Licencia MIT/Apache-2.0. | 1.86. |
+| `wat` (desarrollo, `crates/plugin-wasm` y raíz) | `=1.263.0` | Solo pruebas: compila los módulos WAT adversariales y comprueba que los `.wasm` de `schemas\examples\plugins` coinciden con su fuente. | 1.88. |
 
 `crates/plugin-api` no añade dependencias externas: solo `flex-physics` por
 ruta; su lockfile parte del de `crates/physics` y fija la misma resolución.

@@ -8,8 +8,9 @@ aislamiento de fallos. Este crate añade límites de CPU y memoria, y elimina la
 E/S implícita. La decisión está en
 [ADR 0007](../../docs/adr/0007-plugins-wasm.md).
 
-No está integrado en la aplicación, `flex-tools` ni `flex-agent`. Sin este
-crate el comportamiento del motor no cambia.
+La aplicación gráfica lo integra de forma opt-in con `--plugin-wasm PATH`
+(véase *Aplicación* más abajo); `flex-tools` y `flex-mcp` no lo usan. Sin
+esas opciones, el comportamiento del motor no cambia.
 
 ```rust
 use flex_plugin_api::{Capabilities, Capability, PluginHost};
@@ -23,6 +24,31 @@ host.register(Box::new(plugin))?;
 host.start(&sim)?;
 host.step(&mut sim)?;
 ```
+
+## Aplicación (2026-11-30)
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --start-paused --plugin-wasm schemas\examples\plugins\wasm-rain.wasm --plugin-wasm schemas\examples\plugins\wasm-spin.wasm --plugin-wasm-allow spawn_bodies --agent-pipe flex-wasm
+```
+
+- `wasm-rain` (solo `spawn_bodies`) deja caer una caja cada 30 ticks durante
+  600 ticks. `wasm-spin` no pide capacidades y entra en un bucle infinito
+  desde el tick 120.
+- Sin `--plugin-wasm-allow spawn_bodies`, `wasm-rain` no carga y la aplicación
+  termina con `capability_not_allowed`. Un archivo que no es Wasm termina con
+  `invalid_module`.
+- Medido en live (Vulkan, binario debug, `--start-paused`, 10 × `sim_step(60)`
+  grabados): `wasm-spin` se agota en el tick 120 con un único evento
+  `plugin_failed` (`wasm_trap: out_of_fuel`). `wasm-rain` sigue creando cajas
+  hasta el tick 570 y la física no registra ningún `fault`. Hay APNG en
+  `docs\album\2026-11-30-ag-31-wasm-fuel-isolation.png`.
+- La misma secuencia se comprueba sin GPU con
+  `wasm_plugins_run_in_the_app_host_and_fault_in_isolation`: un único fallo en
+  el tick 120 y 6 cajas en 180 pasos.
+- `--start-paused` evita que se ejecuten pasos automáticos, y con ellos hooks,
+  antes de que el agente tome el control. Sin esa opción, los ticks del plugin
+  avanzan con los pasos automáticos y ni `sim_reset` ni las cargas de escena
+  los reinician.
 
 ## Carga
 

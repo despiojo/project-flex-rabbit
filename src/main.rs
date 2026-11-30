@@ -21,6 +21,46 @@ fn balance_damper_demo() -> balance_damper::BalanceDamper {
     )
 }
 
+/// Opt-in `--plugin-wasm` (AG-31): loads one sandboxed module into the same
+/// `PluginHost` as native plugins. `allowed` is the explicit capability
+/// allowlist; the file is size-checked before reading.
+fn load_wasm_plugin(
+    path: &std::path::Path,
+    allowed: flex_plugin_api::Capabilities,
+    fuel: Option<u64>,
+) -> Result<flex_plugin_wasm::WasmPlugin, String> {
+    let mut limits = flex_plugin_wasm::SandboxLimits::default();
+    if let Some(fuel) = fuel {
+        limits.fuel_per_call = fuel;
+    }
+    let display = path.display();
+    let size = std::fs::metadata(path)
+        .map_err(|error| format!("--plugin-wasm {display}: {error}"))?
+        .len();
+    if size > limits.max_module_bytes as u64 {
+        return Err(format!(
+            "--plugin-wasm {display}: module_too_large ({size} > {} bytes)",
+            limits.max_module_bytes
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|error| format!("--plugin-wasm {display}: {error}"))?;
+    let plugin = flex_plugin_wasm::WasmPlugin::load(&bytes, limits, allowed)
+        .map_err(|error| format!("--plugin-wasm {display}: {}: {error:?}", error.code()))?;
+    let capabilities: Vec<_> = flex_plugin_api::Plugin::manifest(&plugin)
+        .capabilities
+        .iter()
+        .map(|capability| capability.code())
+        .collect();
+    eprintln!(
+        "Plugin WASM activado: {} ({}; capacidades [{}]; fuel {} por llamada)",
+        flex_plugin_api::Plugin::manifest(&plugin).name,
+        display,
+        capabilities.join(", "),
+        limits.fuel_per_call
+    );
+    Ok(plugin)
+}
+
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -1332,10 +1372,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         plugins.push(Box::new(balance_damper_demo()));
         eprintln!("Plugin nativo activado: examples.balance-damper (caja 0)");
     }
+    for path in &options.plugin_wasm {
+        plugins.push(Box::new(load_wasm_plugin(
+            path,
+            options.plugin_wasm_allow,
+            options.plugin_wasm_fuel,
+        )?));
+    }
     if !plugins.is_empty() {
         scene
             .as_mut()
-            .ok_or("--plugin-demo-* requiere física")?
+            .ok_or("--plugin-demo-* y --plugin-wasm requieren física")?
             .enable_plugins(plugins)?;
     }
     if let Some(path) = options.trace {
@@ -1349,6 +1396,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_mut()
             .ok_or("--trace requiere física")?
             .set_trace(trace);
+    }
+    if options.start_paused {
+        scene
+            .as_mut()
+            .ok_or("--start-paused requiere física")?
+            .set_paused(true, Instant::now());
+        eprintln!("Física en pausa al inicio (--start-paused)");
     }
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
@@ -1481,6 +1535,107 @@ fn recorded_scene_step(
 #[cfg(windows)]
 fn capture_allowed(scene: &PhysicalScene) -> Result<(), flex_agent::ToolError> {
     flex_agent::capture::require_paused(scene.is_paused())
+}
+
+#[cfg(test)]
+mod wasm_plugin_tests {
+    use super::*;
+    use flex_plugin_api::{Capabilities, Capability};
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    fn example(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("schemas")
+            .join("examples")
+            .join("plugins")
+            .join(name)
+    }
+
+    /// The committed binaries are reviewable only through their WAT sources.
+    /// `FLEX_WRITE_WASM=1` regenerates them.
+    #[test]
+    fn example_wasm_binaries_match_their_wat_sources() {
+        for name in ["wasm-rain", "wasm-spin"] {
+            let compiled = wat::parse_file(example(&format!("{name}.wat"))).unwrap();
+            let binary = example(&format!("{name}.wasm"));
+            if std::env::var_os("FLEX_WRITE_WASM").is_some() {
+                std::fs::write(&binary, &compiled).unwrap();
+            }
+            assert_eq!(
+                std::fs::read(&binary).unwrap(),
+                compiled,
+                "{name}.wasm is stale; rerun with FLEX_WRITE_WASM=1"
+            );
+        }
+    }
+
+    #[test]
+    fn wasm_capabilities_are_denied_unless_allowed() {
+        let error = |name: &str| {
+            load_wasm_plugin(&example(name), Capabilities::NONE, None)
+                .err()
+                .expect("load must fail")
+        };
+        let denied = error("wasm-rain.wasm");
+        assert!(denied.contains("capability_not_allowed"), "{denied}");
+        assert!(!error("missing.wasm").is_empty());
+        let text = error("wasm-rain.wat");
+        assert!(text.contains("invalid_module"), "{text}");
+    }
+
+    #[test]
+    fn wasm_plugins_run_in_the_app_host_and_fault_in_isolation() {
+        let now = Instant::now();
+        let rain = load_wasm_plugin(
+            &example("wasm-rain.wasm"),
+            Capabilities::of(&[Capability::SpawnBodies]),
+            None,
+        )
+        .unwrap();
+        let spin = load_wasm_plugin(&example("wasm-spin.wasm"), Capabilities::NONE, None).unwrap();
+        let mut scene = PhysicalScene::new().unwrap();
+        let boxes = |scene: &mut PhysicalScene| {
+            scene.apply_agent("sim_state", json!({}), now).unwrap()["boxes"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        let initial = boxes(&mut scene);
+        scene
+            .enable_plugins(vec![Box::new(rain), Box::new(spin)])
+            .unwrap();
+        scene
+            .apply_agent("sim_pause", json!({"paused": true}), now)
+            .unwrap();
+
+        let first = scene
+            .apply_agent("sim_step", json!({"steps": 60}), now)
+            .unwrap();
+        assert_eq!(first["plugin_events"], json!([]), "{first}");
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            let report = scene
+                .apply_agent("sim_step", json!({"steps": 60}), now)
+                .unwrap();
+            assert_eq!(report["steps_completed"], 60);
+            assert!(report["diagnostics"]["fault"].is_null(), "{report}");
+            events.extend(report["plugin_events"].as_array().unwrap().iter().cloned());
+        }
+        // Only the looping guest faults, once, at its tick 120.
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["name"], "examples.wasm-spin");
+        assert_eq!(events[0]["tick"], 120);
+        assert!(
+            events[0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("out_of_fuel"),
+            "{events:?}"
+        );
+        // The rain guest keeps spawning: ticks 0, 30, ..., 150.
+        assert_eq!(boxes(&mut scene) - initial, 6);
+    }
 }
 
 #[cfg(all(test, windows))]

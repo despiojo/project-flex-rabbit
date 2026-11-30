@@ -1,6 +1,6 @@
 # ADR 0007: Plugins en sandbox WASM
 
-- **Estado:** Aceptada para AG-31 (host WASM headless opt-in; integración pendiente)
+- **Estado:** Aceptada para AG-31 (host WASM opt-in en la aplicación gráfica desde el 2026-11-30; no en `flex-mcp` ni `flex-tools`)
 - **Fecha:** 2026-11-29
 
 ## Contexto
@@ -62,7 +62,8 @@ autoridad de la física.
   pueden variar entre plataformas.
 - `read_diagnostics` no tiene función en la ABI; no se pueden leer
   propiedades, bloqueos ni el suelo.
-- No está integrado en la aplicación, `flex-tools` ni `flex-agent`.
+- La aplicación gráfica lo integra de forma opt-in (`--plugin-wasm PATH`);
+  `flex-tools` y `flex-mcp` no lo usan.
 
 ## Alternativas
 
@@ -78,6 +79,13 @@ autoridad de la física.
 - Las pruebas adversariales de `crates/plugin-wasm/tests/sandbox.rs` fijan
   los límites y los códigos de error. Los valores medidos están en el
   [README del crate](../../crates/plugin-wasm/README.md).
-- Integrar el host en la aplicación o en MCP requerirá decidir de dónde se
-  cargan los módulos y cómo se exponen los límites, siguiendo el mismo
-  `PluginHost`.
+- **Integración en la aplicación (2026-11-30):** los módulos se cargan solo
+  desde archivos locales indicados con `--plugin-wasm PATH` (repetible, como
+  máximo 8; el tamaño se comprueba antes de leerlos). La lista de capacidades
+  permitidas la da `--plugin-wasm-allow` (códigos como `spawn_bodies`,
+  separados por comas) y por defecto está vacía. `--plugin-wasm-fuel N`
+  cambia el fuel por llamada. Se registran en el mismo `PluginHost` que los
+  plugins nativos, así que sus fallos llegan a stderr, al inspector y a
+  `plugin_events` de `sim_step` live. Los ejemplos están en
+  `schemas\examples\plugins\` (fuente WAT y binario verificado por una prueba).
+- Integrarlo en `flex-mcp` requerirá exponer la misma lista permitida.
