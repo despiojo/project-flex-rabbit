@@ -58,6 +58,13 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture -- --igno
 Si no están disponibles, indica que esas pruebas no se ejecutaron; las
 pruebas headless no demuestran el comportamiento de la ventana.
 
+Con presión de memoria o varios agentes, coordina un turno exclusivo para
+Cargo y usa `-j 1`. Comprueba la memoria virtual libre inmediatamente antes
+de cada comando con `(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory / 1MB`
+(GiB) y contrástala con el margen acordado para el entorno. Si no alcanza,
+aplaza la compilación; una medición puntual no garantiza que siga disponible.
+No detengas procesos ajenos para recuperar memoria.
+
 ## 3. Experimentar con el servidor MCP `flex-motor`
 
 Herramientas: `sim_create`, `sim_load_scene`, `sim_reset`, `sim_step`,
