@@ -17,6 +17,10 @@ ensayos headless. `prototype-level` incluye plataformas, jugador y meta. La
 secuencia validada alcanza la meta en 233 pasos y se reproduce de forma
 idéntica mediante MCP. El resultado se muestra en el título y R reinicia. La
 física sigue siendo la autoridad y el diseño de juego aún no está decidido.
+El [plan del primer prototipo](../plan/feature-game-prototype-1.md) continúa
+esta porción: su primera fase evalúa y fija el primer resultado tras cada paso
+físico, en lugar de hacerlo al terminar un lote de frame. La detección sigue
+muestreando el centro del jugador y no barre el trayecto entre pasos.
 
 ### Seguimiento — 2026-11-30
 

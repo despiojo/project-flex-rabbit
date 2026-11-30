@@ -195,6 +195,9 @@ No se comprueba el volumen de la caja ni se conserva un estado terminal:
 el host decide cuándo detener el nivel o reiniciarlo. Debe usarse con una
 simulación que contenga el jugador de la escena, normalmente creada por
 `Scene::build`; una caja ausente produce un fallo explícito (`panic`).
+La aplicación evalúa estas reglas tras cada paso físico y conserva el primer
+resultado hasta reiniciar. Como se muestrea el centro y no se barre el
+recorrido entre pasos, una meta suficientemente estrecha puede pasarse por alto.
 Las escenas anteriores siguen sin jugador, gameplay ni plataformas.
 
 ### Nivel jugable: medidas headless — 2026-11-29

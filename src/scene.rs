@@ -152,10 +152,28 @@ impl PhysicalScene {
                 .unwrap_or(0.0)
         };
         let started = (self.profiling || self.measuring).then(Instant::now);
+        let gameplay = self
+            .active_scene_document
+            .as_ref()
+            .and_then(flex_scene::Scene::gameplay)
+            .filter(|_| self.gameplay_outcome == Some(flex_scene::Outcome::Playing));
+        let mut outcome = None;
         let result = self
             .simulation
-            .advance_frame(elapsed)
-            .map_err(|error| format!("Fallo al avanzar la física: {error:?}"))?;
+            .advance_frame_observed(elapsed, |simulation| {
+                if outcome.is_none()
+                    && let Some(gameplay) = gameplay
+                {
+                    let observed = gameplay.evaluate(simulation);
+                    if observed != flex_scene::Outcome::Playing {
+                        outcome = Some(observed);
+                    }
+                }
+            });
+        if let Some(outcome) = outcome {
+            self.gameplay_outcome = Some(outcome);
+        }
+        let result = result.map_err(|error| format!("Fallo al avanzar la física: {error:?}"))?;
         let elapsed_cpu = started.map(|started| started.elapsed().as_secs_f64());
         self.physics_step_seconds = elapsed_cpu
             .filter(|_| result.steps > 0)
@@ -171,9 +189,6 @@ impl PhysicalScene {
             });
         }
         self.alpha = result.alpha;
-        if result.steps > 0 {
-            self.update_gameplay();
-        }
         if !self.is_paused() {
             self.last_tick = Some(now);
         }
@@ -1333,6 +1348,108 @@ mod tests {
         assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Playing));
         assert_eq!(scene.debug_lines().unwrap().len(), 4);
         assert!(scene.uses_declarative_scene());
+    }
+
+    #[test]
+    fn frame_detects_narrow_goal_and_latches_first_outcome() {
+        let start = Instant::now();
+        for (kill_y, final_outcome) in [
+            (-10.0, flex_scene::Outcome::Playing),
+            (1.8, flex_scene::Outcome::Lost),
+        ] {
+            let document = json!({
+                "format": "flex-scene",
+                "version": 1,
+                "world": { "gravity": [0, 0, 0] },
+                "bodies": [{
+                    "id": "player",
+                    "center": [0, 2, 0],
+                    "linear_velocity": [4, -2, 0]
+                }],
+                "player": { "body": "player" },
+                "gameplay": {
+                    "goal": {
+                        "center": [0.31, 1.87, 0],
+                        "half_extents": [0.05, 0.05, 0.6]
+                    },
+                    "kill_y": kill_y
+                }
+            });
+            let document = flex_scene::parse(document.to_string().as_bytes()).unwrap();
+            let mut reference = PhysicalScene::new().unwrap();
+            reference
+                .load_document(document.clone(), "reference".into(), None, start)
+                .unwrap();
+            let mut batched = PhysicalScene::new().unwrap();
+            batched
+                .load_document(document, "batched".into(), None, start)
+                .unwrap();
+            let input = ControlInput {
+                move_x: 1.0,
+                jump: false,
+            };
+            reference.set_player_input(input);
+            batched.set_player_input(input);
+            assert_eq!(
+                batched.gameplay_outcome(),
+                Some(flex_scene::Outcome::Playing)
+            );
+
+            reference.set_paused(true, start);
+            let mut observed = Vec::new();
+            for _ in 0..flex_physics::MAX_FRAME_STEPS {
+                reference.single_step().unwrap();
+                observed.push(
+                    reference
+                        .active_scene_document
+                        .as_ref()
+                        .unwrap()
+                        .gameplay()
+                        .unwrap()
+                        .evaluate(&reference.simulation),
+                );
+            }
+            let first_win = observed
+                .iter()
+                .position(|outcome| *outcome == flex_scene::Outcome::Won)
+                .expect("the player must enter the goal during the batch");
+            assert!(first_win > 0 && first_win < observed.len() - 1);
+            assert!(
+                observed[..first_win]
+                    .iter()
+                    .all(|outcome| *outcome == flex_scene::Outcome::Playing)
+            );
+            assert_eq!(observed.last(), Some(&final_outcome));
+
+            batched
+                .advance(start + Duration::from_secs_f64(0.25))
+                .unwrap();
+            assert_eq!(
+                batched.simulation.diagnostics().steps,
+                u64::from(flex_physics::MAX_FRAME_STEPS)
+            );
+            let position = batched
+                .simulation
+                .box_state(BoxId::from_index(0))
+                .unwrap()
+                .pose
+                .translation;
+            let reference_position = reference
+                .simulation
+                .box_state(BoxId::from_index(0))
+                .unwrap()
+                .pose
+                .translation;
+            assert!(position[0] > 0.31 + 0.05);
+            assert!((position[0] - reference_position[0]).abs() < 1e-5);
+            assert!((position[1] - reference_position[1]).abs() < 1e-5);
+            assert_eq!(batched.gameplay_outcome(), Some(flex_scene::Outcome::Won));
+
+            batched
+                .advance(start + Duration::from_secs_f64(0.5))
+                .unwrap();
+            assert_eq!(batched.gameplay_outcome(), Some(flex_scene::Outcome::Won));
+        }
     }
 
     #[test]
