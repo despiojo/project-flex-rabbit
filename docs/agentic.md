@@ -555,10 +555,16 @@ grabación validaron una cadena de dos cuerpos. Faltan ragdoll y deformables
 en la escena. Contrato y límites en
 [`crates/agent/README.md`](../crates/agent/README.md).
 
-Durante una grabación live, si falla la captura después de avanzar pasos,
-`window_not_visible` puede afirmar incorrectamente que la física no avanzó.
-El avance parcial y la pérdida del fotograma pendiente están por corregir;
-consulta el estado antes de reintentar.
+Durante una grabación live, si un tramo o una captura falla a mitad de
+`sim_step`, los pasos aplicados se conservan y el error mantiene su código
+con `partial`, `steps_applied`, `physics` y `recording`. El fotograma
+pendiente se captura en el siguiente `sim_step`, y los pasos de un tramo con
+fallo físico también cuentan. Validado el 2026-11-30: `crates\agent` 56 ok y
+raíz 50 ok (4 live ignoradas), ambos con `--test-threads=1`. En una
+reproducción live, ocultar la ventana devolvió `window_not_visible` con
+`steps_applied` 1, igual al avance del reloj, y el siguiente `sim_step`
+recuperó el fotograma pendiente. Medidas en
+[`crates/agent/README.md`](../crates/agent/README.md).
 
 ### Capturas de hitos (AG-15) — 2026-11-29
 

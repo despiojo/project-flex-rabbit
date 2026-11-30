@@ -422,6 +422,26 @@ impl App {
                 Ok(status)
             }
             RecordRequest::Stop => {
+                if self
+                    .recorder
+                    .as_ref()
+                    .ok_or_else(media::not_recording)?
+                    .frame_due()
+                {
+                    let recorder = self.recorder.as_ref().expect("active recorder");
+                    if !recorder.is_full() {
+                        let size = recorder.size();
+                        // Best effort: if the window is not visible the steps are
+                        // reported as `unfilmed_steps` instead of blocking stop.
+                        if let Ok((output, _, _)) = self.render_offscreen(|_| Ok(size), false) {
+                            let _ = self
+                                .recorder
+                                .as_mut()
+                                .expect("active recorder")
+                                .push(&output.rgba);
+                        }
+                    }
+                }
                 let recorder = self.recorder.take().ok_or_else(media::not_recording)?;
                 let (steps, _) = self.scene.as_ref().map_or((0, 0.0), |s| s.physics_clock());
                 let result = recorder.finish(steps)?;
@@ -459,29 +479,25 @@ impl App {
 
     #[cfg(windows)]
     fn step_and_film(&mut self, steps: u32) -> Result<serde_json::Value, flex_agent::ToolError> {
-        let mut remaining = steps;
+        let before = self.scene.as_ref().map(|scene| scene.physics_clock().0);
         let mut last = None;
-        while remaining > 0 {
-            let recorder = self.recorder.as_ref().expect("active recorder");
-            let chunk = remaining.min(recorder.steps_until_frame());
-            let scene = self.scene.as_mut().ok_or_else(|| {
-                flex_agent::ToolError::new("live_unavailable", "physical scene is not initialized")
-            })?;
-            last = Some(scene.apply_agent(
-                "sim_step",
-                serde_json::json!({ "steps": chunk }),
-                Instant::now(),
-            )?);
-            remaining -= chunk;
-            let recorder = self.recorder.as_mut().expect("active recorder");
-            if recorder.advanced(chunk) && !recorder.is_full() {
-                let size = recorder.size();
-                let (output, _, _) = self.render_offscreen(|_| Ok(size), false)?;
-                self.recorder
-                    .as_mut()
-                    .expect("active recorder")
-                    .push(&output.rgba)?;
-            }
+        if let Err(cause) = self.film_steps(steps, &mut last) {
+            let applied = match (before, self.scene.as_ref()) {
+                (Some(before), Some(scene)) => scene.physics_clock().0.saturating_sub(before),
+                _ => 0,
+            };
+            let physics = if self.scene.is_some() {
+                self.physics_json()
+            } else {
+                serde_json::Value::Null
+            };
+            let recording = self
+                .recorder
+                .as_ref()
+                .map_or(serde_json::Value::Null, |r| r.status());
+            return Err(flex_agent::media::step_interrupted(
+                cause, steps, applied, physics, recording,
+            ));
         }
         let mut result = last.expect("at least one step");
         if let Some(object) = result.as_object_mut() {
@@ -491,6 +507,47 @@ impl App {
             );
         }
         Ok(result)
+    }
+
+    /// Captures a frame left due by an earlier failed capture before advancing,
+    /// so its steps stay in the video; then steps in chunks up to each frame.
+    #[cfg(windows)]
+    fn film_steps(
+        &mut self,
+        steps: u32,
+        last: &mut Option<serde_json::Value>,
+    ) -> Result<(), flex_agent::ToolError> {
+        let mut remaining = steps;
+        loop {
+            let recorder = self.recorder.as_ref().expect("active recorder");
+            if recorder.frame_due() && !recorder.is_full() {
+                let size = recorder.size();
+                let (output, _, _) = self.render_offscreen(|_| Ok(size), false)?;
+                self.recorder
+                    .as_mut()
+                    .expect("active recorder")
+                    .push(&output.rgba)?;
+            }
+            if remaining == 0 {
+                return Ok(());
+            }
+            let recorder = self.recorder.as_ref().expect("active recorder");
+            let chunk = if recorder.is_full() {
+                remaining
+            } else {
+                remaining.min(recorder.steps_until_frame())
+            };
+            let scene = self.scene.as_mut().ok_or_else(|| {
+                flex_agent::ToolError::new("live_unavailable", "physical scene is not initialized")
+            })?;
+            *last = Some(recorded_scene_step(
+                scene,
+                self.recorder.as_mut().expect("active recorder"),
+                chunk,
+                Instant::now(),
+            )?);
+            remaining -= chunk;
+        }
     }
 
     /// Read-only AG-12 capture of the current interpolated scene; never advances physics.
@@ -1332,6 +1389,21 @@ mod campaign_title_tests {
     }
 }
 
+#[cfg(windows)]
+fn recorded_scene_step(
+    scene: &mut PhysicalScene,
+    recorder: &mut flex_agent::media::Recorder,
+    steps: u32,
+    now: Instant,
+) -> Result<serde_json::Value, flex_agent::ToolError> {
+    let before = scene.physics_clock().0;
+    let result = scene.apply_agent("sim_step", serde_json::json!({ "steps": steps }), now);
+    // A physics fault can stop a chunk after some steps were already committed.
+    let applied = scene.physics_clock().0.saturating_sub(before);
+    recorder.advanced(applied as u32);
+    result
+}
+
 /// AG-12 precondition, checked before any window, GPU or clock access.
 #[cfg(windows)]
 fn capture_allowed(scene: &PhysicalScene) -> Result<(), flex_agent::ToolError> {
@@ -1341,6 +1413,55 @@ fn capture_allowed(scene: &PhysicalScene) -> Result<(), flex_agent::ToolError> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_scene_step_keeps_progress_from_a_faulted_chunk() {
+        use serde_json::json;
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene
+            .apply_agent("sim_pause", json!({"paused": true}), now)
+            .unwrap();
+        let mut recorder = flex_agent::media::Recorder::new(
+            "unused.png".into(),
+            [2, 2],
+            4,
+            scene.timestep_seconds(),
+            0,
+            &[0; 16],
+        )
+        .unwrap();
+        recorded_scene_step(&mut scene, &mut recorder, 1, now).unwrap();
+        assert_eq!(recorder.status()["pending_steps"], 1);
+        scene
+            .apply_agent(
+                "sim_add_box",
+                json!({"center": [4, 5, 0], "angular_velocity_z": f32::MAX}),
+                now,
+            )
+            .unwrap();
+        let before = scene.physics_clock().0;
+        let error = recorded_scene_step(&mut scene, &mut recorder, 3, now).unwrap_err();
+        let applied = scene.physics_clock().0 - before;
+        assert_eq!(error.code, "invalid_state");
+        assert!(applied > 0 && applied < 3, "applied {applied} steps");
+        let pending = 1 + applied;
+        assert_eq!(recorder.status()["pending_steps"], pending);
+        assert_eq!(recorder.status()["frames"], 1);
+        assert_eq!(u64::from(recorder.steps_until_frame()), 4 - pending);
+        assert_eq!(recorder.frame_due(), pending >= 4);
+
+        // An already faulted world rejects without advancing or losing the tail.
+        let clock = scene.physics_clock();
+        assert_eq!(
+            recorded_scene_step(&mut scene, &mut recorder, 1, now)
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        assert_eq!(scene.physics_clock(), clock);
+        assert_eq!(recorder.status()["pending_steps"], pending);
+    }
 
     #[test]
     fn capture_requires_pause_and_rejection_leaves_physics_unchanged() {

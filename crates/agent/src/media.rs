@@ -271,24 +271,25 @@ impl Recorder {
         self.size
     }
 
-    /// Fixed steps to advance before the next frame is due.
+    /// Fixed steps to advance before the next frame is due; 0 while one is due.
     pub fn steps_until_frame(&self) -> u32 {
-        self.every_steps - self.pending_steps
+        self.every_steps.saturating_sub(self.pending_steps)
     }
 
     pub fn is_full(&self) -> bool {
         self.frames.len() >= MAX_RECORD_FRAMES || self.bytes >= MAX_RECORD_BYTES
     }
 
+    /// A due frame stays due until `push` succeeds, so a failed capture keeps
+    /// its advanced steps instead of silently shortening the video.
+    pub fn frame_due(&self) -> bool {
+        self.pending_steps >= self.every_steps
+    }
+
     /// Accounts advanced steps; returns whether a frame is now due.
     pub fn advanced(&mut self, steps: u32) -> bool {
-        self.pending_steps += steps;
-        if self.pending_steps >= self.every_steps {
-            self.pending_steps = 0;
-            true
-        } else {
-            false
-        }
+        self.pending_steps = self.pending_steps.saturating_add(steps);
+        self.frame_due()
     }
 
     pub fn push(&mut self, rgba: &[u8]) -> Result<(), ToolError> {
@@ -305,6 +306,7 @@ impl Recorder {
         let zlib = zlib_compress(&scanlines(width, rgba));
         self.bytes += zlib.len();
         self.frames.push(zlib);
+        self.pending_steps = 0;
         Ok(())
     }
 
@@ -338,6 +340,8 @@ impl Recorder {
             "compressed_bytes": self.bytes,
             "frame_delay_ms": delay_ms,
             "start_steps": self.start_steps,
+            "pending_steps": self.pending_steps,
+            "frame_due": self.frame_due(),
             "full": self.is_full(),
         })
     }
@@ -361,6 +365,7 @@ impl Recorder {
             "frame_delay_ms": delay_ms,
             "duration_seconds": delay_ms / 1000.0 * self.frames.len() as f64,
             "bytes": apng.len(),
+            "unfilmed_steps": self.pending_steps,
             "physics": { "start_steps": self.start_steps, "end_steps": end_steps },
         }))
     }
@@ -371,9 +376,50 @@ pub fn recording_full() -> ToolError {
         "limit_exceeded",
         format!(
             "recording reached {MAX_RECORD_FRAMES} frames or {MAX_RECORD_BYTES} compressed bytes; \
-             stop it before stepping further (physics was not advanced)"
+             stop it before stepping further{}",
+            capture::NOT_ADVANCED
         ),
     )
+}
+
+/// Error of a recorded `sim_step` that failed midway. Steps already applied are
+/// kept (physics is never rolled back); `data` reports them with the physics
+/// clock and recording status so the agent can resume without guessing.
+pub fn step_interrupted(
+    cause: ToolError,
+    requested: u32,
+    applied: u64,
+    physics: Value,
+    recording: Value,
+) -> ToolError {
+    let message = if applied == 0 {
+        cause.message
+    } else {
+        let reason = cause
+            .message
+            .strip_suffix(capture::NOT_ADVANCED)
+            .unwrap_or(&cause.message);
+        format!(
+            "sim_step stopped after {applied} of {requested} steps: physics advanced and is not \
+             rolled back; the recording is still active and a due frame is retried on the next \
+             sim_step. Cause: {reason}"
+        )
+    };
+    let mut data = json!({
+        "partial": applied > 0,
+        "steps_requested": requested,
+        "steps_applied": applied,
+        "physics": physics,
+        "recording": recording,
+    });
+    if let Some(cause_data) = cause.data {
+        data["cause_data"] = cause_data;
+    }
+    ToolError {
+        code: cause.code,
+        message,
+        data: Some(data),
+    }
 }
 
 /// PNG scanlines with filter type 0 (None); the LZ77 search finds horizontal
@@ -832,7 +878,10 @@ mod tests {
         assert!(!recorder.advanced(2));
         assert_eq!(recorder.steps_until_frame(), 1);
         assert!(recorder.advanced(1));
+        assert_eq!(recorder.steps_until_frame(), 0);
         recorder.push(&frame).unwrap();
+        assert!(!recorder.frame_due());
+        assert_eq!(recorder.steps_until_frame(), 3);
         assert_eq!(recorder.push(&[0; 3]).unwrap_err().code, "capture_failed");
         let status = recorder.status();
         assert_eq!(status["frames"], 2);
@@ -840,5 +889,61 @@ mod tests {
         assert_eq!(recorder.frame_delay(), (3, 60));
         let odd = Recorder::new("x.png".into(), [2, 2], 3, 0.0123, 0, &frame).unwrap();
         assert_eq!(odd.frame_delay(), (37, 1000));
+    }
+
+    #[test]
+    fn failed_capture_keeps_the_due_frame_and_its_steps() {
+        let frame = vec![9u8; 2 * 2 * 4];
+        let mut recorder = Recorder::new("x.png".into(), [2, 2], 3, 1.0 / 60.0, 0, &frame).unwrap();
+        assert!(recorder.advanced(3));
+        // The host's capture failed: nothing is pushed and the frame stays due.
+        let status = recorder.status();
+        assert_eq!(status["frame_due"], true);
+        assert_eq!(status["pending_steps"], 3);
+        assert_eq!(status["frames"], 1);
+        assert_eq!(recorder.steps_until_frame(), 0);
+        recorder.push(&frame).unwrap();
+        assert_eq!(recorder.status()["pending_steps"], 0);
+        assert!(!recorder.advanced(2));
+        let dir = std::env::temp_dir().join(format!("flex-media-unfilmed-{}", std::process::id()));
+        let path = dir.join("unfilmed.png");
+        let _ = fs::remove_file(&path);
+        let mut tail = Recorder::new(path.clone(), [2, 2], 3, 1.0 / 60.0, 0, &frame).unwrap();
+        tail.advanced(2);
+        assert_eq!(tail.finish(2).unwrap()["unfilmed_steps"], 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn interrupted_recorded_step_reports_applied_steps_without_claiming_none() {
+        let physics = json!({ "steps": 124, "simulated_seconds": 2.0, "paused": true });
+        let recording = json!({ "recording": true, "frame_due": true });
+        let error = step_interrupted(
+            capture::window_not_visible(),
+            60,
+            4,
+            physics.clone(),
+            recording.clone(),
+        );
+        assert_eq!(error.code, "window_not_visible");
+        assert!(!error.message.contains("not advanced"), "{}", error.message);
+        assert!(error.message.contains("after 4 of 60 steps"));
+        let data = error.data.unwrap();
+        assert_eq!(data["partial"], true);
+        assert_eq!(data["steps_requested"], 60);
+        assert_eq!(data["steps_applied"], 4);
+        assert_eq!(data["physics"], physics);
+        assert_eq!(data["recording"], recording);
+
+        // Before any step the original "not advanced" claim is still true.
+        let untouched = step_interrupted(capture::window_not_visible(), 60, 0, physics, recording);
+        assert!(untouched.message.ends_with(capture::NOT_ADVANCED));
+        assert_eq!(untouched.data.unwrap()["partial"], false);
+
+        let mut cause = ToolError::new("invalid_state", "fault");
+        cause.data = Some(json!({ "fault": "nan" }));
+        let wrapped = step_interrupted(cause, 10, 5, json!(null), json!(null));
+        assert_eq!(wrapped.code, "invalid_state");
+        assert_eq!(wrapped.data.unwrap()["cause_data"]["fault"], "nan");
     }
 }
