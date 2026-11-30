@@ -65,8 +65,8 @@ Herramientas: `sim_create`, `sim_load_scene`, `sim_reset`, `sim_step`,
 `sim_contacts`, `sim_record`, `sim_replay`. `sim_load_scene` acepta
 `{"example":"two-link-chain"}` o `{"scene": <flex-scene v1>}` (esquema en el
 recurso `flex://schemas/scene`, ejemplos en `flex://scenes/examples/{id}`) y
-devuelve `invalid_scene` con `data.errors` (código y puntero JSON); es solo
-headless.
+devuelve `invalid_scene` con `data.errors` (código y puntero JSON). En live
+(sección 5) la carga es transaccional y admite como máximo 64 cuerpos y 64 plataformas.
 
 Para comparar variantes de parámetros usa `sim_evaluate` (solo headless):
 hasta 16 candidatos (`scenario`, `scene` o `example`), `steps` ≤ 3.600 y

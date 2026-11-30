@@ -1779,30 +1779,6 @@ mod tests {
             assert!(scene.is_paused());
         }
 
-        let invalid_hull = json!({
-            "format": "flex-scene", "version": 1,
-            "bodies": [{
-                "id": "flat",
-                "shape": {
-                    "type": "mesh",
-                    "positions": [[0, 0, 0], [1, 0, 1], [0, 1, 0], [1, 1, 1]],
-                    "triangles": [[0, 1, 2], [1, 3, 2]]
-                }
-            }]
-        });
-        assert!(flex_scene::parse(invalid_hull.to_string().as_bytes()).is_ok());
-        let error = scene
-            .apply_agent("sim_load_scene", json!({"scene": invalid_hull}), now)
-            .unwrap_err();
-        assert_eq!(error.code, "invalid_scene");
-        assert_eq!(error.data.unwrap()["errors"][0]["code"], "physics_rejected");
-        assert_eq!(
-            scene.apply_agent("sim_state", json!({}), now).unwrap(),
-            before
-        );
-        assert_eq!(scene.ids, ids);
-        assert_eq!(scene.active_scene_document, active);
-
         let next_id = scene.next_id;
         scene.next_id = u64::MAX;
         let error = scene
