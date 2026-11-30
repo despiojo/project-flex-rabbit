@@ -123,4 +123,6 @@ Para el álbum de hitos (`docs\album\`), `frame_screenshot({"path"})` guarda un
 PNG nuevo al tamaño de la ventana y `frame_record` (`start`, `status`, `stop`,
 `cancel`) filma en APNG los `sim_step` del agente (un fotograma cada
 `every_steps`); ambos exigen pausa y nunca sobrescriben (`file_exists`).
+Si falla `sim_step` durante una grabación, consulta el estado antes de
+reintentar: la física puede haber avanzado aunque el error diga lo contrario.
 Detalles del transporte y evidencia: `crates\agent\README.md`, `docs\agentic.md`.
