@@ -429,7 +429,7 @@ checkout de compilación, no necesariamente al árbol de trabajo actual.
 | `flex://schemas/tool-inputs` | Objeto JSON indexado por nombre de herramienta con los `inputSchema` de `tools/list` headless. No es un esquema general de escena ni los límites reducidos de live. |
 | `flex://scenarios/default` | Argumentos JSON completos del escenario predeterminado de `flex-physics` para `sim_create`, independientes del estado vivo. No es un escenario guardado. |
 | `flex://schemas/scene` | `schemas/scene.schema.json` (AG-20, `application/schema+json`), idéntico a `flex_scene::SCHEMA`. |
-| `flex://scenes/examples/{id}` | Los seis ejemplos declarativos de la galería del inspector (`default`, `stack`, `bounce`, `friction`, `two-link-chain`, `box-rain`), como `application/json`; se cargan con `sim_load_scene`. |
+| `flex://scenes/examples/{id}` | Los siete ejemplos declarativos de la galería del inspector (`default`, `stack`, `bounce`, `friction`, `two-link-chain`, `box-rain`, `prototype-level`), como `application/json`; se cargan con `sim_load_scene`. |
 | `flex://adr/0001` a `flex://adr/0006` | Los seis ADR del repositorio, incluidos los plugins nativos, como `text/markdown`. |
 | `flex://experiments/ragdoll`, `flex://experiments/deformables` | README de los experimentos Rust aislados, no escenas ejecutables por MCP. |
 | `flex://catalog/availability` | Disponibilidad y límites explícitos de los formatos y activos. |
@@ -455,7 +455,7 @@ accionable. Las listas completas caben en una respuesta, sin `nextCursor`;
 un cursor suministrado se rechaza con -32602. `resources/templates/list`
 devuelve una lista vacía: no se anuncian plantillas de URI.
 
-Los escenarios guardados versionados son los seis ejemplos `flex-scene`
+Los escenarios guardados versionados son los siete ejemplos `flex-scene`
 incorporados; `{id}` se compara literalmente con esa lista cerrada (sin
 rutas). El inspector guarda configuraciones locales
 `ScenarioFile` versión 1 (`name`, `seed`, `parameters`); no son argumentos de

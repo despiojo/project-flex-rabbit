@@ -605,6 +605,36 @@ fn scene_resources_publish_the_schema_and_every_gallery_example() {
     assert_eq!(schema["text"], flex_scene::SCHEMA);
     assert_eq!(flex_scene::EXAMPLES.len(), 7);
     let before = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    let availability = read(&mut server, "flex://catalog/availability");
+    let advertised: Vec<_> = availability["text"]
+        .as_str()
+        .unwrap()
+        .split_once("siete ejemplos declarativos incorporados (")
+        .unwrap()
+        .1
+        .split_once(')')
+        .unwrap()
+        .0
+        .split(", ")
+        .collect();
+    let resources = request(&mut server, 2, "resources/list", json!({}));
+    let discovered: Vec<_> = resources["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|resource| {
+            resource["uri"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("flex://scenes/examples/")
+        })
+        .collect();
+    let examples: Vec<_> = flex_scene::EXAMPLES
+        .iter()
+        .map(|example| example.id)
+        .collect();
+    assert_eq!(advertised, examples);
+    assert_eq!(discovered, examples);
     for example in flex_scene::EXAMPLES {
         let content = read(
             &mut server,
