@@ -79,6 +79,7 @@ name = "flex-agent"
 version = "0.1.0"
 dependencies = [
  "flex-physics",
+ "flex-plugin-api",
  "flex-scene",
  "serde",
  "serde_json",
@@ -98,6 +99,13 @@ name = "flex-physics"
 version = "0.1.0"
 dependencies = [
  "rapier3d",
+]
+
+[[package]]
+name = "flex-plugin-api"
+version = "0.1.0"
+dependencies = [
+ "flex-physics",
 ]
 
 [[package]]

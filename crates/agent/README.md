@@ -17,6 +17,33 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\
 `.mcp.json` en la raíz registra el servidor como `flex-motor`. stdout solo
 contiene mensajes JSON-RPC, uno por línea; los diagnósticos van a stderr.
 
+## Plugins nativos opt-in
+
+Por defecto no se registra ningún plugin. Para probar uno enlazado al
+binario, `flex-mcp --plugin-demo-gravity` aplica gravedad `[0, -4, 0]` antes
+de cada paso. Este argumento es exclusivo del modo headless y no se combina
+con `--agent-pipe`. El servidor normal y `.mcp.json` no lo activan.
+
+Un integrador Rust puede registrar implementaciones de `Plugin` de confianza
+con `Server::with_plugins`. Se inicializan sobre el escenario predeterminado,
+reciben un hook antes de cada paso de `sim_step` y se detienen en orden inverso
+con `shutdown_plugins` o al destruir el servidor. `sim_create`, `sim_reset` y
+`sim_load_scene` sustituyen el mundo, pero no reinician los plugins ni su
+contador de ticks: no deben conservar ids de cuerpos entre esos comandos.
+Cada comando se valida por la física y las adiciones respetan el máximo
+headless de 1.000 cajas.
+
+`sim_step` añade `plugin_events` con fallos de hooks y comandos rechazados
+(hasta 128; `plugin_events_omitted` cuenta el resto). Los plugins fallidos no
+reciben más hooks. Los fallos de inicialización impiden crear el servidor;
+los de cierre explícito se devuelven al integrador y el binario los informa
+en stderr. `sim_record` y `sim_replay` devuelven `plugins_incompatible` con
+plugins activos: no registran estado interno ni comandos de plugins y no
+serían reproducibles. `sim_evaluate` sigue ejecutándose aisladamente, sin
+plugins. No hay carga dinámica ni herramientas MCP aportadas por plugins; el
+código nativo no está aislado y puede realizar E/S o bloquear el proceso.
+La aplicación gráfica y su modo live no usan el host.
+
 ## Protocolo
 
 Implementa `initialize` (revisiones 2025-06-18, 2025-03-26 y 2024-11-05),
@@ -60,7 +87,8 @@ fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
 
 Unidades: metros, segundos y radianes; cuaterniones `[x, y, z, w]`; la cara
 superior del suelo está en Y=0. Los ids de caja son índices en orden de
-creación. Las herramientas no hacen E/S de ficheros ni red.
+creación. Las herramientas incorporadas headless no hacen E/S de ficheros ni
+red, pero los plugins nativos de confianza pueden hacerlo.
 
 ## Plataformas y control del jugador (TASK-031)
 

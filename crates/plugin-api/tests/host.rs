@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flex_physics::{BoxId, BoxProperties, PhysicsError, Scenario, Simulation};
+use flex_physics::{BoxId, BoxProperties, BoxSpec, PhysicsError, Scenario, Simulation};
 use flex_plugin_api::{
     API_VERSION, Capability, Fault, Hook, HostError, MAX_COMMANDS_PER_STEP, Plugin, PluginCommand,
     PluginError, PluginHost, PluginManifest, PluginState, StepContext, WorldView, is_valid_name,
@@ -63,6 +63,34 @@ fn sim() -> Simulation {
 
 fn log() -> Log {
     Rc::new(RefCell::new(Vec::new()))
+}
+
+#[test]
+fn box_limit_rejects_excess_additions_without_stopping_other_commands() {
+    let l = log();
+    let mut host = PluginHost::new();
+    let id = host
+        .register(
+            Probe::new(
+                "tests.limit",
+                &[Capability::SpawnBodies, Capability::CommandWorld],
+                &l,
+            )
+            .on(|ctx| {
+                ctx.submit(PluginCommand::AddBox(BoxSpec::default()))?;
+                ctx.submit(PluginCommand::AddBox(BoxSpec::default()))?;
+                ctx.submit(PluginCommand::SetGravity([0.0, -3.0, 0.0]))
+            }),
+        )
+        .unwrap();
+    let mut sim = sim();
+    host.start(&sim).unwrap();
+    let (report, limited) = host.pre_step_with_box_limit(&mut sim, 2).unwrap();
+    assert_eq!(sim.box_ids().count(), 2);
+    assert_eq!(limited, vec![id]);
+    assert_eq!(report.outcomes.len(), 2);
+    assert_eq!(sim.gravity(), [0.0, -3.0, 0.0]);
+    assert_eq!(sim.diagnostics().steps, 0);
 }
 
 #[test]

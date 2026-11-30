@@ -2,8 +2,9 @@
 //!
 //! The server speaks JSON-RPC 2.0 over newline-delimited stdio and implements
 //! tools plus read-only resource and prompt discovery. It owns one simulation
-//! per process. Tools, resources and prompts perform no file or
-//! network I/O. Tool failures are returned as results with `isError: true`
+//! per process. Built-in headless tools, resources and prompts perform no file
+//! or network I/O; trusted native plugins can perform arbitrary I/O. Tool
+//! failures are returned as results with `isError: true`
 //! and a stable `code`, so the caller can correct its arguments; malformed
 //! protocol messages receive JSON-RPC errors.
 
@@ -11,6 +12,7 @@ use flex_physics::{
     BoxId, BoxProperties, BoxSpec, BoxState, ControlInput, ControllerSpec, Diagnostics,
     PhysicsError, PlatformSpec, Pose, Scenario, Simulation,
 };
+use flex_plugin_api::{HostError, Plugin, PluginHost};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,6 +36,7 @@ pub const MAX_PLATFORMS: usize = 1_000;
 pub const MAX_CONTACTS: usize = 4_096;
 pub const MAX_RECORDED_COMMANDS: usize = 10_000;
 pub const MAX_RECORDING_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PLUGIN_EVENTS: usize = 128;
 const RECORDING_ENVELOPE_BYTES: usize = 128;
 const RECORDED_COMMAND_ENVELOPE_BYTES: usize = 64;
 
@@ -531,12 +534,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_reset",
-            "description": "Rebuild the current scenario, discarding runtime-added boxes, live parameter changes and any fault.",
+            "description": "Rebuild the current scenario, discarding runtime-added boxes, live parameter changes and any fault. Native plugins, when enabled, retain their state and tick counter.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "sim_step",
-            "description": "Advance exactly N fixed steps and return validation metrics over the run: maximum floor penetration, maximum |Z| (out-of-plane drift), maximum speed, and final diagnostics.",
+            "description": "Advance exactly N fixed steps and return validation metrics over the run: maximum floor penetration, maximum |Z| (out-of-plane drift), maximum speed, and final diagnostics. When native plugins are enabled, plugin_events reports up to 128 hook failures or rejected commands and plugin_events_omitted counts the rest.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -610,7 +613,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_record",
-            "description": "Start or stop a deterministic command recording (max 10,000 commands and 8 MiB). Starting resets to the current baseline; the returned recording includes that baseline (initial_scenario, or initial_scene after sim_load_scene) and the engine version.",
+            "description": "Start or stop a deterministic command recording (max 10,000 commands and 8 MiB). Starting resets to the current baseline; the returned recording includes that baseline (initial_scenario, or initial_scene after sim_load_scene) and the engine version. Unavailable with native plugins.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -622,7 +625,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_replay",
-            "description": "Replay a sim_record result atomically and return the final state plus its FNV-1a 64-bit hash. Replay requires the same engine version.",
+            "description": "Replay a sim_record result atomically and return the final state plus its FNV-1a 64-bit hash. Replay requires the same engine version and is unavailable with native plugins.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -675,6 +678,7 @@ fn norm(v: [f32; 3]) -> f32 {
 /// One MCP server session owning a single simulation.
 pub struct Server {
     sim: Simulation,
+    plugins: Option<PluginHost>,
     recording: Option<Recording>,
     /// Source document when the current baseline came from `sim_load_scene`.
     scene: Option<Value>,
@@ -738,9 +742,42 @@ impl Server {
     pub fn new() -> Self {
         Self {
             sim: Simulation::new(Scenario::default()).expect("default scenario is valid"),
+            plugins: None,
             recording: None,
             scene: None,
         }
+    }
+
+    /// Starts a trusted, statically linked plugin set for this headless session.
+    pub fn with_plugins(plugins: Vec<Box<dyn Plugin>>) -> Result<Self, ToolError> {
+        let mut server = Self::new();
+        let mut host = PluginHost::new();
+        for plugin in plugins {
+            host.register(plugin).map_err(plugin_host_error)?;
+        }
+        let faults = host.start(&server.sim).map_err(plugin_host_error)?;
+        if let Some((_, fault)) = faults.first() {
+            return Err(ToolError::new(
+                fault.code(),
+                format!("plugin initialization: {faults:?}"),
+            ));
+        }
+        server.plugins = Some(host);
+        Ok(server)
+    }
+
+    /// Stops plugins in reverse order and reports shutdown failures.
+    pub fn shutdown_plugins(&mut self) -> Result<(), ToolError> {
+        if let Some(mut host) = self.plugins.take() {
+            let faults = host.shutdown().map_err(plugin_host_error)?;
+            if let Some((_, fault)) = faults.first() {
+                return Err(ToolError::new(
+                    fault.code(),
+                    format!("plugin shutdown: {faults:?}"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Handles one stdio line; returns the serialized response, if any.
@@ -762,6 +799,12 @@ impl Server {
 
     /// Executes a tool directly; useful for tests and in-process hosts.
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, ToolError> {
+        if self.plugins.is_some() && (name == "sim_record" || name == "sim_replay") {
+            return Err(ToolError::new(
+                "plugins_incompatible",
+                "recording and replay are unavailable with native plugins",
+            ));
+        }
         if name == "sim_record" {
             return self.record(parse(arguments)?);
         }
@@ -812,6 +855,15 @@ impl Server {
         let record_arguments = arguments.clone();
         let result = match loaded {
             Some((scene, document)) => self.load_scene(&scene, document),
+            None if name == "sim_step" && self.plugins.is_some() => {
+                parse(arguments).and_then(|input| {
+                    SimulationTools { sim: &mut self.sim }.step_script_with_plugins(
+                        input,
+                        &[],
+                        self.plugins.as_mut(),
+                    )
+                })
+            }
             None => SimulationTools { sim: &mut self.sim }.call(name, arguments),
         };
         if name == "sim_create" && result.is_ok() {
@@ -1009,6 +1061,13 @@ impl Server {
     }
 }
 
+fn plugin_host_error(error: HostError) -> ToolError {
+    match error {
+        HostError::Physics(error) => physics_error(&error),
+        other => ToolError::new(other.code(), format!("{other:?}")),
+    }
+}
+
 struct SimulationTools<'a> {
     sim: &'a mut Simulation,
 }
@@ -1129,6 +1188,15 @@ impl SimulationTools<'_> {
         input: StepInput,
         script: &[evaluate::ScriptInput],
     ) -> Result<Value, ToolError> {
+        self.step_script_with_plugins(input, script, None)
+    }
+
+    fn step_script_with_plugins(
+        &mut self,
+        input: StepInput,
+        script: &[evaluate::ScriptInput],
+        mut plugins: Option<&mut PluginHost>,
+    ) -> Result<Value, ToolError> {
         if !(1..=MAX_STEPS_PER_CALL).contains(&input.steps) {
             return Err(ToolError::new(
                 "invalid_arguments",
@@ -1139,12 +1207,13 @@ impl SimulationTools<'_> {
             let floor = self.sim.floor_state();
             floor.pose.translation[1] + floor.properties.half_extents[1]
         };
-        let ids: Vec<BoxId> = self.sim.box_ids().collect();
         let mut max_penetration = 0.0f32;
         let mut max_abs_z = 0.0f32;
         let mut max_speed = 0.0f32;
         let mut completed = 0u32;
         let mut failure = None;
+        let mut plugin_events = Vec::new();
+        let mut omitted_plugin_events = 0u64;
         let mut changes = script.iter().peekable();
         for step_index in 0..input.steps {
             if let Some(change) = changes.peek()
@@ -1153,6 +1222,49 @@ impl SimulationTools<'_> {
                 self.apply_control(change.control())?;
                 changes.next();
             }
+            if let Some(host) = plugins.as_deref_mut() {
+                // Later physics faults terminate this loop before another hook.
+                if step_index == 0
+                    && let Some(error) = self.sim.diagnostics().fault
+                {
+                    failure = Some(physics_error(&error));
+                    break;
+                }
+                match host.pre_step_with_box_limit(self.sim, MAX_BOXES) {
+                    Ok((report, limited)) => {
+                        for (id, fault) in report.faults {
+                            let event = json!({"tick": report.tick, "plugin": id.index(), "name": host.plugin(id).map(|info| info.name), "code": fault.code(), "detail": format!("{fault:?}")});
+                            if plugin_events.len() < MAX_PLUGIN_EVENTS {
+                                plugin_events.push(event);
+                            } else {
+                                omitted_plugin_events += 1;
+                            }
+                        }
+                        for outcome in report.outcomes {
+                            if let Err(error) = outcome.result {
+                                let event = json!({"tick": report.tick, "plugin": outcome.plugin.index(), "name": host.plugin(outcome.plugin).map(|info| info.name), "command": outcome.command.code(), "code": physics_error(&error).code, "detail": format!("{error:?}")});
+                                if plugin_events.len() < MAX_PLUGIN_EVENTS {
+                                    plugin_events.push(event);
+                                } else {
+                                    omitted_plugin_events += 1;
+                                }
+                            }
+                        }
+                        for id in limited {
+                            let event = json!({"tick": report.tick, "plugin": id.index(), "name": host.plugin(id).map(|info| info.name), "command": "add_box", "code": "limit_exceeded"});
+                            if plugin_events.len() < MAX_PLUGIN_EVENTS {
+                                plugin_events.push(event);
+                            } else {
+                                omitted_plugin_events += 1;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        failure = Some(plugin_host_error(error));
+                        break;
+                    }
+                }
+            }
             // Paused live steps must synchronize interpolation like inspector steps.
             let step = if self.sim.is_paused() {
                 self.sim.single_step()
@@ -1160,12 +1272,12 @@ impl SimulationTools<'_> {
                 self.sim.advance_steps(1)
             };
             if let Err(e) = step {
-                failure = Some(e);
+                failure = Some(physics_error(&e));
                 break;
             }
             completed += 1;
-            for id in &ids {
-                if let Ok(s) = self.sim.box_state(*id) {
+            for id in self.sim.box_ids() {
+                if let Ok(s) = self.sim.box_state(id) {
                     max_penetration = max_penetration.max(floor_top - s.bottom_y);
                     max_abs_z = max_abs_z.max(s.pose.translation[2].abs());
                     max_speed = max_speed.max(norm(s.linear_velocity));
@@ -1173,7 +1285,7 @@ impl SimulationTools<'_> {
             }
         }
         let state = self.state(false);
-        let report = json!({
+        let mut report = json!({
             "steps_requested": input.steps,
             "steps_completed": completed,
             "max_penetration_m": max_penetration,
@@ -1183,10 +1295,13 @@ impl SimulationTools<'_> {
             "platforms": state["platforms"],
             "controller": state["controller"],
         });
+        if plugins.is_some() {
+            report["plugin_events"] = json!(plugin_events);
+            report["plugin_events_omitted"] = json!(omitted_plugin_events);
+        }
         match failure {
             None => Ok(report),
-            Some(e) => {
-                let mut error = physics_error(&e);
+            Some(mut error) => {
                 error.data = Some(report);
                 Err(error)
             }
