@@ -200,6 +200,30 @@ rutas de modelos: una referencia a un archivo devuelve `invalid_scene` con
 archivos ni red. Un watcher de `--scene` activo puede reemplazar más tarde
 la escena MCP cuando cambie el archivo vigilado.
 
+### Validación medida (2026-11-30)
+
+Revisión `29fd349` + catálogo y test sin confirmar; toolchain 1.99.1 MSVC,
+debug; Windows 11 Pro 26300, Ryzen 9 5950X, RTX 4090 (Vulkan, NVIDIA
+621.40); Rapier `3406750a` + diff `20b183b1…`. Se ejecutó con `-j 1` y
+`--test-threads=1`.
+
+- `crates\agent`: 10 + 12 + 25 pruebas OK. Raíz: 49 OK.
+- Prueba ignorada `live_scene_load_updates_render_and_rebuilds_joints_over_the_pipe`
+  (Vulkan, por la pipe): OK. Cambian 117 píxeles de una captura de 128×72
+  tras cargar `two-link-chain`, y se rechaza una escena inválida sin mutar el
+  mundo. En 60 pasos no hay `fault`, `max_abs_z_m` es 5,6e-17,
+  `max_penetration_m` es 0 y `max_speed_mps` es 5,73.
+- `flex-mcp --agent-pipe` con `sim_pause(true)`, `sim_load_scene`
+  (`two-link-chain`), `frame_record` y 4 × `sim_step(60)`: 240 pasos sin
+  `fault`; `max_abs_z_m` ≤ 1,2e-16. La deriva máxima se tomó de las
+  respuestas de cada `sim_step`.
+- Límite observado: durante un intento, la ventana se notificó como ocluida
+  (`window_not_visible`) tras unos 2 s y la grabación terminó en el paso 124,
+  aunque la llamada indicaba que la física no había avanzado. No se investigó
+  esa discrepancia del avance parcial. Repetir la grabación con la ventana
+  visible funcionó.
+- No se midieron el rendimiento ni escenas con más de dos cuerpos en live.
+
 ## Evaluación de candidatos (`sim_evaluate`, AG-33)
 
 Puntúa candidatos propuestos por el agente; no busca ni optimiza por sí
