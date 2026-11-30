@@ -540,16 +540,13 @@ impl App {
             let scene = self.scene.as_mut().ok_or_else(|| {
                 flex_agent::ToolError::new("live_unavailable", "physical scene is not initialized")
             })?;
-            *last = Some(scene.apply_agent(
-                "sim_step",
-                serde_json::json!({ "steps": chunk }),
+            *last = Some(recorded_scene_step(
+                scene,
+                self.recorder.as_mut().expect("active recorder"),
+                chunk,
                 Instant::now(),
             )?);
             remaining -= chunk;
-            self.recorder
-                .as_mut()
-                .expect("active recorder")
-                .advanced(chunk);
         }
     }
 
@@ -1392,6 +1389,21 @@ mod campaign_title_tests {
     }
 }
 
+#[cfg(windows)]
+fn recorded_scene_step(
+    scene: &mut PhysicalScene,
+    recorder: &mut flex_agent::media::Recorder,
+    steps: u32,
+    now: Instant,
+) -> Result<serde_json::Value, flex_agent::ToolError> {
+    let before = scene.physics_clock().0;
+    let result = scene.apply_agent("sim_step", serde_json::json!({ "steps": steps }), now);
+    // A physics fault can stop a chunk after some steps were already committed.
+    let applied = scene.physics_clock().0.saturating_sub(before);
+    recorder.advanced(applied as u32);
+    result
+}
+
 /// AG-12 precondition, checked before any window, GPU or clock access.
 #[cfg(windows)]
 fn capture_allowed(scene: &PhysicalScene) -> Result<(), flex_agent::ToolError> {
@@ -1401,6 +1413,55 @@ fn capture_allowed(scene: &PhysicalScene) -> Result<(), flex_agent::ToolError> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_scene_step_keeps_progress_from_a_faulted_chunk() {
+        use serde_json::json;
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene
+            .apply_agent("sim_pause", json!({"paused": true}), now)
+            .unwrap();
+        let mut recorder = flex_agent::media::Recorder::new(
+            "unused.png".into(),
+            [2, 2],
+            4,
+            scene.timestep_seconds(),
+            0,
+            &[0; 16],
+        )
+        .unwrap();
+        recorded_scene_step(&mut scene, &mut recorder, 1, now).unwrap();
+        assert_eq!(recorder.status()["pending_steps"], 1);
+        scene
+            .apply_agent(
+                "sim_add_box",
+                json!({"center": [4, 5, 0], "angular_velocity_z": f32::MAX}),
+                now,
+            )
+            .unwrap();
+        let before = scene.physics_clock().0;
+        let error = recorded_scene_step(&mut scene, &mut recorder, 3, now).unwrap_err();
+        let applied = scene.physics_clock().0 - before;
+        assert_eq!(error.code, "invalid_state");
+        assert!(applied > 0 && applied < 3, "applied {applied} steps");
+        let pending = 1 + applied;
+        assert_eq!(recorder.status()["pending_steps"], pending);
+        assert_eq!(recorder.status()["frames"], 1);
+        assert_eq!(u64::from(recorder.steps_until_frame()), 4 - pending);
+        assert_eq!(recorder.frame_due(), pending >= 4);
+
+        // An already faulted world rejects without advancing or losing the tail.
+        let clock = scene.physics_clock();
+        assert_eq!(
+            recorded_scene_step(&mut scene, &mut recorder, 1, now)
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        assert_eq!(scene.physics_clock(), clock);
+        assert_eq!(recorder.status()["pending_steps"], pending);
+    }
 
     #[test]
     fn capture_requires_pause_and_rejection_leaves_physics_unchanged() {
