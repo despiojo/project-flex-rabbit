@@ -45,6 +45,9 @@ No se ejecutan scripts ni se abren archivos `.blend` descargados.
 Los fallos de red, formato, rutas o integridad son errores, nunca sustitutos.
 La API es mutable: los hashes del manifiesto identifican la descarga concreta.
 No se descarga durante el arranque del motor.
+Al versionar otra carpeta de salida, protege sus archivos `.gltf` de la
+normalizacion de finales de linea en `.gitattributes` (`-text`): cambiar sus
+bytes invalida los hashes y el MD5 original del proveedor.
 
 ## Usar en el motor o Blender
 
