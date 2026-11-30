@@ -17,8 +17,32 @@ fn trial(kick: f32, active_damping: Option<f32>) -> balance_damper::TrialMetrics
 
 #[test]
 fn repeated_trials_are_bitwise_identical() {
-    assert_eq!(trial(2.0, Some(80.0)), trial(2.0, Some(80.0)));
-    assert_eq!(trial(2.0, None), trial(2.0, None));
+    let bits = |metrics: balance_damper::TrialMetrics| {
+        let balance_damper::TrialMetrics {
+            max_tilt,
+            final_tilt,
+            final_angular_speed,
+            toppled,
+            min_bottom_y,
+            commands_applied,
+            commands_rejected,
+            faulted,
+            final_translation,
+            final_rotation,
+        } = metrics;
+        (
+            [max_tilt, final_tilt, final_angular_speed, min_bottom_y].map(f32::to_bits),
+            toppled,
+            commands_applied,
+            commands_rejected,
+            faulted,
+            final_translation.map(f32::to_bits),
+            final_rotation.map(f32::to_bits),
+        )
+    };
+    for damping in [Some(80.0), None] {
+        assert_eq!(bits(trial(2.0, damping)), bits(trial(2.0, damping)));
+    }
 }
 
 #[test]
