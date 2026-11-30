@@ -199,6 +199,16 @@ pub struct RigidImpactMeasurement {
 
 /// Impacts the surface off-center in Z with a dynamic, laterally constrained box.
 pub fn measure_rigid_impact(controlled: bool) -> Result<RigidImpactMeasurement, String> {
+    measure_rigid_impact_observed(controlled, &mut |_, _, _| {})
+}
+
+/// The same run as [`measure_rigid_impact`]; `observe` reads the world (soft
+/// body, projectile) before the first step and after every step, without
+/// mutating it. Used only to export a visual trace.
+pub fn measure_rigid_impact_observed(
+    controlled: bool,
+    observe: &mut dyn FnMut(&PhysicsWorld, SoftBodyHandle, RigidBodyHandle),
+) -> Result<RigidImpactMeasurement, String> {
     let (mut world, handle) = make_scene(Scenario::DeformableCollider);
     world.gravity = Vector::ZERO;
     let body = &world.soft_bodies[handle];
@@ -255,6 +265,7 @@ pub fn measure_rigid_impact(controlled: bool) -> Result<RigidImpactMeasurement, 
         final_momentum_x: 0.0,
     };
 
+    observe(&world, handle, projectile);
     for _ in 0..STEPS {
         apply_z_forces(&mut world.soft_bodies[handle], &targets, controlled, 0.0);
         world.step();
@@ -296,6 +307,7 @@ pub fn measure_rigid_impact(controlled: bool) -> Result<RigidImpactMeasurement, 
                 .max_particle_speed
                 .max(body.particle_velocity(i).length());
         }
+        observe(&world, handle, projectile);
     }
     let body = &world.soft_bodies[handle];
     result.final_box_velocity = world.bodies[projectile].linvel();

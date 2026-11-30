@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 pub mod destruction;
 pub mod lateral;
+pub mod trace;
 
 pub const DT: f32 = 1.0 / 60.0;
 const CENTER: Vector = Vector::new(0.0, 1.5, 0.0);

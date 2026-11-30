@@ -34,10 +34,35 @@ pub struct BondedImpactMeasurement {
     pub final_momentum_x: f32,
 }
 
+/// Read-only view handed to the observer of [`measure_bonded_impact_observed`].
+pub struct BondedFrame<'a> {
+    pub world: &'a PhysicsWorld,
+    pub fragments: &'a [RigidBodyHandle],
+    pub projectile: RigidBodyHandle,
+    /// `None` once the bond between fragments `i` and `i + 1` broke.
+    pub bonds: &'a [Option<ImpulseJointHandle>],
+}
+
+/// Half side of each fragment cube (m).
+pub const FRAGMENT_HALF: f32 = HALF;
+/// Half side of the projectile cube (m).
+pub const PROJECTILE_HALF: f32 = 0.2;
+
 /// Breaks pre-authored fixed joints after a step if their linear impulse exceeds a threshold.
 pub fn measure_bonded_impact(
     impact_speed: f32,
     break_threshold: Option<f32>,
+) -> Result<BondedImpactMeasurement, String> {
+    measure_bonded_impact_observed(impact_speed, break_threshold, &mut |_| {})
+}
+
+/// The same run as [`measure_bonded_impact`]; `observe` reads the world before
+/// the first step and after every step (once broken bonds were removed),
+/// without mutating it. Used only to export a visual trace.
+pub fn measure_bonded_impact_observed(
+    impact_speed: f32,
+    break_threshold: Option<f32>,
+    observe: &mut dyn FnMut(BondedFrame<'_>),
 ) -> Result<BondedImpactMeasurement, String> {
     if !impact_speed.is_finite() || impact_speed < 0.0 {
         return Err("impact speed must be finite and nonnegative".into());
@@ -78,7 +103,7 @@ pub fn measure_bonded_impact(
             .linvel(Vector::new(impact_speed, 0.0, 0.0))
             .enabled_rotations(false, false, true)
             .can_sleep(false),
-        ColliderBuilder::cuboid(0.2, 0.2, 0.2)
+        ColliderBuilder::cuboid(PROJECTILE_HALF, PROJECTILE_HALF, PROJECTILE_HALF)
             .mass(1.0)
             .contact_skin(0.0),
     );
@@ -105,6 +130,12 @@ pub fn measure_bonded_impact(
         final_momentum_x: 0.0,
     };
 
+    observe(BondedFrame {
+        world: &world,
+        fragments: &fragments,
+        projectile,
+        bonds: &bonds,
+    });
     for tick in 1..=STEPS {
         world.step();
         check_state(&world)?;
@@ -186,6 +217,12 @@ pub fn measure_bonded_impact(
                 linear_impulse: impulse,
             });
         }
+        observe(BondedFrame {
+            world: &world,
+            fragments: &fragments,
+            projectile,
+            bonds: &bonds,
+        });
     }
     result.remaining_bonds = world.impulse_joints.len();
     for handle in fragment_colliders {

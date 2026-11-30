@@ -1,0 +1,9 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "trace-replay",
+  "seed": 0,
+  "world": { "gravity": [0, 0, 0], "solver_iterations": 8 },
+  "floor": { "half_extents": [0.01, 0.01, 0.01], "friction": 0.5, "restitution": 0 },
+  "bodies": []
+}
