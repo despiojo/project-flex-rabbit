@@ -69,6 +69,9 @@ el centro del jugador y no barre el trayecto entre pasos.
   manual de impulsos con Rapier se ha medido en 2D, pero el sólido sale del
   recipiente y no hay integración de producción ni captura visual.
   Detalles en [`crates/fluids/README.md`](../crates/fluids/README.md).
+- [ ] Continuar TASK-018/020: un barrido de ganancias del hombro no alcanzó
+  el objetivo ni completó la ventana de recuperación en los 27 pares
+  ganancia/semilla. Límites y datos en `crates/ragdoll/README.md`.
 - [x] `flex://catalog/availability` enumera los siete ejemplos; una prueba
   contrasta la lista con los recursos descubiertos.
 - [x] El flujo de CI headless incluye las pruebas propias de `crates/model`.
