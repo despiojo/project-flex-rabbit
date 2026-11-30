@@ -1,13 +1,16 @@
 # flex-scene
 
-> TASK-036–038, 2026-11-30: 29 pruebas ok y raíz 53 ok (5 live ignoradas).
+> TASK-036–038, 2026-11-30: 29 pruebas ok y raíz 58 ok; las 6 pruebas Vulkan ignoradas pasan.
 > Comparación live manual en Vulkan (binario debug, 1280×720, paso 0 en pausa
 > tras `sim_reset`) de `polyhaven.scene.json` con y sin `lighting`: 16.686
 > píxeles difieren en ≥8/255 en algún canal; el estado físico no cambió.
 > Captura en `docs\album\2026-11-30-task-038-polyhaven-lit.png`. Con
 > iluminación, cada llamada por la pipe tardó 3–6 s mientras se compilaba en
-> paralelo; no se midió rendimiento. Falta la prueba Vulkan automática de
-> TEST-013 (tablero UV, texturizado/sin textura y luz on/off).
+> paralelo; no se midió rendimiento. La prueba Vulkan ignorada de TEST-013
+> (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --bin project-flex-rabbit
+> paused_vulkan_checker_lighting_and_arm_channels -- --ignored`) pasó en una
+> RTX 4090 (driver NVIDIA 621.40). Píxeles que difieren en ≥8/255 a 640×360:
+> textura 15.552, luz 15.552, ARM R/G/B 15.552/14.936/14.106 (umbral 100).
 
 Formato declarativo de escena (AG-20). Un archivo `*.scene.json` describe el
 mundo, el suelo, las cajas, las plataformas y las uniones, y se convierte de forma explícita

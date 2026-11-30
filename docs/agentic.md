@@ -55,9 +55,9 @@ el centro del jugador y no barre el trayecto entre pasos.
   `soft_ccd_prediction`, también al añadirla con `sim_add_box`.
 - [ ] Capturar en live la caída Poly Haven con estos ajustes; la regresión
   de precisión solo se ha validado headless.
-- [ ] Añadir la prueba Vulkan automática de TASK-038 (TEST-013). Las texturas
-  glTF y la luz direccional más ambiente ya funcionan y tienen captura en el
-  álbum.
+- [x] TASK-036–038: texturas glTF, shading metallic-roughness y luz
+  direccional más ambiente opt-in; la prueba Vulkan de TEST-013 pasa y hay
+  captura en el álbum.
 - [ ] Completar la aceptación visual y verificar el resultado del recorrido
   actualizado en live.
 - [ ] Completar la aceptación live de la campaña: se ejecutó en Vulkan y la
@@ -313,7 +313,8 @@ los datos de render sin cambiar la física. TASK-036–037 añaden la carga PNG/
 mapas PBR y una luz direccional con relleno ambiente configurable. Las escenas
 sin `lighting` conservan su apariencia. Una comparación live manual de la
 escena Poly Haven con y sin luz difiere en 16.686 píxeles sin cambiar la
-física; falta la prueba Vulkan automática de TASK-038. Sombras, HDRI/IBL, transparencia y múltiples luces
+física. La prueba Vulkan de TEST-013 pasa (textura, luz y canales ARM por
+encima de 14.000 píxeles distintos de 230.400). Sombras, HDRI/IBL, transparencia y múltiples luces
 quedan fuera del primer conjunto. Los cambios serán solo de render: no
 alterarán colisiones, control ni pasos físicos.
 

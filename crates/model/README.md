@@ -1,8 +1,8 @@
 # flex-model
 
 > Validado el 2026-11-30: 29 pruebas ok y 1 ignorada (`-j 1`,
-> `--test-threads=1`). Falta la prueba Vulkan automática de TASK-038; la
-> comparación manual está en `crates\scene\README.md`.
+> `--test-threads=1`). La prueba Vulkan de TASK-038 y las
+> medidas están en `crates\scene\README.md`.
 
 Importa modelos exportados desde Blender como glTF 2.0 y conserva por separado
 la geometría de triángulos para física y los atributos/materiales por primitiva
