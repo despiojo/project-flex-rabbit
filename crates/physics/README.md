@@ -49,6 +49,13 @@ consumir el acumulador. `Pose::interpolate` interpola
 posición y orientación por slerp, limitando alpha a [0,1] y rechazando
 valores inválidos; no escribe en la simulación.
 
+`advance_frame_with_hooks` ofrece una frontera anterior a cada paso fijo y
+un observador posterior a cada paso correcto. El callback previo puede aplicar
+comandos validados, pero no debe avanzar, reiniciar, pausar ni cambiar el
+timestep. No se llama en pausa, sin pasos o si el tiempo es inválido. Si
+falla, los pasos y mutaciones ya aplicados permanecen y el tiempo no consumido
+queda en el acumulador; no se ejecuta el paso ni el observador de esa frontera.
+
 `box_state`, `floor_state`, `collider_handles`, `debug_contacts` y `diagnostics` son lecturas:
 incluyen geometría, velocidades, aceleraciones por diferencia finita,
 sueño, centro de masa, contactos, cuerpos, colliders, contactos

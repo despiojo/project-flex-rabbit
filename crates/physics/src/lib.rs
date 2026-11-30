@@ -1529,13 +1529,32 @@ impl Simulation {
     pub fn advance_frame_observed<F: FnMut(&Simulation)>(
         &mut self,
         elapsed_seconds: f64,
-        mut observe: F,
+        observe: F,
     ) -> Result<FrameResult, PhysicsError> {
+        self.advance_frame_with_hooks(elapsed_seconds, |_| Ok(()), observe)
+    }
+
+    /// Advances a frame with a fallible boundary before each fixed step and an
+    /// observer after each successful step. The boundary may apply validated
+    /// world commands, but must not step, reset, pause, or change the timestep.
+    /// On error, completed steps remain applied and unconsumed time remains in
+    /// the accumulator.
+    pub fn advance_frame_with_hooks<E, B, A>(
+        &mut self,
+        elapsed_seconds: f64,
+        mut before_step: B,
+        mut observe: A,
+    ) -> Result<FrameResult, E>
+    where
+        E: From<PhysicsError>,
+        B: FnMut(&mut Simulation) -> Result<(), E>,
+        A: FnMut(&Simulation),
+    {
         if !elapsed_seconds.is_finite() || elapsed_seconds < 0.0 {
-            return Err(PhysicsError::InvalidElapsed);
+            return Err(PhysicsError::InvalidElapsed.into());
         }
         if let Some(e) = &self.fault {
-            return Err(e.clone());
+            return Err(e.clone().into());
         }
         if self.paused {
             return Ok(FrameResult {
@@ -1546,12 +1565,12 @@ impl Simulation {
         }
         let total = self.accumulator + elapsed_seconds;
         if !total.is_finite() {
-            return Err(PhysicsError::InvalidElapsed);
+            return Err(PhysicsError::InvalidElapsed.into());
         }
         let dt = self.timestep_seconds;
         let quotient = total / dt;
         if !quotient.is_finite() {
-            return Err(PhysicsError::InvalidElapsed);
+            return Err(PhysicsError::InvalidElapsed.into());
         }
         let floor = quotient.floor();
         let tolerance = (quotient.abs().max(1.0) * f64::EPSILON * 4.0).min(1e-9);
@@ -1560,10 +1579,11 @@ impl Simulation {
         let count = whole.min(MAX_FRAME_STEPS as f64) as u32;
         let dropped = (whole - count as f64) * dt;
         if !(self.discarded + dropped).is_finite() {
-            return Err(PhysicsError::InvalidElapsed);
+            return Err(PhysicsError::InvalidElapsed.into());
         }
         self.accumulator = total;
         for _ in 0..count {
+            before_step(self)?;
             self.step_internal()?;
             observe(self);
             self.accumulator -= dt;
@@ -1672,6 +1692,68 @@ mod tests {
             .unwrap();
         assert_eq!(resumed.steps, 1);
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn frame_hooks_run_around_each_fixed_step_only() {
+        let mut sim = Simulation::new(Scenario::default()).unwrap();
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        let result = sim
+            .advance_frame_with_hooks(
+                2.5 * STEP_SECONDS,
+                |sim| {
+                    before.push(sim.diagnostics().steps);
+                    sim.set_gravity([0.0, -(before.len() as f32), 0.0])
+                },
+                |sim| after.push((sim.diagnostics().steps, sim.gravity())),
+            )
+            .unwrap();
+        assert_eq!(result.steps, 2);
+        assert_eq!(before, [0, 1]);
+        assert_eq!(after, [(1, [0.0, -1.0, 0.0]), (2, [0.0, -2.0, 0.0])]);
+
+        sim.set_paused(true);
+        sim.advance_frame_with_hooks(
+            STEP_SECONDS,
+            |_| -> Result<(), PhysicsError> { panic!("paused frame ran the boundary") },
+            |_| panic!("paused frame ran the observer"),
+        )
+        .unwrap();
+        sim.set_paused(false);
+        assert_eq!(
+            sim.advance_frame_with_hooks(
+                f64::NAN,
+                |_| -> Result<(), PhysicsError> { panic!("invalid frame ran the boundary") },
+                |_| panic!("invalid frame ran the observer"),
+            ),
+            Err(PhysicsError::InvalidElapsed)
+        );
+    }
+
+    #[test]
+    fn frame_hook_error_stops_before_the_step_and_keeps_remaining_time() {
+        let mut sim = Simulation::new(Scenario::default()).unwrap();
+        let mut before = 0;
+        let mut observed = 0;
+        let result = sim.advance_frame_with_hooks(
+            3.0 * STEP_SECONDS,
+            |_| {
+                before += 1;
+                if before == 2 {
+                    Err(PhysicsError::InvalidConfiguration)
+                } else {
+                    Ok(())
+                }
+            },
+            |_| observed += 1,
+        );
+        assert_eq!(result, Err(PhysicsError::InvalidConfiguration));
+        assert_eq!(before, 2);
+        assert_eq!(observed, 1);
+        let diagnostics = sim.diagnostics();
+        assert_eq!(diagnostics.steps, 1);
+        assert!((diagnostics.accumulator_seconds - 2.0 * STEP_SECONDS).abs() < 1e-12);
     }
 
     #[test]
