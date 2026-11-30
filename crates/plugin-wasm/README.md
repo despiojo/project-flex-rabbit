@@ -8,9 +8,11 @@ aislamiento de fallos. Este crate añade límites de CPU y memoria, y elimina la
 E/S implícita. La decisión está en
 [ADR 0007](../../docs/adr/0007-plugins-wasm.md).
 
-La aplicación gráfica lo integra de forma opt-in con `--plugin-wasm PATH`
-(véase *Aplicación* más abajo); `flex-tools` y `flex-mcp` no lo usan. Sin
-esas opciones, el comportamiento del motor no cambia.
+La aplicación gráfica y `flex-mcp` headless lo integran de forma opt-in con
+`--plugin-wasm PATH` (véase *Aplicación* más abajo y
+[`crates/agent/README.md`](../agent/README.md#plugins-wasm-opt-in-ag-31));
+`flex-tools` no lo usa. Sin esas opciones, el comportamiento del motor no
+cambia.
 
 ```rust
 use flex_plugin_api::{Capabilities, Capability, PluginHost};
@@ -49,6 +51,8 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --start-paused --plugin-was
   antes de que el agente tome el control. Sin esa opción, los ticks del plugin
   avanzan con los pasos automáticos y ni `sim_reset` ni las cargas de escena
   los reinician.
+- `flex-mcp` headless acepta las mismas opciones (salvo `--start-paused`,
+  porque no da pasos automáticos) con el mismo cargador, `flex_agent::wasm`.
 
 ## Carga
 

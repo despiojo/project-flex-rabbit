@@ -158,7 +158,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
 | AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api`, [ADR 0006](adr/0006-plugins-nativos.md); host opt-in en `flex-mcp` headless y en la aplicación gráfica (live y `frame_record`); sin carga dinámica | 🚧 |
-| AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | Adaptador opt-in `crates/plugin-wasm` con pruebas adversariales; integrado opt-in en la aplicación (`--plugin-wasm`) con captura live; falta `flex-mcp` | 🚧 |
+| AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | Adaptador opt-in `crates/plugin-wasm` con pruebas adversariales; integrado opt-in en la aplicación (`--plugin-wasm`) con captura live y en `flex-mcp` headless con la misma lista permitida; el fuel no acota el tiempo real | ✅ |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api` y ejecutable live con `--plugin-demo-balance-damper` (captura en el álbum); equilibrio activo y animación procedural pendientes | 🚧 |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
 | AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | Opt-in en `flex-mcp` headless con `tools/list_changed` y skill `flex-plugin-tools`; plugin-api 18, agent 65 y raíz 55 pruebas ok (2026-11-30); falta live | 🚧 |
@@ -258,7 +258,8 @@ no acota tiempo real ni la memoria total del proceso. Desde el 2026-11-30 la apl
 gráfica lo integra de forma opt-in (`--plugin-wasm`, `--plugin-wasm-allow`,
 `--plugin-wasm-fuel`): en live, un módulo en bucle infinito se agota en el tick
 120 y solo ese plugin falla, mientras otro sigue creando cajas (APNG en el
-álbum). Falta integrarlo en `flex-mcp`. Contrato, medidas y límites en
+álbum). `flex-mcp` headless acepta las mismas opciones con un cargador
+compartido y ninguna herramienta MCP concede capacidades. Contrato, medidas y límites en
 [`crates/plugin-wasm/README.md`](../crates/plugin-wasm/README.md) y
 [ADR 0007](adr/0007-plugins-wasm.md).
 

@@ -61,6 +61,42 @@ evaluación headless) sobre la primera caja del escenario, con banda muerta
 control sin plugin a la derecha. Como el plugin sobrevive al reset, lee del
 mundo si el amortiguamiento ya está activo en lugar de guardarlo.
 
+## Plugins WASM opt-in (AG-31)
+
+`flex-mcp` headless carga módulos del sandbox `crates\plugin-wasm` con las
+mismas opciones que la aplicación gráfica y el mismo cargador
+(`flex_agent::wasm`):
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\agent\Cargo.toml --bin flex-mcp -- --plugin-wasm schemas\examples\plugins\wasm-rain.wasm --plugin-wasm schemas\examples\plugins\wasm-spin.wasm --plugin-wasm-allow spawn_bodies
+```
+
+- `--plugin-wasm PATH` es repetible (como máximo 8 módulos) y el tamaño se
+  comprueba antes de leer el archivo. `--plugin-wasm-allow` recibe códigos de
+  capacidad separados por comas (`read_world`, `spawn_bodies`…); por defecto
+  la lista está vacía y un módulo que declare una capacidad no permitida
+  impide arrancar con `capability_not_allowed`. `--plugin-wasm-fuel N` cambia
+  el fuel por llamada. Ambas exigen `--plugin-wasm` y no se pueden repetir.
+- Se combinan con un `--plugin-demo-*` en el mismo `PluginHost`, pero no con
+  `--agent-pipe`: en modo live los plugins los carga la aplicación gráfica.
+- Solo quien arranca el proceso concede capacidades. Ninguna herramienta MCP
+  carga módulos ni amplía la lista, y `.mcp.json` no activa ninguno.
+- Los errores de carga van a stderr y el proceso termina antes de escribir
+  nada en stdout. Cada módulo cargado se anuncia en stderr con su nombre,
+  capacidades y fuel.
+- El resto del contrato es el de los plugins nativos: `plugin_events` en
+  `sim_step`, `plugins_incompatible` en `sim_record` y `sim_replay`, y ticks
+  que no reinician `sim_reset` ni las cargas de escena.
+
+Validación del 2026-11-30 (toolchain 1.99.1, `--locked -j 1`): 70 pruebas de
+`crates\agent` y 66 de la raíz. `wasm_plugins_run_headless_and_fault_in_isolation`
+reproduce sin GPU la captura live de la aplicación: `wasm-spin` falla una sola
+vez en el tick 120 (`plugin_failed`, `wasm_trap: out_of_fuel`) y `wasm-rain`
+añade 6 cajas en 180 pasos sin `fault`.
+`binary_loads_wasm_only_with_the_granted_capabilities` ejecuta el binario:
+con `spawn_bodies` y fuel 100.000, 31 pasos añaden 2 cajas; sin la lista
+permitida termina con error y stdout vacío.
+
 ## Reproducción de trazas (`--trace`)
 
 La aplicación gráfica acepta `--trace PATH` (opt-in, incompatible con

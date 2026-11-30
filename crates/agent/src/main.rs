@@ -4,6 +4,8 @@
 
 use std::io::{self, BufRead, Write};
 
+use flex_agent::cli::{DemoPlugin, Options};
+
 use flex_plugin_api::{
     Capability, Plugin, PluginCommand, PluginError, PluginManifest, PluginTool, StepContext,
     ToolContext,
@@ -107,24 +109,24 @@ impl Plugin for DemoTools {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    let (pipe, plugin): (Option<String>, Option<Box<dyn Plugin>>) = match args.next().as_deref() {
-        None => (None, None),
-        Some("--agent-pipe") => (
-            Some(args.next().ok_or("--agent-pipe requires a name")?),
-            None,
-        ),
-        Some("--plugin-demo-gravity") => (None, Some(Box::new(flex_agent::DemoGravityPlugin))),
-        Some("--plugin-demo-tools") => (None, Some(Box::new(DemoTools::default()))),
-        Some(_) => {
-            return Err(
-                "usage: flex-mcp [--agent-pipe NAME | --plugin-demo-gravity | --plugin-demo-tools]"
-                    .into(),
-            );
-        }
-    };
-    if args.next().is_some() {
-        return Err("unexpected argument".into());
+    let options = Options::parse(std::env::args().skip(1))?;
+    let pipe = options.pipe;
+    let mut plugins: Vec<Box<dyn Plugin>> = Vec::new();
+    match options.demo {
+        Some(DemoPlugin::Gravity) => plugins.push(Box::new(flex_agent::DemoGravityPlugin)),
+        Some(DemoPlugin::Tools) => plugins.push(Box::new(DemoTools::default())),
+        None => {}
+    }
+    for path in &options.wasm {
+        let plugin =
+            flex_agent::wasm::load_wasm_plugin(path, options.wasm_allow, options.wasm_fuel)
+                .map_err(|error| format!("--plugin-wasm {}: {error}", path.display()))?;
+        eprintln!(
+            "flex-mcp: WASM plugin enabled: {} ({})",
+            flex_agent::wasm::describe(&plugin, options.wasm_fuel),
+            path.display()
+        );
+        plugins.push(Box::new(plugin));
     }
     #[cfg(windows)]
     if let Some(name) = &pipe {
@@ -134,9 +136,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if pipe.is_some() {
         return Err("named-pipe live mode requires Windows".into());
     }
-    let mut server = if let Some(plugin) = plugin {
+    let mut server = if !plugins.is_empty() {
         Some(
-            flex_agent::Server::with_plugins(vec![plugin])
+            flex_agent::Server::with_plugins(plugins)
                 .map_err(|error| format!("{}: {}", error.code, error.message))?,
         )
     } else {

@@ -3,7 +3,9 @@
 //! The server speaks JSON-RPC 2.0 over newline-delimited stdio and implements
 //! tools plus read-only resource and prompt discovery. It owns one simulation
 //! per process. Built-in headless tools, resources and prompts perform no file
-//! or network I/O; trusted native plugins can perform arbitrary I/O. Tool
+//! or network I/O; trusted native plugins can perform arbitrary I/O, while
+//! opt-in WASM plugins run sandboxed with the capabilities granted at startup.
+//! Tool
 //! failures are returned as results with `isError: true`
 //! and a stable `code`, so the caller can correct its arguments; malformed
 //! protocol messages receive JSON-RPC errors.
@@ -22,11 +24,13 @@ use serde_json::{Value, json};
 
 pub mod capture;
 mod catalog;
+pub mod cli;
 pub mod evaluate;
 pub mod measurements;
 pub mod media;
 #[cfg(windows)]
 pub mod pipe;
+pub mod wasm;
 
 /// Supported MCP revisions, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -598,12 +602,12 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_reset",
-            "description": "Rebuild the current scenario, discarding runtime-added boxes, live parameter changes and any fault. Native plugins, when enabled, retain their state and tick counter.",
+            "description": "Rebuild the current scenario, discarding runtime-added boxes, live parameter changes and any fault. Plugins (native or WASM), when enabled, retain their state and tick counter.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "sim_step",
-            "description": "Advance exactly N fixed steps and return validation metrics over the run: maximum floor penetration, maximum |Z| (out-of-plane drift), maximum speed, and final diagnostics. When native plugins are enabled, plugin_events reports up to 128 hook failures or rejected commands and plugin_events_omitted counts the rest.",
+            "description": "Advance exactly N fixed steps and return validation metrics over the run: maximum floor penetration, maximum |Z| (out-of-plane drift), maximum speed, and final diagnostics. When plugins are enabled, plugin_events reports up to 128 hook failures or rejected commands and plugin_events_omitted counts the rest.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -677,7 +681,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_record",
-            "description": "Start or stop a deterministic command recording (max 10,000 commands and 8 MiB). Starting resets to the current baseline; the returned recording includes that baseline (initial_scenario, or initial_scene after sim_load_scene) and the engine version. Unavailable with native plugins.",
+            "description": "Start or stop a deterministic command recording (max 10,000 commands and 8 MiB). Starting resets to the current baseline; the returned recording includes that baseline (initial_scenario, or initial_scene after sim_load_scene) and the engine version. Unavailable with plugins.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -689,7 +693,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_replay",
-            "description": "Replay a sim_record result atomically and return the final state plus its FNV-1a 64-bit hash. Replay requires the same engine version and is unavailable with native plugins.",
+            "description": "Replay a sim_record result atomically and return the final state plus its FNV-1a 64-bit hash. Replay requires the same engine version and is unavailable with plugins.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -816,7 +820,8 @@ impl Server {
         }
     }
 
-    /// Starts a trusted, statically linked plugin set for this headless session.
+    /// Starts a plugin set for this headless session: trusted, statically
+    /// linked plugins and sandboxed WASM modules (see [wasm]).
     pub fn with_plugins(plugins: Vec<Box<dyn Plugin>>) -> Result<Self, ToolError> {
         let mut server = Self::new();
         let mut host = PluginHost::new();
@@ -947,7 +952,7 @@ impl Server {
         if self.plugins.is_some() && (name == "sim_record" || name == "sim_replay") {
             return Err(ToolError::new(
                 "plugins_incompatible",
-                "recording and replay are unavailable with native plugins",
+                "recording and replay are unavailable with plugins",
             ));
         }
         if name == "sim_record" {

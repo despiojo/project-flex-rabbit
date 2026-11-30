@@ -1,6 +1,6 @@
 # ADR 0007: Plugins en sandbox WASM
 
-- **Estado:** Aceptada para AG-31 (host WASM opt-in en la aplicación gráfica desde el 2026-11-30; no en `flex-mcp` ni `flex-tools`)
+- **Estado:** Aceptada para AG-31 (host WASM opt-in en la aplicación gráfica y en `flex-mcp` headless desde el 2026-11-30; no en `flex-tools`)
 - **Fecha:** 2026-11-29
 
 ## Contexto
@@ -62,8 +62,8 @@ autoridad de la física.
   pueden variar entre plataformas.
 - `read_diagnostics` no tiene función en la ABI; no se pueden leer
   propiedades, bloqueos ni el suelo.
-- La aplicación gráfica lo integra de forma opt-in (`--plugin-wasm PATH`);
-  `flex-tools` y `flex-mcp` no lo usan.
+- La aplicación gráfica y `flex-mcp` headless lo integran de forma opt-in
+  (`--plugin-wasm PATH`); `flex-tools` no lo usa.
 
 ## Alternativas
 
@@ -88,4 +88,8 @@ autoridad de la física.
   plugins nativos, así que sus fallos llegan a stderr, al inspector y a
   `plugin_events` de `sim_step` live. Los ejemplos están en
   `schemas\examples\plugins\` (fuente WAT y binario verificado por una prueba).
-- Integrarlo en `flex-mcp` requerirá exponer la misma lista permitida.
+- **Integración en `flex-mcp` (2026-11-30):** el servidor headless acepta las
+  mismas opciones y reglas con un cargador compartido (`flex_agent::wasm`).
+  Solo quien arranca el proceso concede capacidades: ninguna herramienta MCP
+  carga módulos ni amplía la lista. `--agent-pipe` rechaza estas opciones
+  porque en live los plugins los carga la aplicación gráfica.
