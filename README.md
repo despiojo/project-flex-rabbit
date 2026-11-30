@@ -190,6 +190,23 @@ animaciones; `--watch-scene` no detecta cambios en el `.glb`. Formato y
 medidas en [`crates/scene/README.md`](crates/scene/README.md), importador en
 [`crates/model/README.md`](crates/model/README.md).
 
+### Showcase de hito
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\showcase.scene.json
+```
+
+Esta escena opt-in reúne geometría glTF importada (pato, caja, tabla y roca),
+un brazo de dos bisagras, movimiento y salto del jugador, plataforma
+rebotadora y meta. A/D o las flechas y Espacio controlan al jugador; no se
+incorpora a la galería ni cambia el arranque. Es una demostración de
+integración, no una prueba de precisión: la geometría dinámica convexa tiene
+solape transitorio medido por encima de TEST-004 y los materiales/texturas
+todavía no se dibujan. Prueba headless y límites en
+[`crates/scene/README.md`](crates/scene/README.md); evidencia visual en
+el [recorrido APNG](docs/album/2026-11-30-task-039-showcase-route.png) y el
+[índice del álbum](docs/album/README.md).
+
 El escenario inicial usa física 3D con movimiento restringido a XY. El
 inspector modifica parámetros mediante comandos explícitos y permite dibujar
 colliders, contactos, velocidades, sueño y ejes de centros de masa. No hay joints en

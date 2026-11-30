@@ -31,6 +31,10 @@ física sigue siendo la autoridad y el diseño de juego aún no está decidido.
 - [x] TASK-035 conserva por primitiva normales, UV0, tangentes y materiales
   glTF, sin alterar la geometría física; los datos llegan a las poses de
   render. Imágenes, shading e iluminación siguen pendientes (TASK-036–038).
+- [x] TASK-039 reúne importación glTF, bisagras, control de jugador, rebote y
+  meta en `showcase.scene.json`; pasan las pruebas headless y la ruta real
+  Vulkan alcanza la meta en 236 pasos. El APNG está en el
+  [álbum](album/README.md); límites en `crates/scene/README.md`.
 - [ ] Resolver la penetración transitoria de estas mallas convexas antes de
   usarlas como aceptación de precisión: 56,36 mm al caer, frente a los 5 mm
   de TEST-004. Medidas y límites en `crates/scene/README.md`.
