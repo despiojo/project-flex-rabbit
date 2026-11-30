@@ -257,16 +257,203 @@ fn live_commands_revalidate_and_preserve_the_world_on_rejection() {
 }
 
 #[test]
-fn live_discovery_does_not_advertise_headless_recording() {
+fn live_scene_loading_rebuilds_joints_and_preserves_pause() {
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    call_live_tool(&mut sim, "sim_pause", json!({"paused": true})).unwrap();
+    let loaded = call_live_tool(
+        &mut sim,
+        "sim_load_scene",
+        json!({"example": "two-link-chain"}),
+    )
+    .unwrap();
+    assert_eq!(loaded["scene"]["body_ids"], json!(["link_a", "link_b"]));
+    assert_eq!(loaded["scene"]["joint_ids"], json!(["shoulder", "elbow"]));
+    assert_eq!(loaded["scene"]["joint_count"], 2);
+    assert_eq!(sim.joint_ids().count(), 2);
+    assert!(sim.is_paused());
+    let initial = call_live_tool(&mut sim, "sim_state", json!({})).unwrap();
+
+    call_live_tool(&mut sim, "sim_step", json!({"steps": 60})).unwrap();
+    let stepped = call_live_tool(&mut sim, "sim_state", json!({})).unwrap();
+    assert_ne!(stepped["boxes"], initial["boxes"]);
+    assert!(
+        stepped["boxes"][0]["pose"]["translation"][1]
+            .as_f64()
+            .unwrap()
+            > 2.9
+    );
+    call_live_tool(&mut sim, "sim_reset", json!({})).unwrap();
+    assert_eq!(
+        call_live_tool(&mut sim, "sim_state", json!({})).unwrap(),
+        initial
+    );
+    assert_eq!(sim.joint_ids().count(), 2);
+    assert!(sim.is_paused());
+
+    call_live_tool(&mut sim, "sim_create", json!({"boxes": []})).unwrap();
+    call_live_tool(&mut sim, "sim_reset", json!({})).unwrap();
+    assert_eq!(sim.joint_ids().count(), 0);
+    assert!(sim.is_paused());
+    call_live_tool(&mut sim, "sim_pause", json!({"paused": false})).unwrap();
+    let document: Value = serde_json::from_str(
+        flex_scene::EXAMPLES
+            .iter()
+            .find(|example| example.id == "two-link-chain")
+            .unwrap()
+            .source,
+    )
+    .unwrap();
+    call_live_tool(&mut sim, "sim_load_scene", json!({"scene": document})).unwrap();
+    assert!(!sim.is_paused());
+    assert_eq!(sim.joint_ids().count(), 2);
+
+    let spherical = call_live_tool(
+        &mut sim,
+        "sim_load_scene",
+        json!({"scene": {
+            "format": "flex-scene", "version": 1,
+            "bodies": [{"id": "bob", "center": [0, 3, 0]}],
+            "joints": [{"id": "pivot", "kind": "spherical", "body1": "world", "body2": "bob",
+                        "anchor1": [0, 3, 0], "anchor2": [0, 0, 0]}]
+        }}),
+    )
+    .unwrap();
+    assert_eq!(spherical["scene"]["joint_ids"], json!(["pivot"]));
+    assert_eq!(sim.joint_ids().count(), 1);
+    assert!(!sim.is_paused());
+    call_live_tool(&mut sim, "sim_reset", json!({})).unwrap();
+    assert_eq!(sim.joint_ids().count(), 1);
+}
+
+#[test]
+fn live_scene_rejections_keep_the_world_and_enforce_budgets_without_model_io() {
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    call_live_tool(&mut sim, "sim_pause", json!({"paused": true})).unwrap();
+    call_live_tool(
+        &mut sim,
+        "sim_load_scene",
+        json!({"example": "two-link-chain"}),
+    )
+    .unwrap();
+    let before = call_live_tool(&mut sim, "sim_state", json!({})).unwrap();
+    let too_many_bodies: Vec<_> = (0..65).map(|i| json!({"id": format!("box{i}")})).collect();
+    for (arguments, code) in [
+        (json!({}), "invalid_arguments"),
+        (
+            json!({"scene": {}, "example": "default"}),
+            "invalid_arguments",
+        ),
+        (json!({"example": "missing"}), "unknown_example"),
+        (
+            json!({"scene": {"format": "flex-scene", "version": 2}}),
+            "invalid_scene",
+        ),
+        (
+            json!({"scene": {"format": "flex-scene", "version": 1, "bodies": too_many_bodies}}),
+            "limit_exceeded",
+        ),
+        (
+            json!({"scene": {
+                "format": "flex-scene", "version": 1, "platforms": vec![json!({}); 65]
+            }}),
+            "limit_exceeded",
+        ),
+    ] {
+        assert_eq!(
+            call_live_tool(&mut sim, "sim_load_scene", arguments)
+                .unwrap_err()
+                .code,
+            code
+        );
+        assert_eq!(
+            call_live_tool(&mut sim, "sim_state", json!({})).unwrap(),
+            before
+        );
+        assert!(sim.is_paused());
+        assert_eq!(sim.joint_ids().count(), 2);
+    }
+
+    let error = call_live_tool(
+        &mut sim,
+        "sim_load_scene",
+        json!({"scene": {
+            "format": "flex-scene", "version": 1,
+            "meshes": [{"model": "models/example.glb"}]
+        }}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_scene");
+    let errors = &error.data.unwrap()["errors"];
+    assert_eq!(errors[0]["code"], "model_unavailable");
+    assert_eq!(errors[0]["path"], "/meshes/0/model");
+    assert_eq!(
+        call_live_tool(&mut sim, "sim_state", json!({})).unwrap(),
+        before
+    );
+
+    let error = call_live_tool(
+        &mut sim,
+        "sim_load_scene",
+        json!({"scene": {
+            "format": "flex-scene", "version": 1,
+            "bodies": [{"id": "a", "mass": -1}, {"id": "a"}],
+            "joints": [{"kind": "spherical", "body1": "a", "body2": "missing"}]
+        }}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_scene");
+    let errors = error.data.unwrap()["errors"].as_array().unwrap().clone();
+    for (code, path) in [
+        ("invalid_value", "/bodies/0/mass"),
+        ("duplicate_id", "/bodies/1/id"),
+        ("unknown_body", "/joints/0/body2"),
+    ] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e["code"] == code && e["path"] == path)
+        );
+    }
+    assert_eq!(
+        call_live_tool(&mut sim, "sim_state", json!({})).unwrap(),
+        before
+    );
+
+    let bodies: Vec<_> = (0..64).map(|i| json!({"id": format!("box{i}")})).collect();
+    let loaded = call_live_tool(
+        &mut sim,
+        "sim_load_scene",
+        json!({"scene": {
+            "format": "flex-scene", "version": 1,
+            "bodies": bodies, "platforms": vec![json!({}); 64]
+        }}),
+    )
+    .unwrap();
+    assert_eq!(loaded["box_count"], 64);
+    assert_eq!(loaded["platforms"].as_array().unwrap().len(), 64);
+    assert!(sim.is_paused());
+}
+
+#[test]
+fn live_discovery_advertises_scene_loading_but_not_headless_recording() {
     let result = handle_request(json!({"id": 7, "method": "tools/list"}), true, |_, _| {
         panic!("discovery must not execute")
     })
     .unwrap();
     let tools = result["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|t| t["name"] == "sim_pause"));
+    let load = tools
+        .iter()
+        .find(|t| t["name"] == "sim_load_scene")
+        .unwrap();
+    assert!(
+        load["inputSchema"]["properties"]["scene"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("64 bodies")
+    );
     assert!(!tools.iter().any(|t| t["name"] == "sim_record"
         || t["name"] == "sim_replay"
-        || t["name"] == "sim_load_scene"
         || t["name"] == "sim_evaluate"));
     let mut sim = Simulation::new(Scenario::default()).unwrap();
     let before = sim.diagnostics();
@@ -281,13 +468,6 @@ fn live_discovery_does_not_advertise_headless_recording() {
         )
         .unwrap_err()
         .code,
-        "unsupported_live_tool"
-    );
-    assert_eq!(sim.diagnostics(), before);
-    assert_eq!(
-        call_live_tool(&mut sim, "sim_load_scene", json!({"example": "default"}))
-            .unwrap_err()
-            .code,
         "unsupported_live_tool"
     );
     assert_eq!(sim.diagnostics(), before);
@@ -354,6 +534,10 @@ fn native_pipe_routes_stdio_to_the_authoritative_world_and_reconnects() {
         (7, "sim_control", json!({ "move_x": 1, "jump": false })),
         (8, "sim_step", json!({ "steps": 1 })),
         (9, "sim_state", json!({})),
+        (10, "sim_load_scene", json!({"example": "two-link-chain"})),
+        (11, "sim_step", json!({"steps": 2})),
+        (12, "sim_reset", json!({})),
+        (13, "sim_state", json!({})),
     ] {
         writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": args}})).unwrap();
     }
@@ -371,7 +555,7 @@ fn native_pipe_routes_stdio_to_the_authoritative_world_and_reconnects() {
         .collect();
     assert_eq!(
         replies.len(),
-        9,
+        13,
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -406,10 +590,23 @@ fn native_pipe_routes_stdio_to_the_authoritative_world_and_reconnects() {
             .unwrap()
             > 0.0
     );
+    assert_eq!(
+        replies[9]["result"]["structuredContent"]["scene"]["joint_count"],
+        2
+    );
+    assert_eq!(
+        replies[10]["result"]["structuredContent"]["steps_completed"],
+        2
+    );
+    assert_eq!(
+        replies[12]["result"]["structuredContent"]["diagnostics"]["steps"],
+        0
+    );
     drop(listener);
     let sim = owner.join().unwrap();
-    assert_eq!(sim.diagnostics().steps, 6);
+    assert_eq!(sim.diagnostics().steps, 0);
     assert_eq!(sim.box_ids().count(), 2);
+    assert_eq!(sim.joint_ids().count(), 2);
     assert!(flex_agent::pipe::exchange(&name, json!({"id": 9, "method": "ping"})).is_err());
 }
 
