@@ -17,7 +17,8 @@ preparado con el parche versionado, no desde crates.io.
 | Tipos matemáticos | `glam 0.30.9` en renderer | La frontera con física usa arrays 3D y cuaterniones XYZW. | MSRV transitivo no validado. |
 | `serde`, `serde_json` en `crates/scene` | `=1.0.229`, `=1.0.154` | Parser del formato de escena. | MSRV transitivo no validado. |
 | `jsonschema` (desarrollo, `crates/scene`) | `=0.63.2`, sin features predeterminadas | Solo pruebas: valida ejemplos y casos inválidos contra el esquema publicado; sin resolución HTTP ni de archivos. | 1.85. |
-| `serde`, `serde_json` en `crates/model` | `=1.0.229`, `=1.0.154` | Importador glTF 2.0 (Blender) `flex-model`, usado por `crates/scene` y la aplicación; base64 propio, sin otras dependencias. | MSRV transitivo no validado. |
+| `serde`, `serde_json` en `crates/model` | `=1.0.229`, `=1.0.154` | Importador glTF 2.0 (Blender) `flex-model`, usado por `crates/scene` y la aplicación; base64 propio. | MSRV transitivo no validado. |
+| `image` en `crates/model` | `=0.25.9`, sin features predeterminadas; `png`, `jpeg` | Decodificación PNG/JPEG glTF con validación de dimensiones y formato; evita implementar decodificadores propios. Licencia MIT o Apache-2.0. | 1.85. |
 
 `crates/plugin-api` no añade dependencias externas: solo `flex-physics` por
 ruta; su lockfile parte del de `crates/physics` y fija la misma resolución.
@@ -53,6 +54,8 @@ evaluación inicial. La configuración implementada se resume después de ella.
 La aplicación usa `wgpu` con `std`, `parking_lot`, `vulkan` y `wgsl`, y
 `winit` con `rwh_06`, sin features predeterminadas. Las herramientas usan
 `default_fonts` y desactivan los valores predeterminados de sus integraciones.
+`flex-model` activa solo `png` y `jpeg` en `image`; sus dependencias
+transitivas quedan fijadas en cada lockfile consumidor.
 Los perfiles exactos están en los manifiestos y lockfiles. Las features de Cargo se unifican entre
 dependientes: desactivar valores por defecto en una dependencia directa no
 garantiza que otra no vuelva a activarlos.

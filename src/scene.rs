@@ -116,6 +116,10 @@ impl PhysicalScene {
         self.declarative_floor
     }
 
+    pub fn lighting(&self) -> Option<&flex_scene::Lighting> {
+        self.active_scene_document.as_ref()?.lighting()
+    }
+
     pub fn gameplay_outcome(&self) -> Option<flex_scene::Outcome> {
         self.active_scene_document.as_ref()?.gameplay()?;
         self.gameplay_outcome
@@ -1166,6 +1170,7 @@ mod tests {
                     tex_coords_0: None,
                     tangents: None,
                     material: None,
+                    textures: Default::default(),
                 }],
             }],
         };

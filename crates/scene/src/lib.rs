@@ -157,6 +157,7 @@ pub struct Scene {
     scenario: Scenario,
     articulation: Articulation,
     gameplay: Option<Gameplay>,
+    lighting: Option<Lighting>,
     body_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
     static_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
 }
@@ -182,6 +183,34 @@ pub struct Gameplay {
     player: BoxId,
     pub goal: Goal,
     pub kill_y: f32,
+}
+
+/// Render-only illumination. Direction points from the light toward the scene.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lighting {
+    pub directional: DirectionalLight,
+    pub ambient: AmbientLight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectionalLight {
+    #[serde(deserialize_with = "lossy3")]
+    pub direction: [f32; 3],
+    #[serde(deserialize_with = "lossy3")]
+    pub color: [f32; 3],
+    #[serde(deserialize_with = "lossy")]
+    pub intensity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AmbientLight {
+    #[serde(deserialize_with = "lossy3")]
+    pub color: [f32; 3],
+    #[serde(deserialize_with = "lossy")]
+    pub intensity: f32,
 }
 
 impl Gameplay {
@@ -214,6 +243,9 @@ impl Scene {
     }
     pub fn gameplay(&self) -> Option<&Gameplay> {
         self.gameplay.as_ref()
+    }
+    pub fn lighting(&self) -> Option<&Lighting> {
+        self.lighting.as_ref()
     }
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
@@ -298,6 +330,12 @@ struct SceneFile {
     player: Option<PlayerDef>,
     #[serde(default)]
     gameplay: Option<GameplayDef>,
+    #[serde(default, deserialize_with = "optional_lighting")]
+    lighting: Option<Lighting>,
+}
+
+fn optional_lighting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Lighting>, D::Error> {
+    Lighting::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -897,6 +935,42 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
     e.positive3(&file.floor.half_extents, "/floor/half_extents".into());
     e.non_negative(file.floor.friction, "/floor/friction".into());
     e.unit_interval(file.floor.restitution, "/floor/restitution".into());
+    if let Some(lighting) = &file.lighting {
+        if e.finite(
+            &lighting.directional.direction,
+            "/lighting/directional/direction",
+        ) {
+            e.check(
+                lighting
+                    .directional
+                    .direction
+                    .iter()
+                    .any(|&component| component != 0.0),
+                "/lighting/directional/direction",
+                "must be nonzero",
+            );
+        }
+        for (color, path) in [
+            (&lighting.directional.color, "/lighting/directional/color"),
+            (&lighting.ambient.color, "/lighting/ambient/color"),
+        ] {
+            if e.finite(color, path) {
+                e.check(
+                    color.iter().all(|&component| component >= 0.0),
+                    path,
+                    "components must be >= 0",
+                );
+            }
+        }
+        e.non_negative(
+            lighting.directional.intensity,
+            "/lighting/directional/intensity".into(),
+        );
+        e.non_negative(
+            lighting.ambient.intensity,
+            "/lighting/ambient/intensity".into(),
+        );
+    }
 
     if file.bodies.len() > MAX_BODIES {
         e.push(
@@ -1269,6 +1343,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         },
         articulation: Articulation { box_locks, joints },
         gameplay,
+        lighting: file.lighting,
         body_render_meshes,
         static_render_meshes,
     })

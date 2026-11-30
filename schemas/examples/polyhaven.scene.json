@@ -2,18 +2,22 @@
   "format": "flex-scene",
   "version": 1,
   "name": "polyhaven",
+  "lighting": {
+    "directional": { "direction": [-0.4, -0.8, -1.0], "color": [1.0, 0.96, 0.9], "intensity": 2.0 },
+    "ambient": { "color": [0.35, 0.35, 0.4], "intensity": 0.7 }
+  },
   "bodies": [
     {
       "id": "player",
       "center": [-2, 1.5, 0],
       "ccd": true,
-      "shape": { "type": "mesh", "model": "models/polyhaven/player/model.gltf" }
+      "shape": { "type": "mesh", "model": "models/polyhaven/player/model-lit.gltf" }
     },
     {
       "id": "obstacle",
       "center": [0, 1.5, 0],
       "ccd": true,
-      "shape": { "type": "mesh", "model": "models/polyhaven/obstacle/model.gltf" }
+      "shape": { "type": "mesh", "model": "models/polyhaven/obstacle/model-lit.gltf" }
     }
   ],
   "player": { "body": "player" },
@@ -21,12 +25,12 @@
     {
       "id": "platform_one",
       "center": [2, 0.6, 0],
-      "model": "models/polyhaven/platform/model.gltf"
+      "model": "models/polyhaven/platform/model-lit.gltf"
     },
     {
       "id": "platform_two",
       "center": [4.5, 1.4, 0],
-      "model": "models/polyhaven/platform/model.gltf"
+      "model": "models/polyhaven/platform/model-lit.gltf"
     }
   ]
 }

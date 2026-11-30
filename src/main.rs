@@ -325,7 +325,14 @@ impl App {
         let lines = scene.debug_lines().map_err(failed)?;
         let floor = Some(scene.floor_pose());
         let output = renderer
-            .capture(&poses, floor, &lines, output_size, include_depth)
+            .capture(
+                &poses,
+                floor,
+                &lines,
+                scene.lighting(),
+                output_size,
+                include_depth,
+            )
             .map_err(|error| match error {
                 render::CaptureError::Timeout(message) => {
                     ToolError::new("capture_timeout", message)
@@ -619,7 +626,8 @@ impl App {
         let queue = renderer.queue.clone();
         let mut output = None;
         let started = profiling.then(Instant::now);
-        let result = renderer.render(&boxes, floor, &lines, |encoder, view| {
+        let lighting = self.scene.as_ref().and_then(PhysicalScene::lighting);
+        let result = renderer.render(&boxes, floor, &lines, lighting, |encoder, view| {
             if let (Some(tools), Some(snapshot)) = (&mut self.tools, &snapshot) {
                 output = Some(tools.paint(&device, &queue, encoder, view, snapshot));
             }
