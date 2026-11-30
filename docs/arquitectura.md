@@ -38,5 +38,6 @@ la física en 2D. Las herramientas solo cambian la simulación mediante
 comandos explícitos. El ragdoll activo no es requisito de la base.
 
 Las convenciones espaciales y temporales están en
-`docs\adr\0002-mundo-3d-lateral.md`; la selección de versiones y features está
-en `docs\dependencias.md`.
+[`simulacion.md`](simulacion.md), y la decisión que las establece en
+[`adr/0002-mundo-3d-lateral.md`](adr/0002-mundo-3d-lateral.md). La selección
+de versiones y features está en `docs\dependencias.md`.

@@ -19,6 +19,9 @@ etapa están en [`docs/agentic.md`](docs/agentic.md); el servidor MCP headless
 está en [`crates/agent`](crates/agent/README.md) y las instrucciones para
 agentes en [`AGENTS.md`](AGENTS.md).
 
+Los términos de dominio están en [`GLOSSARY.md`](GLOSSARY.md); las convenciones
+espaciales y temporales, en [`docs/simulacion.md`](docs/simulacion.md).
+
 Las escenas declarativas (`*.scene.json`) se validan y convierten en física
 con [`crates/scene`](crates/scene/README.md), según el esquema publicado en
 [`schemas/scene.schema.json`](schemas/scene.schema.json).
