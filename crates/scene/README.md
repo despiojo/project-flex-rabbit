@@ -1,5 +1,8 @@
 # flex-scene
 
+> TASK-036–038 están pendientes de compilación y validación. La comparación
+> Vulkan y la captura del álbum siguen pendientes; no hay resultados medidos.
+
 Formato declarativo de escena (AG-20). Un archivo `*.scene.json` describe el
 mundo, el suelo, las cajas, las plataformas y las uniones, y se convierte de forma explícita
 en `flex_physics::Scenario` y `Articulation`. La física conserva la
@@ -127,6 +130,12 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
 - `format` y `version` son obligatorios y se comprueban antes que el resto:
   un archivo de otra versión devuelve `unsupported_version` aunque tenga
   campos nuevos. No se admiten campos desconocidos.
+- `lighting` es opcional y contiene `directional` (`direction`, `color`,
+  `intensity`) y `ambient` (`color`, `intensity`), todos obligatorios. La
+  dirección de mundo apunta de la luz hacia la escena y debe ser no nula;
+  componentes RGB e intensidades deben ser finitas y no negativas,
+  representables en f32. Solo afecta al render: omitirlo conserva el aspecto
+  y los colores de diagnóstico anteriores, sin cambiar el mundo físico.
 - Los campos omitidos toman los valores por defecto de `flex-physics`
   (`Scenario::default()`, `BoxSpec::default()`, `AxisLocks::default()`). Si
   se omite `bodies`, la escena no tiene cajas; a diferencia de `sim_create`,
@@ -189,9 +198,26 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   asignación de material, separados de `MeshShape`, que sigue conteniendo solo
   posiciones y triángulos físicos. `Scene::body_render_mesh`,
   `Scene::static_render_meshes` y `src/scene.rs` los exponen a las poses de
-  render; la carga de imágenes, el shading de materiales y la iluminación
-  quedan para TASK-036–038.
+  render. Con iluminación explícita, el renderer aplica metal-roughness,
+  mapas base-color/emissive sRGB y normal/occlusion/metallic-roughness lineales;
+  la oclusión usa R, la rugosidad G y el metal B. Solo la contribución
+  ambiental se atenúa con oclusión. Las cajas y mallas en línea mantienen
+  sus colores de diagnóstico. Sin `lighting`, también los modelos usan el
+  renderer plano anterior.
+- La iluminación usa una luz direccional, relleno ambiental difuso constante
+  y normales de mundo con inversa-transpuesta. No incluye sombras, HDRI/IBL,
+  transparencia, animación ni soporte de las extensiones opcionales de
+  materiales glTF; las primitivas se dibujan por ambas caras.
 - No hay paso de tiempo ni extensiones de escena en v1.
+
+Ejemplo de iluminación opt-in:
+
+```json
+"lighting": {
+  "directional": { "direction": [-0.4, -0.8, -1.0], "color": [1.0, 0.96, 0.9], "intensity": 2.0 },
+  "ambient": { "color": [0.35, 0.35, 0.4], "intensity": 0.7 }
+}
+```
 
 ### API de gameplay (TASK-028)
 
@@ -424,9 +450,9 @@ cerrado de 8 × 2 m, fondo a 0.25 m entre x = ±1.2 y bordes a 1.45 m).
   abierto la malla no se veía, porque la cámara lateral ortográfica ve sus
   caras de canto.
 
-Límites: solo envolvente convexa para cuerpos; normales planas por triángulo
-en el render; sin materiales, UV, texturas ni animación; no se mide
-rendimiento con mallas grandes.
+Límites de aquella medición: solo envolvente convexa para cuerpos; se usaron
+normales planas sin materiales ni texturas. No se midió rendimiento con
+mallas grandes ni se implementó animación.
 
 ### Assets Poly Haven: medidas — 2026-11-30
 
@@ -439,8 +465,8 @@ adicionales para las pruebas de escena. Rapier
 `20b183b1edfa643ef73a43d3eee29fcb5c0eac06`.
 
 Los recursos de `schemas\examples\models\polyhaven` son
-[CC0](https://polyhaven.com/license), incluidos los JPEG a 1k para el futuro
-soporte de materiales. Cada directorio contiene el glTF original, buffers,
+[CC0](https://polyhaven.com/license), incluidos los JPEG a 1k. Cada directorio
+contiene el glTF original, buffers,
 texturas, `model.gltf` centrado en su AABB y `provenance.json` con autores,
 URL, fecha, dimensiones y checksums. Los 21 archivos suman 4.955.941 bytes.
 No se ejecutó Blender: el glTF oficial también se puede importar desde su
@@ -608,6 +634,48 @@ parcheado indicados en la investigación anterior. La huella
 tras formatear el código. Los ajustes no garantizan precisión en otras alturas,
 velocidades, escenas o duraciones; no se ha medido su coste ni validado el
 resultado visual.
+
+### Variantes Poly Haven con oclusión ARM
+
+Los `model.gltf` preparados y sus `provenance.json` se conservan sin cambios.
+Los glTF originales asignan el JPEG ARM a metallic-roughness, pero no declaran
+`occlusionTexture`; glTF no permite asumir que R sea oclusión. Las variantes
+`model-lit.gltf` añaden esa referencia explícitamente al mismo índice de
+textura, sin modificar geometría, imágenes ni archivos originales. La escena
+`polyhaven.scene.json` usa las variantes y añade `lighting` opt-in.
+
+| Recurso | SHA-256 de `model.gltf` | SHA-256 de `model-lit.gltf` |
+|---|---|---|
+| player | `7bb92ca74a7d749c488aa712f0e772bb78f02039a71df0c1f997ff60041e6a97` | `b8c655fc3c96d39baee1f5ca41c3dbebacd7d4da19b944a29607f5709f9456cb` |
+| obstacle | `c6d6d25c6f5d1936e065c42cdb2cf387429a396c5dfa26b96499f3b7e8c385de` | `38e57e1bb480e80168dc4a22d89e6301e91e223036e10813510f27db40b68ef0` |
+| platform | `adcc42dde271b81733ab69e72070b87a6d60e5a891d49cb185e15b9bf59cca7a` | `2fdf1abbfe435fd2f93c52eac0a865858b1984f2e066a85ea307636184fc6fed` |
+
+Para reproducir las variantes con Node desde la raíz en una copia que aún no
+las contenga (el comando rechaza sobrescrituras):
+
+```powershell
+@'
+const fs = require('fs'), path = require('path');
+const root = path.join('schemas','examples','models','polyhaven');
+const assets = ['player','obstacle','platform'];
+for (const name of assets) {
+  const target = path.join(root, name, 'model-lit.gltf');
+  if (fs.existsSync(target)) throw new Error(`Already exists: ${target}`);
+}
+for (const name of assets) {
+  const dir = path.join(root, name);
+  const doc = JSON.parse(fs.readFileSync(path.join(dir, 'model.gltf'), 'utf8').replace(/^\uFEFF/, ''));
+  for (const material of doc.materials) {
+    const ref = material.pbrMetallicRoughness?.metallicRoughnessTexture;
+    const uri = ref && doc.images[doc.textures[ref.index].source]?.uri;
+    if (!uri || !/_arm_.*\.(jpg|png)$/i.test(uri) || material.occlusionTexture)
+      throw new Error(`Unexpected material: ${name}`);
+    material.occlusionTexture = {...ref};
+  }
+  fs.writeFileSync(path.join(dir, 'model-lit.gltf'), JSON.stringify(doc, null, 2) + '\n', {flag: 'wx'});
+}
+'@ | node -
+```
 
 ### Showcase de hito (TASK-039, 2026-11-30)
 

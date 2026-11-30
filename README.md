@@ -29,11 +29,11 @@ con [`crates/scene`](crates/scene/README.md), según el esquema publicado en
 La skill [`flex-polyhaven-import`](.github/skills/flex-polyhaven-import/SKILL.md)
 descarga y prepara modelos CC0 de Poly Haven con procedencia y texturas
 conservadas. La escena opt-in `schemas\examples\polyhaven.scene.json` incluye
-pato, caja y plataformas; no cambia el arranque. El motor todavía ignora
-materiales y texturas al dibujar, aunque TASK-035 ya importa y conserva sus
-factores, referencias y atributos de render. La carga de imágenes y la
-iluminación básica siguen en la fase 9 del plan. Los límites físicos medidos
-están en el README de `crates/scene`.
+pato, caja y plataformas con materiales e iluminación direccional más
+ambiente; no cambia el arranque. Las escenas que omiten `lighting` conservan
+el render anterior. Los límites físicos medidos están en el README de
+`crates/scene`. TASK-036–038 están pendientes de compilación, validación
+Vulkan y captura visual.
 
 Los plugins nativos con capacidades declaradas se definen en
 [`crates/plugin-api`](crates/plugin-api/README.md). Su host está disponible
@@ -235,8 +235,9 @@ objeto; una entrada de `meshes` es geometría estática y admite formas
 cóncavas (trimesh). Las rutas son relativas al archivo de escena y no pueden
 salir de su directorio. Los cuerpos dinámicos deben tener su origen en el
 centro del objeto. Usa sólidos cerrados: la cámara lateral no ve las
-superficies abiertas extruidas en Z. Se ignoran materiales, UV, texturas y
-animaciones; `--watch-scene` no detecta cambios en el `.glb`. Formato y
+superficies abiertas extruidas en Z. La iluminación opt-in dibuja los
+materiales metallic-roughness y texturas PNG/JPEG con UV0; se ignoran las
+animaciones y `--watch-scene` no detecta cambios en el `.glb`. Formato y
 medidas en [`crates/scene/README.md`](crates/scene/README.md), importador en
 [`crates/model/README.md`](crates/model/README.md).
 
@@ -251,8 +252,8 @@ un brazo de dos bisagras, movimiento y salto del jugador, plataforma
 rebotadora y meta. A/D o las flechas y Espacio controlan al jugador; no se
 incorpora a la galería ni cambia el arranque. Es una demostración de
 integración, no una prueba de precisión: la geometría dinámica convexa tiene
-solape transitorio medido por encima de TEST-004 y los materiales/texturas
-todavía no se dibujan. Prueba headless y límites en
+solape transitorio medido por encima de TEST-004. Como la escena omite
+`lighting`, conserva sus colores de diagnóstico. Prueba headless y límites en
 [`crates/scene/README.md`](crates/scene/README.md); evidencia visual en
 el [recorrido APNG](docs/album/2026-11-30-task-039-showcase-route.png) y el
 [índice del álbum](docs/album/README.md).

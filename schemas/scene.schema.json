@@ -20,6 +20,7 @@
         "static_contact_frequency_hz": { "type": "number", "exclusiveMinimum": 0, "description": "Optional contact natural frequency in Hz for fixed bodies; omitted uses the physics default." }
       }
     },
+    "lighting": { "$ref": "#/$defs/lighting" },
     "floor": {
       "type": "object",
       "description": "Static floor whose top surface stays at Y=0.",
@@ -93,6 +94,46 @@
   },
   "dependentRequired": { "gameplay": ["player"] },
   "$defs": {
+    "lighting": {
+      "type": "object",
+      "description": "Optional render-only directional key and constant ambient fill; omitted preserves legacy diagnostic rendering.",
+      "required": ["directional", "ambient"],
+      "additionalProperties": false,
+      "properties": {
+        "directional": {
+          "type": "object",
+          "required": ["direction", "color", "intensity"],
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "allOf": [
+                { "$ref": "#/$defs/vec3" },
+                { "items": { "minimum": -3.4028234663852886e38, "maximum": 3.4028234663852886e38 } },
+                { "not": { "const": [0, 0, 0] } }
+              ],
+              "description": "Nonzero world-space direction from light toward the scene."
+            },
+            "color": { "$ref": "#/$defs/lightColor" },
+            "intensity": { "type": "number", "minimum": 0, "maximum": 3.4028234663852886e38 }
+          }
+        },
+        "ambient": {
+          "type": "object",
+          "required": ["color", "intensity"],
+          "additionalProperties": false,
+          "properties": {
+            "color": { "$ref": "#/$defs/lightColor" },
+            "intensity": { "type": "number", "minimum": 0, "maximum": 3.4028234663852886e38 }
+          }
+        }
+      }
+    },
+    "lightColor": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0, "maximum": 3.4028234663852886e38 },
+      "minItems": 3,
+      "maxItems": 3
+    },
     "meshSource": {
       "description": "Inline positions and triangles, or a glTF 2.0 model (.glb/.gltf, e.g. a Blender export) relative to the scene file. glTF is Y-up in metres; no axis conversion is applied. Without object, every mesh of the default scene is merged.",
       "oneOf": [
