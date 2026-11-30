@@ -98,14 +98,15 @@ this plan; foundation-plan items are cited by phase name, never by ID.
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
 | TASK-019 | Run all affected test suites (see TEST-001–TEST-008) and `cargo run --locked -- --campaign schemas\examples\campaign\campaign.json` on Vulkan; play all three levels by keyboard, including at least one deliberate loss and restart per level. Record per-level win step counts, any missed-goal or stuck cases, and controller-feel observations. | | |
-| TASK-020 | Capture one APNG of a full live campaign run into `docs\album\2026-MM-DD-game-prototype-campaign.png` (date of capture, never overwriting) and add its row to `docs\album\README.md`. | | |
+| TASK-020 | Capture one APNG of a full live campaign run into `docs\album\2026-MM-DD-game-prototype-campaign.png` (date of capture, never overwriting) and add its row to `docs\album\README.md`. | Yes: scripted pipe run of all three levels, wins at steps 174/292/196, 377-frame APNG. | 2026-11-30 |
 | TASK-021 | Document in Spanish: campaign flag and keys in `README.md` (section *Motor*); controller fields, campaign format, test commands, measured win steps and limits in `crates\scene\README.md`; new controller fields in `crates\agent\README.md`. Add a reference to this plan and mark completed items in `plan\architecture-engine-foundation-1.md` current checklist, and update `docs\agentic.md` if MCP-visible controller fields changed. Set this plan's status to `Completed` only when TASK-001–TASK-020 are done. | Yes | 2026-11-30 |
 
 On 2026-11-30, the campaign ran on Vulkan and the player reported seeing
 victory on reaching the goal. The log shows all three levels loaded, restarts
 in levels 1 and 3, and a return to level 1; it does not record outcomes or
-steps. Loss/restart coverage per level, live observations and APNG remain
-unconfirmed; TASK-019 and TASK-020 remain open.
+steps. Loss/restart coverage per level and keyboard observations remain
+unconfirmed; TASK-019 remains open. TASK-020 was closed on 2026-11-30 by a
+scripted live APNG (see `crates\scene\README.md`).
 
 ## 3. Alternatives
 
