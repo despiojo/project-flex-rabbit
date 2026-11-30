@@ -60,10 +60,10 @@ el centro del jugador y no barre el trayecto entre pasos.
 - [ ] Completar carga de escenas live por MCP y exposición de ragdoll y
   deformables cuando se integren (AG-24); integrar el host de plugins en la
   aplicación y `flex-mcp` (AG-30).
-- [ ] Corregir `flex://catalog/availability`: enumera seis ejemplos aunque
-  el catálogo descubre siete, incluido `prototype-level`.
-- [ ] Añadir las pruebas propias de `crates/model` al CI headless; el flujo
-  actual no ejecuta ese crate de forma independiente.
+- [x] `flex://catalog/availability` enumera los siete ejemplos; una prueba
+  contrasta la lista con los recursos descubiertos.
+- [x] El flujo de CI headless incluye las pruebas propias de `crates/model`.
+  La versión actualizada del flujo aún no se ha ejecutado en GitHub Actions.
 - [ ] Captura conservada del hito de importación en el
   [álbum](album/README.md).
 
@@ -168,10 +168,10 @@ Las listas son finitas, sin paginación, suscripciones ni avisos de cambios;
 
 Los escenarios guardados versionados son esos siete ejemplos `flex-scene`,
 incorporados al compilar; los id se comparan literalmente con la lista
-cerrada. El texto de `flex://catalog/availability` aún enumera solo los seis
-originales, aunque el catálogo también expone `prototype-level`. Las
-configuraciones locales `ScenarioFile` del inspector son distintas de
-`sim_create` y `sim_record`, y no se importan implícitamente.
+cerrada. El texto de `flex://catalog/availability` enumera los siete,
+incluido `prototype-level`, y una prueba lo contrasta con los recursos
+descubiertos. Las configuraciones locales `ScenarioFile` del inspector son
+distintas de `sim_create` y `sim_record`, y no se importan implícitamente.
 Los experimentos aislados no tienen un formato declarativo publicado ni son
 ejecutables mediante las herramientas de cajas. Los URI, argumentos, errores
 y ejemplos están en [`crates/agent/README.md`](../crates/agent/README.md).
