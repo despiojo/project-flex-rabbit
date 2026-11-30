@@ -2,9 +2,9 @@ use deformables_experiment::destruction::measure_bonded_impact;
 
 #[test]
 fn bonded_fragments_survive_gentle_impact_but_break_under_a_larger_impulse() {
-    let gentle = measure_bonded_impact(0.4, Some(0.3)).unwrap();
-    let breaking = measure_bonded_impact(3.0, Some(0.3)).unwrap();
-    let unbreakable = measure_bonded_impact(3.0, None).unwrap();
+    let gentle = measure_bonded_impact(0.4, Some(0.1)).unwrap();
+    let breaking = measure_bonded_impact(6.0, Some(0.1)).unwrap();
+    let unbreakable = measure_bonded_impact(6.0, None).unwrap();
 
     for result in [&gentle, &breaking, &unbreakable] {
         assert!(result.contact_steps > 0, "{result:?}");
@@ -28,7 +28,7 @@ fn bonded_fragments_survive_gentle_impact_but_break_under_a_larger_impulse() {
         breaking
             .events
             .iter()
-            .all(|event| event.linear_impulse > 0.3),
+            .all(|event| event.linear_impulse > 0.1),
         "{breaking:?}"
     );
     assert!(breaking.max_broken_anchor_separation > 0.05, "{breaking:?}");
@@ -36,8 +36,8 @@ fn bonded_fragments_survive_gentle_impact_but_break_under_a_larger_impulse() {
 
 #[test]
 fn bonded_impact_rebuilds_to_the_same_events_and_final_state() {
-    let first = measure_bonded_impact(3.0, Some(0.3)).unwrap();
-    let second = measure_bonded_impact(3.0, Some(0.3)).unwrap();
+    let first = measure_bonded_impact(6.0, Some(0.1)).unwrap();
+    let second = measure_bonded_impact(6.0, Some(0.1)).unwrap();
     assert_eq!(
         first
             .events
