@@ -60,7 +60,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 |------|-------------|-------------|------|
 | TASK-001 | Confirm the `x86_64-pc-windows-msvc` Rust toolchain, Vulkan runtime/driver, and repository layout; record all host-specific exceptions in D:\project-flex-rabbit\docs\toolchain.md. | Yes | 2026-11-28 |
 | TASK-002 | Create an architecture diagram showing winit, egui, wgpu, scene data, Rapier, procedural animation, and the lateral camera. | Yes | 2026-11-28 |
-| TASK-003 | Define fixed-timestep, interpolation, frame pacing, and 3D-to-lateral-plane conventions in ADR-0002. | Yes | 2026-11-28 |
+| TASK-003 | Define fixed-timestep, interpolation, frame pacing, and 3D-to-lateral-plane conventions in `docs/simulacion.md`, recorded by ADR-0002. | Yes | 2026-11-28 |
 | TASK-004 | Record dependency versions, feature flags, and fork/update policy before the first implementation phase. | Yes: implementation profiles and resolved lockfiles recorded. | 2026-11-28 |
 
 ### Implementation Phase 2
@@ -363,19 +363,20 @@ or optimiser is provided; limits and measurements are in
 
 - **FILE-001**: plan\architecture-engine-foundation-1.md defines phases and acceptance gates.
 - **FILE-002**: docs\adr\0001-rust-y-bibliotecas.md records language/library boundaries.
-- **FILE-003**: docs\adr\0002-mundo-3d-lateral.md records 3D world and lateral-camera rules.
+- **FILE-003**: docs\simulacion.md records spatial and temporal conventions; docs\adr\0002-mundo-3d-lateral.md records the architecture decision.
 - **FILE-004**: docs\adr\0003-fisicas-rapier.md records Rapier and soft/fluid/destruction posture.
-- **FILE-005**: docs\adr\0004-renderizado.md records the wgpu/Vulkan proposal.
+- **FILE-005**: docs\adr\0004-renderizado.md records the initial wgpu/Vulkan decision.
 - **FILE-006**: docs\toolchain.md records local exceptions and installed tool locations without moving existing tools by default.
 - **FILE-007**: docs\arquitectura.md records the proposed component diagram and data boundaries.
 - **FILE-008**: docs\dependencias.md records the version candidates, features, fork provenance, and update policy.
 - **FILE-009**: `.github\skills\flex-polyhaven-import`, `schemas\examples\polyhaven.scene.json` and `schemas\examples\models\polyhaven` define the asset-authoring workflow and its opt-in reference scene.
 - **FILE-010**: `crates\model\src\lib.rs`, `crates\scene\src\lib.rs`, `schemas\scene.schema.json`, `src\scene.rs`, `src\render.rs` and `src\scene.wgsl` are the planned material, texture and lighting boundaries (TASK-035–038).
+- **FILE-011**: GLOSSARY.md defines the engine's domain vocabulary.
 
 ## 6. Testing
 
 - **TEST-001**: Launch a window on Windows and enumerate the Vulkan adapter or report a controlled no-Vulkan result.
-- **TEST-002**: Render a 3D ground and box scene with correct depth, resize behavior, and stable frame presentation.
+- **TEST-002**: Render a 3D ground and box scene with correct depth, resize behavior, and stable frame presentation. Preserve camera proportions when the window changes between 1280x720 and 1920x1080.
 - **TEST-003**: Run 10,000 fixed-step iterations of a one-box/ground scene at 60 Hz. Pass when 100% of transforms, velocities, and accelerations remain finite, maximum vertical penetration is <= 1 mm, and the box does not move > 1 mm outside the initial lateral plane.
 - **TEST-003-F**: In a separate friction regression, use a 1 m cube of mass 1 kg centered at `(0, 0.5, 0)` on a fixed floor centered at `(0, -0.5, 0)` with half-extents `(20, 0.5, 20)` m. Use gravity `(0, -9.81, 0)` m/s², zero damping and restitution, and friction 0.5 on both colliders. Restrict translation Z and rotation X/Y, apply a 3 N·s impulse at the center along +X, and run exactly 180 steps at 60 Hz. Require 0.25 m <= X displacement <= 2 m and final |X velocity| <= 0.1 m/s. A friction-zero control with the same setup must travel 8–10 m and finish with X velocity >= 2.8 m/s. These bounds distinguish braking from the 9 m friction-loss reproduction in RISK-008.
 - **TEST-004**: Drop 20 boxes onto a static floor for 60 seconds. Pass when no body reports NaN, no velocity exceeds 50 m/s, no collider leaks into duplicate handles, and no body penetrates the floor by more than 5 mm.
@@ -384,7 +385,7 @@ or optimiser is provided; limits and measurements are in
 - **TEST-003-F/004-F status**: Passed on the final frozen fork patch with MSVC 1.99.1. All 12 harness regressions pass for Simplified and Coulomb, including light bodies, normals with Z and XYZ components, and unlocked upstream references. The Coulomb XYZ case now stops after 1.5316012 m rather than the initial patch's 10.751537 m. Results, patch identity, and reproduction commands are recorded in docs\dependencias.md.
 - **TEST-003/004 invalid-state guard**: Treat any non-finite state or body recorded in Rapier quarantine as a failure, even if that body is subsequently rolled back or disabled.
 - **TEST-005**: Optional ragdoll test. If the ragdoll is evaluated, run the same deterministic scenario twice with the same seed and report final-state position drift and maximum out-of-plane displacement; there is no pass/fail gate for the core foundation.
-- **TEST-006**: Exercise reset, pause, single-step, and collider/contact debug rendering through egui. Pass when reset restores a documented seed state, pause leaves simulation state unchanged, single-step advances exactly one fixed step, and debug rendering adds no state mutation.
+- **TEST-006**: Exercise reset, pause, single-step, fixed-step accumulation, and collider/contact debug rendering through egui. Pass when reset restores a documented seed state, pause leaves simulation state unchanged, single-step advances exactly one fixed step, and debug rendering adds no state mutation. With an accumulator of `10.25 * dt`, an interactive frame executes eight steps, discards `2 * dt`, retains `0.25 * dt`, reports `alpha = 0.25`, and advances simulated time by only `8 * dt`; with `8.75 * dt`, it executes eight steps, discards none, and retains `0.75 * dt`.
 - **TEST-007**: Optional 5,000-box stress test. Capture frame and physics times for 300 seconds only after baseline scenarios pass, and report body/collider counts, 95th-percentile frame time, 95th-percentile physics-step time, and memory growth; set no initial pass threshold.
 - **TEST-008**: Bench soft-body and deformable-collider prototypes separately before integrating them into the main scene.
 - **TEST-009**: Verify soft-body tearing/cutting isolates pieces, updates deformable meshes, and does not corrupt fixed-step state.
