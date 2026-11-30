@@ -42,7 +42,15 @@ plugins activos: no registran estado interno ni comandos de plugins y no
 serían reproducibles. `sim_evaluate` sigue ejecutándose aisladamente, sin
 plugins. No hay carga dinámica ni herramientas MCP aportadas por plugins; el
 código nativo no está aislado y puede realizar E/S o bloquear el proceso.
-La aplicación gráfica y su modo live no usan el host.
+
+La aplicación gráfica también admite `--plugin-demo-gravity`, incluida su
+combinación con `--agent-pipe`. El proxy `flex-mcp` usa solo `--agent-pipe`:
+el host pertenece al proceso gráfico. Los hooks preceden cada paso automático,
+manual o live. Con plugins, `sim_step` live incluye los mismos campos de
+eventos, con el límite de 64 cajas; los rechazos también se notifican en el
+inspector y stderr. Durante `frame_record`, los eventos se agregan entre los
+fragmentos de cada llamada. Reset y cambios de escena conservan estado y ticks
+del plugin; las grabaciones de parámetros del inspector no capturan ese estado.
 
 ## Protocolo
 

@@ -19,6 +19,7 @@ pub struct Options {
     pub agent_pipe: Option<String>,
     pub renderer_probe: bool,
     pub tools: bool,
+    pub plugin_demo_gravity: bool,
 }
 
 impl Options {
@@ -60,6 +61,8 @@ impl Options {
                 options.renderer_probe = true;
             } else if arg == "--tools" {
                 options.tools = true;
+            } else if arg == "--plugin-demo-gravity" {
+                options.plugin_demo_gravity = true;
             }
         }
         if options.watch_scene && options.scene.is_none() {
@@ -75,10 +78,11 @@ impl Options {
         if options.renderer_probe
             && (options.scene.is_some()
                 || options.campaign.is_some()
-                || options.agent_pipe.is_some())
+                || options.agent_pipe.is_some()
+                || options.plugin_demo_gravity)
         {
             return Err(
-                "--renderer-probe es incompatible con --scene, --campaign y --agent-pipe".into(),
+                "--renderer-probe es incompatible con --scene, --campaign, --agent-pipe y --plugin-demo-gravity".into(),
             );
         }
         Ok(options)
@@ -224,9 +228,15 @@ mod tests {
     fn scene_flags_are_opt_in_and_require_physics_and_a_path() {
         let default = options(&[]).unwrap();
         assert!(default.scene.is_none() && default.campaign.is_none() && !default.watch_scene);
+        assert!(!default.plugin_demo_gravity);
         let enabled = options(&["--watch-scene", "--scene", "my scene.json", "--tools"]).unwrap();
         assert_eq!(enabled.scene.unwrap(), PathBuf::from("my scene.json"));
         assert!(enabled.watch_scene && enabled.tools);
+        assert!(
+            options(&["--agent-pipe", "demo", "--plugin-demo-gravity"])
+                .unwrap()
+                .plugin_demo_gravity
+        );
         let campaign = options(&["--campaign", "campaign.json", "--tools"]).unwrap();
         assert_eq!(campaign.campaign.unwrap(), PathBuf::from("campaign.json"));
         assert!(campaign.tools);
@@ -237,6 +247,7 @@ mod tests {
             vec!["--scene", "a", "--scene", "b"],
             vec!["--scene", "a", "--renderer-probe"],
             vec!["--agent-pipe", "a", "--renderer-probe"],
+            vec!["--plugin-demo-gravity", "--renderer-probe"],
             vec!["--campaign"],
             vec!["--campaign", "--tools"],
             vec!["--campaign", "a", "--campaign", "b"],

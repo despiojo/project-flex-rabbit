@@ -53,8 +53,12 @@ Un plugin declara lo que necesita; todo lo demás se deniega:
   `unsupported_api_version`, `too_many_plugins`, `invalid_phase`,
   `plugin_panicked`, `plugin_failed`, `capability_denied`, `unknown_box`.
 
-No es un sandbox: ver límites en el ADR. `flex-mcp` permite registrar plugins
-nativos enlazados opt-in en headless; la aplicación gráfica aún no los integra.
+No es un sandbox: ver límites en el ADR. `flex-mcp` y la aplicación gráfica
+permiten registrar plugins nativos enlazados opt-in. La aplicación ejecuta
+hooks en frames, paso manual y `sim_step` live; mantiene los IDs del inspector
+y el límite de 64 cajas. El flag `--plugin-demo-gravity` activa el ejemplo en
+el proceso que posee la simulación. El estado de plugins no se guarda en las
+grabaciones del inspector y sobrevive a reset y cambios de escena.
 
 ## Ejemplo y validación
 

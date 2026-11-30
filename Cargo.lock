@@ -1701,6 +1701,7 @@ dependencies = [
  "flex-agent",
  "flex-model",
  "flex-physics",
+ "flex-plugin-api",
  "flex-scene",
  "flex-tools",
  "glam 0.30.9",

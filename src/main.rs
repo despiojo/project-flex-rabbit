@@ -459,38 +459,57 @@ impl App {
 
     #[cfg(windows)]
     fn step_and_film(&mut self, steps: u32) -> Result<serde_json::Value, flex_agent::ToolError> {
-        let mut remaining = steps;
-        let mut last = None;
-        while remaining > 0 {
-            let recorder = self.recorder.as_ref().expect("active recorder");
-            let chunk = remaining.min(recorder.steps_until_frame());
-            let scene = self.scene.as_mut().ok_or_else(|| {
-                flex_agent::ToolError::new("live_unavailable", "physical scene is not initialized")
-            })?;
-            last = Some(scene.apply_agent(
-                "sim_step",
-                serde_json::json!({ "steps": chunk }),
-                Instant::now(),
-            )?);
-            remaining -= chunk;
-            let recorder = self.recorder.as_mut().expect("active recorder");
-            if recorder.advanced(chunk) && !recorder.is_full() {
-                let size = recorder.size();
-                let (output, _, _) = self.render_offscreen(|_| Ok(size), false)?;
-                self.recorder
-                    .as_mut()
-                    .expect("active recorder")
-                    .push(&output.rgba)?;
+        let mut events = flex_agent::PluginEvents::default();
+        let mut plugin_reported = false;
+        let mut result = (|| {
+            let mut remaining = steps;
+            let mut last = None;
+            while remaining > 0 {
+                let recorder = self.recorder.as_ref().expect("active recorder");
+                let chunk = remaining.min(recorder.steps_until_frame());
+                let scene = self.scene.as_mut().ok_or_else(|| {
+                    flex_agent::ToolError::new(
+                        "live_unavailable",
+                        "physical scene is not initialized",
+                    )
+                })?;
+                let chunk_result = scene.apply_agent(
+                    "sim_step",
+                    serde_json::json!({ "steps": chunk }),
+                    Instant::now(),
+                );
+                let report = match &chunk_result {
+                    Ok(report) => Some(report),
+                    Err(error) => error.data.as_ref(),
+                };
+                if let Some(report) = report {
+                    plugin_reported |= events.merge_report(report)?;
+                }
+                last = Some(chunk_result?);
+                remaining -= chunk;
+                let recorder = self.recorder.as_mut().expect("active recorder");
+                if recorder.advanced(chunk) && !recorder.is_full() {
+                    let size = recorder.size();
+                    let (output, _, _) = self.render_offscreen(|_| Ok(size), false)?;
+                    self.recorder
+                        .as_mut()
+                        .expect("active recorder")
+                        .push(&output.rgba)?;
+                }
             }
+            let mut report = last.expect("at least one step");
+            if let Some(object) = report.as_object_mut() {
+                object.insert(
+                    "recording".into(),
+                    self.recorder.as_ref().expect("active recorder").status(),
+                );
+            }
+            Ok(report)
+        })();
+        if plugin_reported {
+            events.attach(&mut result);
         }
-        let mut result = last.expect("at least one step");
-        if let Some(object) = result.as_object_mut() {
-            object.insert(
-                "recording".into(),
-                self.recorder.as_ref().expect("active recorder").status(),
-            );
-        }
-        Ok(result)
+        result
     }
 
     /// Read-only AG-12 capture of the current interpolated scene; never advances physics.
@@ -1220,6 +1239,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    if options.plugin_demo_gravity {
+        scene
+            .as_mut()
+            .ok_or("--plugin-demo-gravity requiere física")?
+            .enable_plugins(vec![Box::new(flex_agent::DemoGravityPlugin)])?;
+        eprintln!("Plugin nativo activado: examples.gravity");
+    }
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     #[cfg(windows)]

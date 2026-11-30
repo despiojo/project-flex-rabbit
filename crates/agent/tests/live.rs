@@ -3,6 +3,49 @@ use flex_physics::{Scenario, Simulation};
 use serde_json::{Value, json};
 
 #[test]
+fn live_step_hook_runs_only_after_validation_and_stops_before_a_failed_step() {
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    let mut calls = 0;
+    let error = flex_agent::call_live_step_with_hook(&mut sim, json!({"steps": 1}), |_| {
+        calls += 1;
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "not_paused");
+    sim.set_paused(true);
+    for arguments in [
+        json!({"steps": 0}),
+        json!({"steps": 61}),
+        json!({"other": 1}),
+    ] {
+        assert!(
+            flex_agent::call_live_step_with_hook(&mut sim, arguments, |_| {
+                calls += 1;
+                Ok(())
+            })
+            .is_err()
+        );
+    }
+    assert_eq!(calls, 0);
+
+    let error = flex_agent::call_live_step_with_hook(&mut sim, json!({"steps": 3}), |sim| {
+        calls += 1;
+        if calls == 2 {
+            return Err(flex_agent::ToolError::new("boundary_failed", "test"));
+        }
+        sim.set_gravity([0.0, -2.0, 0.0])
+            .map_err(flex_agent::ToolError::from)
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "boundary_failed");
+    assert_eq!(error.data.unwrap()["steps_completed"], 1);
+    assert_eq!(calls, 2);
+    assert_eq!(sim.diagnostics().steps, 1);
+    assert_eq!(sim.gravity(), [0.0, -2.0, 0.0]);
+    assert!(sim.is_paused());
+}
+
+#[test]
 fn live_player_control_and_platform_limits_use_the_authoritative_world() {
     let mut sim = Simulation::new(Scenario::default()).unwrap();
     assert_eq!(

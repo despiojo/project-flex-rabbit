@@ -12,7 +12,10 @@ use flex_physics::{
     BoxId, BoxProperties, BoxSpec, BoxState, ControlInput, ControllerSpec, Diagnostics,
     PhysicsError, PlatformSpec, Pose, Scenario, Simulation,
 };
-use flex_plugin_api::{HostError, Plugin, PluginHost};
+use flex_plugin_api::{
+    Capability, HostError, Plugin, PluginCommand, PluginError, PluginHost, PluginManifest,
+    StepContext,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,7 +39,7 @@ pub const MAX_PLATFORMS: usize = 1_000;
 pub const MAX_CONTACTS: usize = 4_096;
 pub const MAX_RECORDED_COMMANDS: usize = 10_000;
 pub const MAX_RECORDING_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PLUGIN_EVENTS: usize = 128;
+pub const MAX_PLUGIN_EVENTS: usize = 128;
 const RECORDING_ENVELOPE_BYTES: usize = 128;
 const RECORDED_COMMAND_ENVELOPE_BYTES: usize = 64;
 
@@ -81,6 +84,25 @@ impl ToolError {
             error["data"] = data.clone();
         }
         json!({ "error": error })
+    }
+}
+
+impl From<PhysicsError> for ToolError {
+    fn from(error: PhysicsError) -> Self {
+        physics_error(&error)
+    }
+}
+
+/// Explicit opt-in example used by the headless and graphical binaries.
+pub struct DemoGravityPlugin;
+
+impl Plugin for DemoGravityPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest::new("examples.gravity", &[Capability::CommandWorld])
+    }
+
+    fn on_step(&mut self, ctx: &mut StepContext<'_>) -> Result<(), PluginError> {
+        ctx.submit(PluginCommand::SetGravity([0.0, -4.0, 0.0]))
     }
 }
 
@@ -1068,6 +1090,117 @@ fn plugin_host_error(error: HostError) -> ToolError {
     }
 }
 
+/// Bounded plugin failures and rejected commands for one host operation.
+#[derive(Default)]
+pub struct PluginEvents {
+    events: Vec<Value>,
+    omitted: u64,
+}
+
+impl PluginEvents {
+    fn push(&mut self, event: Value) -> Result<(), ToolError> {
+        if self.events.len() < MAX_PLUGIN_EVENTS {
+            self.events.push(event);
+        } else {
+            self.omitted = self.omitted.checked_add(1).ok_or_else(|| {
+                ToolError::new("plugin_event_overflow", "plugin event count overflowed")
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Runs one plugin boundary without advancing physics.
+    pub fn pre_step(
+        &mut self,
+        host: &mut PluginHost,
+        sim: &mut Simulation,
+        max_boxes: usize,
+    ) -> Result<(), ToolError> {
+        if let Some(error) = sim.diagnostics().fault {
+            return Err(physics_error(&error));
+        }
+        let (report, limited) = host
+            .pre_step_with_box_limit(sim, max_boxes)
+            .map_err(plugin_host_error)?;
+        for (id, fault) in report.faults {
+            self.push(json!({"tick": report.tick, "plugin": id.index(), "name": host.plugin(id).map(|info| info.name), "code": fault.code(), "detail": format!("{fault:?}")}))?;
+        }
+        for outcome in report.outcomes {
+            if let Err(error) = outcome.result {
+                self.push(json!({"tick": report.tick, "plugin": outcome.plugin.index(), "name": host.plugin(outcome.plugin).map(|info| info.name), "command": outcome.command.code(), "code": physics_error(&error).code, "detail": format!("{error:?}")}))?;
+            }
+        }
+        for id in limited {
+            self.push(json!({"tick": report.tick, "plugin": id.index(), "name": host.plugin(id).map(|info| info.name), "command": "add_box", "code": "limit_exceeded"}))?;
+        }
+        Ok(())
+    }
+
+    pub fn events(&self) -> &[Value] {
+        &self.events
+    }
+
+    pub fn omitted(&self) -> u64 {
+        self.omitted
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.omitted == 0
+    }
+
+    /// Merges the plugin fields of a step report, preserving the global bound.
+    /// Returns false when the report has no plugin fields.
+    pub fn merge_report(&mut self, report: &Value) -> Result<bool, ToolError> {
+        let (events, omitted) = match (
+            report.get("plugin_events"),
+            report.get("plugin_events_omitted"),
+        ) {
+            (None, None) => return Ok(false),
+            (Some(Value::Array(events)), Some(omitted)) => {
+                let omitted = omitted.as_u64().ok_or_else(|| {
+                    ToolError::new("invalid_plugin_report", "invalid omitted event count")
+                })?;
+                (events, omitted)
+            }
+            _ => {
+                return Err(ToolError::new(
+                    "invalid_plugin_report",
+                    "invalid plugin event fields",
+                ));
+            }
+        };
+        let kept = events.len().min(MAX_PLUGIN_EVENTS - self.events.len());
+        let dropped = (events.len() - kept) as u64;
+        let total_omitted = self
+            .omitted
+            .checked_add(omitted)
+            .and_then(|count| count.checked_add(dropped))
+            .ok_or_else(|| {
+                ToolError::new("plugin_event_overflow", "plugin event count overflowed")
+            })?;
+        self.events.extend(events.iter().take(kept).cloned());
+        self.omitted = total_omitted;
+        Ok(true)
+    }
+
+    /// Adds plugin fields to a step result or its partial error report.
+    pub fn attach(&self, result: &mut Result<Value, ToolError>) {
+        let report = match result {
+            Ok(report) => Some(report),
+            Err(error) => {
+                if error.data.is_none() && !self.is_empty() {
+                    error.data = Some(json!({}));
+                }
+                error.data.as_mut()
+            }
+        };
+        if let Some(report) = report {
+            report["plugin_events"] = json!(self.events);
+            report["plugin_events_omitted"] = json!(self.omitted);
+        }
+    }
+}
+
 struct SimulationTools<'a> {
     sim: &'a mut Simulation,
 }
@@ -1188,14 +1321,32 @@ impl SimulationTools<'_> {
         input: StepInput,
         script: &[evaluate::ScriptInput],
     ) -> Result<Value, ToolError> {
-        self.step_script_with_plugins(input, script, None)
+        self.step_script_with_hook(input, script, None)
     }
 
     fn step_script_with_plugins(
         &mut self,
         input: StepInput,
         script: &[evaluate::ScriptInput],
-        mut plugins: Option<&mut PluginHost>,
+        plugins: Option<&mut PluginHost>,
+    ) -> Result<Value, ToolError> {
+        let Some(host) = plugins else {
+            return self.step_script(input, script);
+        };
+        let mut events = PluginEvents::default();
+        let mut result = {
+            let mut hook = |sim: &mut Simulation| events.pre_step(host, sim, MAX_BOXES);
+            self.step_script_with_hook(input, script, Some(&mut hook))
+        };
+        events.attach(&mut result);
+        result
+    }
+
+    fn step_script_with_hook(
+        &mut self,
+        input: StepInput,
+        script: &[evaluate::ScriptInput],
+        mut before_step: Option<&mut dyn FnMut(&mut Simulation) -> Result<(), ToolError>>,
     ) -> Result<Value, ToolError> {
         if !(1..=MAX_STEPS_PER_CALL).contains(&input.steps) {
             return Err(ToolError::new(
@@ -1212,8 +1363,6 @@ impl SimulationTools<'_> {
         let mut max_speed = 0.0f32;
         let mut completed = 0u32;
         let mut failure = None;
-        let mut plugin_events = Vec::new();
-        let mut omitted_plugin_events = 0u64;
         let mut changes = script.iter().peekable();
         for step_index in 0..input.steps {
             if let Some(change) = changes.peek()
@@ -1222,47 +1371,14 @@ impl SimulationTools<'_> {
                 self.apply_control(change.control())?;
                 changes.next();
             }
-            if let Some(host) = plugins.as_deref_mut() {
-                // Later physics faults terminate this loop before another hook.
-                if step_index == 0
-                    && let Some(error) = self.sim.diagnostics().fault
-                {
+            if let Some(hook) = before_step.as_deref_mut() {
+                if let Some(error) = self.sim.diagnostics().fault {
                     failure = Some(physics_error(&error));
                     break;
                 }
-                match host.pre_step_with_box_limit(self.sim, MAX_BOXES) {
-                    Ok((report, limited)) => {
-                        for (id, fault) in report.faults {
-                            let event = json!({"tick": report.tick, "plugin": id.index(), "name": host.plugin(id).map(|info| info.name), "code": fault.code(), "detail": format!("{fault:?}")});
-                            if plugin_events.len() < MAX_PLUGIN_EVENTS {
-                                plugin_events.push(event);
-                            } else {
-                                omitted_plugin_events += 1;
-                            }
-                        }
-                        for outcome in report.outcomes {
-                            if let Err(error) = outcome.result {
-                                let event = json!({"tick": report.tick, "plugin": outcome.plugin.index(), "name": host.plugin(outcome.plugin).map(|info| info.name), "command": outcome.command.code(), "code": physics_error(&error).code, "detail": format!("{error:?}")});
-                                if plugin_events.len() < MAX_PLUGIN_EVENTS {
-                                    plugin_events.push(event);
-                                } else {
-                                    omitted_plugin_events += 1;
-                                }
-                            }
-                        }
-                        for id in limited {
-                            let event = json!({"tick": report.tick, "plugin": id.index(), "name": host.plugin(id).map(|info| info.name), "command": "add_box", "code": "limit_exceeded"});
-                            if plugin_events.len() < MAX_PLUGIN_EVENTS {
-                                plugin_events.push(event);
-                            } else {
-                                omitted_plugin_events += 1;
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        failure = Some(plugin_host_error(error));
-                        break;
-                    }
+                if let Err(error) = hook(self.sim) {
+                    failure = Some(error);
+                    break;
                 }
             }
             // Paused live steps must synchronize interpolation like inspector steps.
@@ -1285,7 +1401,7 @@ impl SimulationTools<'_> {
             }
         }
         let state = self.state(false);
-        let mut report = json!({
+        let report = json!({
             "steps_requested": input.steps,
             "steps_completed": completed,
             "max_penetration_m": max_penetration,
@@ -1295,10 +1411,6 @@ impl SimulationTools<'_> {
             "platforms": state["platforms"],
             "controller": state["controller"],
         });
-        if plugins.is_some() {
-            report["plugin_events"] = json!(plugin_events);
-            report["plugin_events_omitted"] = json!(omitted_plugin_events);
-        }
         match failure {
             None => Ok(report),
             Some(mut error) => {
@@ -1465,6 +1577,31 @@ pub const MAX_LIVE_BOXES: usize = 64;
 pub const MAX_LIVE_PLATFORMS: usize = 64;
 pub const MAX_LIVE_STEPS: u32 = 60;
 
+fn live_step_input(sim: &Simulation, arguments: Value) -> Result<StepInput, ToolError> {
+    let input: StepInput = parse(arguments)?;
+    if !(1..=MAX_LIVE_STEPS).contains(&input.steps) {
+        return Err(ToolError::new(
+            "limit_exceeded",
+            "live steps must be in 1..=60",
+        ));
+    }
+    if !sim.is_paused() {
+        return Err(physics_error(&PhysicsError::NotPaused));
+    }
+    Ok(input)
+}
+
+/// Advances a validated, paused live request, calling the host boundary before
+/// each step. The callback must not step, reset, pause, or change the timestep.
+pub fn call_live_step_with_hook(
+    sim: &mut Simulation,
+    arguments: Value,
+    mut before_step: impl FnMut(&mut Simulation) -> Result<(), ToolError>,
+) -> Result<Value, ToolError> {
+    let input = live_step_input(sim, arguments)?;
+    SimulationTools { sim }.step_script_with_hook(input, &[], Some(&mut before_step))
+}
+
 /// Revalidates a command against the authoritative world at the host's safe boundary.
 /// Recording/replay are intentionally unavailable while wall-clock simulation can advance.
 pub fn call_live_tool(
@@ -1519,16 +1656,7 @@ pub fn call_live_tool(
             return Ok(json!({ "paused": sim.is_paused() }));
         }
         "sim_step" => {
-            let input: StepInput = parse(arguments.clone())?;
-            if !(1..=MAX_LIVE_STEPS).contains(&input.steps) {
-                return Err(ToolError::new(
-                    "limit_exceeded",
-                    "live steps must be in 1..=60",
-                ));
-            }
-            if !sim.is_paused() {
-                return Err(physics_error(&PhysicsError::NotPaused));
-            }
+            live_step_input(sim, arguments.clone())?;
         }
         "sim_create" => {
             let input: ScenarioInput = parse(arguments.clone())?;

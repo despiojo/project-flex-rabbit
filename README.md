@@ -6,8 +6,8 @@ y reactiva.
 
 La base de física rígida, el renderer inicial Vulkan y las herramientas agentic
 headless están implementados. El plan sigue en curso: quedan carga live de
-escenas por MCP, integración de plugins, capacidades avanzadas y aceptación
-visual completa. El estado medido y los límites están en
+escenas por MCP, sandbox y herramientas MCP de plugins, capacidades avanzadas
+y aceptación visual completa. El estado medido y los límites están en
 [`plan`](plan/architecture-engine-foundation-1.md) y [`docs`](docs/).
 
 Los experimentos aislados de [ragdoll](crates/ragdoll/README.md) y
@@ -36,8 +36,10 @@ iluminación básica siguen en la fase 9 del plan. Los límites físicos medidos
 están en el README de `crates/scene`.
 
 Los plugins nativos con capacidades declaradas se definen en
-[`crates/plugin-api`](crates/plugin-api/README.md), aún sin integrar en la
-aplicación.
+[`crates/plugin-api`](crates/plugin-api/README.md). Su host está disponible
+opt-in en la aplicación y en `flex-mcp` headless.
+La integración gráfica está pendiente de compilación y validación Vulkan; las
+pruebas headless no demuestran el comportamiento de la ventana.
 
 ## Física
 
@@ -93,6 +95,38 @@ una medición de 300 segundos de pacing y física; otra pulsación la interrumpe
 Los informes JSON se guardan sin sobrescribir en `measurements` junto al
 ejecutable; `FLEX_MEASUREMENTS_DIR` permite elegir otro directorio. Los tiempos
 de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
+
+### Plugins nativos opt-in
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --plugin-demo-gravity --tools
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --plugin-demo-gravity --agent-pipe flex-demo
+```
+
+La opción registra un ejemplo enlazado que aplica gravedad `[0, -4, 0]`
+antes de cada paso fijo. No activa plugins por defecto y es incompatible con
+`--renderer-probe`. Para controlar la segunda ejecución, inicia `flex-mcp`
+con `--agent-pipe flex-demo` (sin la opción del ejemplo en el proxy).
+Los integradores pueden registrar implementaciones de `Plugin` de confianza
+en `PhysicalScene::enable_plugins`; se inicializan sobre la escena cargada.
+
+Los comandos del inspector y live se aplican en orden en el hilo del
+`EventLoop`; en el siguiente paso se ejecutan los hooks y después sus comandos
+validados, tanto para frames como para S y `sim_step` en pausa. Un plugin
+puede sustituir valores fijados por un comando anterior; el inspector refleja
+la gravedad resultante y asigna IDs estables a las cajas nuevas. Se conserva
+el límite de 64 cajas y se rechazan adiciones si se agotan los IDs. Fallos
+de hooks y comandos rechazados aparecen en stderr y el inspector; `sim_step`
+live también devuelve hasta 128 en `plugin_events` y cuenta el resto en
+`plugin_events_omitted`, incluso al grabar frames.
+
+Reset y carga de otra escena reemplazan el mundo pero no reinician el estado
+ni los ticks de los plugins; no deben conservar IDs de cuerpos entre ambas.
+Record/Save del inspector solo guardan parámetros, no el estado ni los
+comandos de plugins; no garantizan reproducir sus efectos. `sim_record` y
+`sim_replay` siguen siendo exclusivamente headless y se rechazan allí con
+plugins. El código nativo no está aislado, puede bloquear el hilo o realizar
+E/S y no tiene presupuesto de tiempo; no se ha medido su coste.
 
 En escenas con jugador, A/D o flechas izquierda/derecha controlan el movimiento
 horizontal y Espacio salta al pulsarlo mientras está apoyado. Las teclas se

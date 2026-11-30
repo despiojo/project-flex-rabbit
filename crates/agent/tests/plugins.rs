@@ -144,6 +144,26 @@ fn rejected_commands_are_counted_when_events_are_truncated() {
 }
 
 #[test]
+fn plugin_events_merge_across_step_chunks_without_losing_earlier_failures() {
+    let mut server = Server::with_plugins(vec![Box::new(RejectedPlugin)]).unwrap();
+    let first = server.call_tool("sim_step", json!({"steps": 80})).unwrap();
+    let second = server.call_tool("sim_step", json!({"steps": 130})).unwrap();
+    let mut events = flex_agent::PluginEvents::default();
+    assert!(events.merge_report(&first).unwrap());
+    assert!(events.merge_report(&second).unwrap());
+    assert_eq!(events.events().len(), 128);
+    assert_eq!(events.omitted(), 82);
+    assert_eq!(events.events()[0]["tick"], 0);
+    assert_eq!(events.events()[127]["tick"], 127);
+    let mut failure = Err(flex_agent::ToolError::new("capture_failed", "test"));
+    events.attach(&mut failure);
+    let report = failure.unwrap_err().data.unwrap();
+    assert_eq!(report["plugin_events"].as_array().unwrap().len(), 128);
+    assert_eq!(report["plugin_events_omitted"], 82);
+    assert!(events.merge_report(&json!({"plugin_events": []})).is_err());
+}
+
+#[test]
 fn registration_errors_are_reported() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let result = Server::with_plugins(vec![

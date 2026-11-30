@@ -8,6 +8,7 @@ use std::{
 use flex_physics::{
     AxisLocks, BoxId, BoxProperties, BoxSpec, ControlInput, PhysicsError, Scenario, Simulation,
 };
+use flex_plugin_api::{Plugin, PluginHost};
 use flex_tools::{
     BodyLocks, Command, DebugDraw, EngineSnapshot, Metrics, Parameters, SelectedBody,
 };
@@ -23,6 +24,7 @@ const MAX_BOXES: usize = 64;
 /// Bridges the monotonic wall clock and physics without letting rendering mutate physics.
 pub struct PhysicalScene {
     simulation: Simulation,
+    plugins: Option<PluginHost>,
     player_input: ControlInput,
     last_tick: Option<Instant>,
     alpha: f32,
@@ -67,6 +69,7 @@ impl PhysicalScene {
             .collect();
         Ok(Self {
             simulation,
+            plugins: None,
             player_input: ControlInput::default(),
             last_tick: None,
             alpha: 0.0,
@@ -89,6 +92,67 @@ impl PhysicalScene {
             scene_error_report: None,
             declarative_floor: false,
         })
+    }
+
+    /// Starts trusted, statically linked plugins against the current world.
+    pub fn enable_plugins(&mut self, plugins: Vec<Box<dyn Plugin>>) -> Result<(), String> {
+        if self.plugins.is_some() {
+            return Err("Los plugins ya están activos".into());
+        }
+        let mut host = PluginHost::new();
+        for plugin in plugins {
+            host.register(plugin)
+                .map_err(|error| format!("No se pudo registrar el plugin: {error:?}"))?;
+        }
+        let faults = host
+            .start(&self.simulation)
+            .map_err(|error| format!("No se pudieron iniciar los plugins: {error:?}"))?;
+        if !faults.is_empty() {
+            return Err(format!("Fallos al iniciar plugins: {faults:?}"));
+        }
+        self.plugins = Some(host);
+        Ok(())
+    }
+
+    fn plugin_pre_step(
+        sim: &mut Simulation,
+        host: &mut PluginHost,
+        ids: &mut Vec<(u64, BoxId)>,
+        next_id: &mut u64,
+        parameters: &mut Parameters,
+        events: &mut flex_agent::PluginEvents,
+    ) -> Result<(), flex_agent::ToolError> {
+        if ids.len() != sim.box_ids().count() {
+            return Err(flex_agent::ToolError::new(
+                "invalid_state",
+                "inspector body IDs are out of sync",
+            ));
+        }
+        let remaining_ids = (u64::MAX - *next_id).min(MAX_BOXES as u64) as usize;
+        let limit = MAX_BOXES.min(ids.len() + remaining_ids);
+        let result = events.pre_step(host, sim, limit);
+        for body in sim.box_ids().skip(ids.len()) {
+            ids.push((*next_id, body));
+            *next_id += 1;
+        }
+        parameters.gravity = sim.gravity();
+        result
+    }
+
+    fn report_plugin_events(&mut self, events: &flex_agent::PluginEvents) {
+        if events.is_empty() {
+            return;
+        }
+        for event in events.events() {
+            eprintln!("Plugin: {event}");
+        }
+        if events.omitted() > 0 {
+            eprintln!("Eventos de plugins omitidos: {}", events.omitted());
+        }
+        self.set_notice(format!(
+            "Plugins: {} fallos o comandos rechazados; detalles en stderr",
+            events.events().len() as u64 + events.omitted()
+        ));
     }
 
     pub fn is_paused(&self) -> bool {
@@ -158,9 +222,9 @@ impl PhysicalScene {
             .and_then(flex_scene::Scene::gameplay)
             .filter(|_| self.gameplay_outcome == Some(flex_scene::Outcome::Playing));
         let mut outcome = None;
-        let result = self
-            .simulation
-            .advance_frame_observed(elapsed, |simulation| {
+        let mut events = flex_agent::PluginEvents::default();
+        let result = {
+            let mut observe = |simulation: &Simulation| {
                 if outcome.is_none()
                     && let Some(gameplay) = gameplay
                 {
@@ -169,11 +233,33 @@ impl PhysicalScene {
                         outcome = Some(observed);
                     }
                 }
-            });
+            };
+            if let Some(host) = &mut self.plugins {
+                let ids = &mut self.ids;
+                let next_id = &mut self.next_id;
+                let parameters = &mut self.parameters;
+                self.simulation
+                    .advance_frame_with_hooks(
+                        elapsed,
+                        |sim| {
+                            Self::plugin_pre_step(sim, host, ids, next_id, parameters, &mut events)
+                        },
+                        &mut observe,
+                    )
+                    .map_err(|error: flex_agent::ToolError| {
+                        format!("{}: {}", error.code, error.message)
+                    })
+            } else {
+                self.simulation
+                    .advance_frame_observed(elapsed, &mut observe)
+                    .map_err(|error| format!("{error:?}"))
+            }
+        };
         if let Some(outcome) = outcome {
             self.gameplay_outcome = Some(outcome);
         }
-        let result = result.map_err(|error| format!("Fallo al avanzar la física: {error:?}"))?;
+        self.report_plugin_events(&events);
+        let result = result.map_err(|error| format!("Fallo al avanzar la física: {error}"))?;
         let elapsed_cpu = started.map(|started| started.elapsed().as_secs_f64());
         self.physics_step_seconds = elapsed_cpu
             .filter(|_| result.steps > 0)
@@ -330,6 +416,24 @@ impl PhysicalScene {
         }
         self.sync_player_input()?;
         let started = self.measuring.then(Instant::now);
+        if let Some(host) = &mut self.plugins {
+            let mut events = flex_agent::PluginEvents::default();
+            let result = Self::plugin_pre_step(
+                &mut self.simulation,
+                host,
+                &mut self.ids,
+                &mut self.next_id,
+                &mut self.parameters,
+                &mut events,
+            );
+            self.report_plugin_events(&events);
+            result.map_err(|error| {
+                format!(
+                    "Fallo al ejecutar plugins: {}: {}",
+                    error.code, error.message
+                )
+            })?;
+        }
         self.simulation
             .single_step()
             .map_err(|error| format!("Fallo al ejecutar un paso físico: {error:?}"))?;
@@ -352,6 +456,10 @@ impl PhysicalScene {
         if ids.len() >= MAX_BOXES {
             return Ok(false);
         }
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or("Se agotaron los IDs de cajas")?;
         let mut top = 0.0_f32;
         for id in &ids {
             let state = self
@@ -381,10 +489,7 @@ impl PhysicalScene {
             .set_box_locks(id, to_physics_locks(self.parameters.body_locks))
             .map_err(|error| format!("No se pudieron aplicar locks a la nueva caja: {error:?}"))?;
         self.ids.push((self.next_id, id));
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .ok_or("Se agotaron los IDs de cajas")?;
+        self.next_id = next_id;
         Ok(true)
     }
 
@@ -523,7 +628,22 @@ impl PhysicalScene {
         }
         let started = (self.measuring && name == "sim_step").then(Instant::now);
         let steps_before = self.simulation.diagnostics().steps;
-        let result = flex_agent::call_live_tool(&mut self.simulation, name, arguments);
+        let mut events = flex_agent::PluginEvents::default();
+        let plugin_step = name == "sim_step" && self.plugins.is_some();
+        let mut result = if let Some(host) = self.plugins.as_mut().filter(|_| name == "sim_step") {
+            let ids = &mut self.ids;
+            let next_id = &mut self.next_id;
+            let parameters = &mut self.parameters;
+            flex_agent::call_live_step_with_hook(&mut self.simulation, arguments, |sim| {
+                Self::plugin_pre_step(sim, host, ids, next_id, parameters, &mut events)
+            })
+        } else {
+            flex_agent::call_live_tool(&mut self.simulation, name, arguments)
+        };
+        if plugin_step {
+            events.attach(&mut result);
+            self.report_plugin_events(&events);
+        }
         if result.is_ok() && name == "sim_step" {
             self.update_gameplay();
         }
@@ -1125,8 +1245,344 @@ fn cuboid_lines(
 mod tests {
     use super::*;
     use flex_physics::STEP_SECONDS;
+    use flex_plugin_api::{Capability, PluginCommand, PluginError, PluginManifest, StepContext};
     use serde_json::json;
-    use std::time::Duration;
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    #[derive(Default)]
+    struct PluginProbe {
+        init_gravity: Option<[f32; 3]>,
+        steps: Vec<(u64, u64, [f32; 3], usize)>,
+        shutdowns: usize,
+    }
+
+    struct BoundaryPlugin(Rc<RefCell<PluginProbe>>);
+
+    impl Plugin for BoundaryPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest::new(
+                "tests.boundary",
+                &[
+                    Capability::ReadWorld,
+                    Capability::ReadBodies,
+                    Capability::ReadDiagnostics,
+                    Capability::CommandWorld,
+                    Capability::SpawnBodies,
+                ],
+            )
+        }
+
+        fn init(&mut self, world: &flex_plugin_api::WorldView<'_>) -> Result<(), PluginError> {
+            self.0.borrow_mut().init_gravity = Some(world.gravity()?);
+            Ok(())
+        }
+
+        fn on_step(&mut self, ctx: &mut StepContext<'_>) -> Result<(), PluginError> {
+            let tick = ctx.tick();
+            self.0.borrow_mut().steps.push((
+                tick,
+                ctx.world().diagnostics()?.steps,
+                ctx.world().gravity()?,
+                ctx.world().box_ids()?.len(),
+            ));
+            if tick == 0 {
+                ctx.submit(PluginCommand::AddBox(BoxSpec {
+                    center: [4.0, 5.0, 0.0],
+                    ..BoxSpec::default()
+                }))?;
+            }
+            ctx.submit(PluginCommand::SetGravity([0.0, -(tick as f32 + 1.0), 0.0]))
+        }
+
+        fn shutdown(&mut self) {
+            self.0.borrow_mut().shutdowns += 1;
+        }
+    }
+
+    struct FaultingPlugin;
+
+    impl Plugin for FaultingPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest::new("tests.fault", &[Capability::CommandWorld])
+        }
+
+        fn on_step(&mut self, ctx: &mut StepContext<'_>) -> Result<(), PluginError> {
+            ctx.submit(PluginCommand::SetGravity([0.0, -50.0, 0.0]))?;
+            Err(PluginError::Failed("intentional".into()))
+        }
+    }
+
+    struct RejectedPlugin;
+
+    impl Plugin for RejectedPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest::new("tests.rejected", &[Capability::CommandWorld])
+        }
+
+        fn on_step(&mut self, ctx: &mut StepContext<'_>) -> Result<(), PluginError> {
+            ctx.submit(PluginCommand::SetGravity([f32::NAN, 0.0, 0.0]))
+        }
+    }
+
+    struct InitFailure;
+
+    impl Plugin for InitFailure {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest::new("tests.init-failure", &[])
+        }
+
+        fn init(&mut self, _: &flex_plugin_api::WorldView<'_>) -> Result<(), PluginError> {
+            Err(PluginError::Failed("intentional".into()))
+        }
+
+        fn on_step(&mut self, _: &mut StepContext<'_>) -> Result<(), PluginError> {
+            unreachable!()
+        }
+    }
+
+    struct BurstPlugin;
+
+    impl Plugin for BurstPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest::new("tests.burst", &[Capability::SpawnBodies])
+        }
+
+        fn on_step(&mut self, ctx: &mut StepContext<'_>) -> Result<(), PluginError> {
+            ctx.submit(PluginCommand::AddBox(BoxSpec::default()))?;
+            ctx.submit(PluginCommand::AddBox(BoxSpec::default()))
+        }
+    }
+
+    #[test]
+    fn plugins_run_at_frame_manual_and_live_boundaries_with_current_commands() {
+        let start = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        let mut parameters = scene.parameters.clone();
+        parameters.gravity = [0.0, -6.0, 0.0];
+        scene
+            .apply(Command::SetParameters(parameters), start)
+            .unwrap();
+        let probe = Rc::new(RefCell::new(PluginProbe::default()));
+        scene
+            .enable_plugins(vec![Box::new(BoundaryPlugin(probe.clone()))])
+            .unwrap();
+        assert_eq!(probe.borrow().init_gravity, Some([0.0, -6.0, 0.0]));
+
+        scene.resume_clock(start);
+        assert_eq!(
+            scene
+                .advance(start + Duration::from_secs_f64(0.5 * STEP_SECONDS))
+                .unwrap(),
+            0
+        );
+        assert!(probe.borrow().steps.is_empty());
+        let at = start + Duration::from_secs_f64(3.25 * STEP_SECONDS);
+        assert_eq!(scene.advance(at).unwrap(), 3);
+        assert_eq!(
+            probe.borrow().steps.as_slice(),
+            [
+                (0, 0, [0.0, -6.0, 0.0], 1),
+                (1, 1, [0.0, -1.0, 0.0], 2),
+                (2, 2, [0.0, -2.0, 0.0], 2)
+            ]
+        );
+        assert_eq!(
+            scene.snapshot().unwrap().parameters.gravity,
+            [0.0, -3.0, 0.0]
+        );
+        assert_eq!(scene.poses().unwrap().len(), 2);
+        assert_eq!(scene.ids.len(), 2);
+        let spawned_stable_id = scene.ids[1].0;
+        let locks = BodyLocks {
+            translation: [true, false, true],
+            ..BodyLocks::default()
+        };
+        scene
+            .apply(
+                Command::SetBodyLocks {
+                    body: spawned_stable_id,
+                    locks,
+                },
+                at,
+            )
+            .unwrap();
+        assert_eq!(
+            scene.simulation.box_locks(scene.ids[1].1).unwrap(),
+            to_physics_locks(locks)
+        );
+
+        scene.set_paused(true, at);
+        assert_eq!(scene.advance(at + Duration::from_secs(10)).unwrap(), 0);
+        scene.single_step().unwrap();
+        scene
+            .apply_agent("sim_configure", json!({"gravity": [0, -7, 0]}), at)
+            .unwrap();
+        let live = scene
+            .apply_agent("sim_step", json!({"steps": 2}), at)
+            .unwrap();
+        assert_eq!(live["steps_completed"], 2);
+        assert_eq!(live["plugin_events"], json!([]));
+        assert_eq!(
+            &probe.borrow().steps[3..],
+            [
+                (3, 3, [0.0, -3.0, 0.0], 2),
+                (4, 4, [0.0, -7.0, 0.0], 2),
+                (5, 5, [0.0, -5.0, 0.0], 2)
+            ]
+        );
+        assert_eq!(
+            scene.snapshot().unwrap().parameters.gravity,
+            [0.0, -6.0, 0.0]
+        );
+
+        scene.apply_agent("sim_reset", json!({}), at).unwrap();
+        assert!(
+            scene
+                .apply(
+                    Command::SetBodyLocks {
+                        body: spawned_stable_id,
+                        locks,
+                    },
+                    at,
+                )
+                .is_err()
+        );
+        scene
+            .apply_agent("sim_step", json!({"steps": 1}), at)
+            .unwrap();
+        assert_eq!(probe.borrow().steps.last().unwrap().0, 6);
+        assert_eq!(probe.borrow().steps.last().unwrap().1, 0);
+        drop(scene);
+        assert_eq!(probe.borrow().shutdowns, 1);
+    }
+
+    #[test]
+    fn live_plugins_report_faults_and_rejections_without_aborting_physics() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene
+            .enable_plugins(vec![Box::new(FaultingPlugin), Box::new(RejectedPlugin)])
+            .unwrap();
+        scene.set_paused(true, now);
+        let report = scene
+            .apply_agent("sim_step", json!({"steps": 2}), now)
+            .unwrap();
+        assert_eq!(report["steps_completed"], 2);
+        assert_eq!(report["plugin_events"][0]["code"], "plugin_failed");
+        assert_eq!(report["plugin_events"][1]["code"], "invalid_configuration");
+        assert_eq!(report["plugin_events"][2]["code"], "invalid_configuration");
+        assert_eq!(scene.simulation.gravity(), [0.0, -9.81, 0.0]);
+        assert!(scene.notice.as_ref().unwrap().contains("3 fallos"));
+        scene.single_step().unwrap();
+        assert!(scene.notice.as_ref().unwrap().contains("1 fallos"));
+        assert_eq!(scene.simulation.diagnostics().steps, 3);
+    }
+
+    #[test]
+    fn plugin_initialization_failure_shuts_down_started_plugins_without_enabling_host() {
+        let mut scene = PhysicalScene::new().unwrap();
+        let probe = Rc::new(RefCell::new(PluginProbe::default()));
+        assert!(
+            scene
+                .enable_plugins(vec![
+                    Box::new(BoundaryPlugin(probe.clone())),
+                    Box::new(InitFailure),
+                ])
+                .is_err()
+        );
+        assert!(scene.plugins.is_none());
+        assert_eq!(probe.borrow().shutdowns, 1);
+        assert_eq!(scene.simulation.diagnostics().steps, 0);
+    }
+
+    #[test]
+    fn existing_physics_fault_never_invokes_another_plugin_hook() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        let probe = Rc::new(RefCell::new(PluginProbe::default()));
+        scene
+            .enable_plugins(vec![Box::new(BoundaryPlugin(probe.clone()))])
+            .unwrap();
+        scene.set_paused(true, now);
+        scene
+            .apply_agent(
+                "sim_add_box",
+                json!({"center": [40, 5, 0], "angular_velocity_z": f32::MAX}),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            scene
+                .apply_agent("sim_step", json!({"steps": 4}), now)
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        let hooks = probe.borrow().steps.len();
+        assert!(hooks > 0);
+        assert_eq!(
+            scene
+                .apply_agent("sim_step", json!({"steps": 1}), now)
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        assert_eq!(probe.borrow().steps.len(), hooks);
+        scene.apply_agent("sim_reset", json!({}), now).unwrap();
+        scene
+            .apply_agent("sim_step", json!({"steps": 1}), now)
+            .unwrap();
+        assert_eq!(probe.borrow().steps.len(), hooks + 1);
+    }
+
+    #[test]
+    fn plugin_spawns_respect_box_and_inspector_id_limits() {
+        let now = Instant::now();
+        let mut scene = PhysicalScene::new().unwrap();
+        scene.set_paused(true, now);
+        let boxes: Vec<_> = (0..MAX_BOXES)
+            .map(|index| json!({"center": [index as f32 * 2.0, 4.0, 0.0]}))
+            .collect();
+        scene
+            .apply_agent("sim_create", json!({"boxes": boxes}), now)
+            .unwrap();
+        scene.enable_plugins(vec![Box::new(BurstPlugin)]).unwrap();
+        let full = scene
+            .apply_agent("sim_step", json!({"steps": 1}), now)
+            .unwrap();
+        assert_eq!(scene.ids.len(), MAX_BOXES);
+        assert_eq!(full["plugin_events"].as_array().unwrap().len(), 2);
+        assert_eq!(full["plugin_events"][0]["code"], "limit_exceeded");
+
+        scene
+            .apply_agent("sim_create", json!({"boxes": []}), now)
+            .unwrap();
+        scene.next_id = u64::MAX - 1;
+        let bounded = scene
+            .apply_agent("sim_step", json!({"steps": 1}), now)
+            .unwrap();
+        assert_eq!(bounded["plugin_events"].as_array().unwrap().len(), 1);
+        assert_eq!(bounded["plugin_events"][0]["code"], "limit_exceeded");
+        assert_eq!(scene.ids.len(), 1);
+        assert_eq!(scene.ids[0].0, u64::MAX - 1);
+        assert_eq!(scene.next_id, u64::MAX);
+        assert!(scene.add_box().is_err());
+        assert_eq!(scene.simulation.box_ids().count(), 1);
+        assert_eq!(scene.ids.len(), 1);
+        let exhausted = scene
+            .apply_agent("sim_step", json!({"steps": 1}), now)
+            .unwrap();
+        assert_eq!(exhausted["plugin_events"].as_array().unwrap().len(), 2);
+        scene
+            .apply(
+                Command::SetBodyLocks {
+                    body: u64::MAX - 1,
+                    locks: BodyLocks::default(),
+                },
+                now,
+            )
+            .unwrap();
+    }
 
     fn player_scene() -> PhysicalScene {
         let mut scene = PhysicalScene::new().unwrap();
