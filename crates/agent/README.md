@@ -224,6 +224,17 @@ debug; Windows 11 Pro 26300, Ryzen 9 5950X, RTX 4090 (Vulkan, NVIDIA
   visible funcionó. Causa identificada después: el error de captura a mitad
   de un `sim_step` grabado reutilizaba el mensaje «physics was not advanced»;
   el contrato corregido se describe en *Capturas de hitos*.
+- Reproducción live de la corrección (2026-11-30, Vulkan, binario debug,
+  `two-link-chain`, `frame_record` con `every_steps` 1): un `sim_step(60)`
+  con la ventana visible tardó 5,8–6,2 s y dejó 61 fotogramas. En el
+  siguiente `sim_step(60)` se ocultó la ventana (`ShowWindow(SW_HIDE)`) a
+  unos 2,4 s. En las dos repeticiones respondió `window_not_visible` a los
+  5,0 s con `partial: true` y `steps_applied` 1, igual que el avance del
+  reloj de física (60 → 61). `frame_due` quedó `true` con `pending_steps` 1.
+  Tras restaurar la ventana, `sim_step(10)` capturó el fotograma pendiente
+  antes de avanzar (61 → 72 fotogramas) y `stop` cerró el APNG con
+  `end_steps` 71 y `unfilmed_steps` 0. No se investigó por qué el fallo
+  llegó tras un solo paso cuando la ocultación se programó a unos 2,4 s.
 - No se midieron el rendimiento ni escenas con más de dos cuerpos en live.
 
 ## Evaluación de candidatos (`sim_evaluate`, AG-33)

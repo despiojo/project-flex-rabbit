@@ -195,8 +195,10 @@ simulation with the scene's `Scenario` and revolute/spherical `Articulation`.
 Recordings store an `initial_scene` baseline and normalized scene documents.
 Live loading replaces the scene transactionally and was tested with a
 two-body chain; ragdoll and deformables remain pending. A partial failure
-during live frame recording can incorrectly report that physics did not
-advance; its correction is pending.
+during live frame recording now keeps its error code and reports
+`steps_applied`, physics and recording state; the due frame is captured on
+the next step. This was validated on 2026-11-30 by the agent (56) and root
+(50) tests and by a hidden-window live reproduction.
 
 ### Declarative scene format (AG-20)
 
