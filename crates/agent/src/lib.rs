@@ -87,7 +87,7 @@ fn physics_error(error: &PhysicsError) -> ToolError {
             "invalid_configuration",
             "values must be finite; extents, mass > 0; friction, damping >= 0; restitution in 0..=1; \
              solver_iterations in 1..=128; timestep in 0.0001..=1 s; box Z velocity must be 0; \
-             controller body must reference a scenario box, speeds/accelerations >= 0 and ground_normal_min_y in 0..=1",
+             controller body must reference a scenario box, speeds/accelerations >= 0, jump_release_scale and ground_normal_min_y in 0..=1",
         ),
         PhysicsError::InvalidElapsed => ToolError::new("invalid_elapsed", "invalid elapsed time"),
         PhysicsError::UnknownBox => ToolError::new("unknown_box", "box id does not exist"),
@@ -212,6 +212,9 @@ struct ControllerInput {
     acceleration: f32,
     air_acceleration: f32,
     jump_speed: f32,
+    coyote_steps: u32,
+    jump_buffer_steps: u32,
+    jump_release_scale: f32,
     ground_normal_min_y: f32,
 }
 
@@ -224,6 +227,9 @@ impl Default for ControllerInput {
             acceleration: c.acceleration,
             air_acceleration: c.air_acceleration,
             jump_speed: c.jump_speed,
+            coyote_steps: c.coyote_steps,
+            jump_buffer_steps: c.jump_buffer_steps,
+            jump_release_scale: c.jump_release_scale,
             ground_normal_min_y: c.ground_normal_min_y,
         }
     }
@@ -237,6 +243,9 @@ impl From<ControllerInput> for ControllerSpec {
             acceleration: c.acceleration,
             air_acceleration: c.air_acceleration,
             jump_speed: c.jump_speed,
+            coyote_steps: c.coyote_steps,
+            jump_buffer_steps: c.jump_buffer_steps,
+            jump_release_scale: c.jump_release_scale,
             ground_normal_min_y: c.ground_normal_min_y,
         }
     }
@@ -464,6 +473,9 @@ fn controller_schema() -> Value {
             "acceleration": { "type": "number", "minimum": 0, "default": 40 },
             "air_acceleration": { "type": "number", "minimum": 0, "default": 15 },
             "jump_speed": { "type": "number", "minimum": 0, "default": 6 },
+            "coyote_steps": { "type": "integer", "minimum": 0, "maximum": 4294967295_u64, "default": 0 },
+            "jump_buffer_steps": { "type": "integer", "minimum": 0, "maximum": 4294967295_u64, "default": 0 },
+            "jump_release_scale": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 },
             "ground_normal_min_y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 }
         }
     })
@@ -472,7 +484,7 @@ fn controller_schema() -> Value {
 fn control_properties_schema() -> Value {
     json!({
         "move_x": { "type": "number", "minimum": -1, "maximum": 1, "description": "Held horizontal input." },
-        "jump": { "type": "boolean", "description": "Held jump; fires only on press edge while grounded." }
+        "jump": { "type": "boolean", "description": "Held jump; fires on press edge, with controller coyote time and buffering if configured." }
     })
 }
 
@@ -1287,6 +1299,8 @@ fn controller_json(c: &ControllerSpec) -> Value {
     json!({
         "body": c.body.index(), "max_speed": c.max_speed, "acceleration": c.acceleration,
         "air_acceleration": c.air_acceleration, "jump_speed": c.jump_speed,
+        "coyote_steps": c.coyote_steps, "jump_buffer_steps": c.jump_buffer_steps,
+        "jump_release_scale": c.jump_release_scale,
         "ground_normal_min_y": c.ground_normal_min_y,
     })
 }

@@ -18,6 +18,8 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 
 - [x] Provisional prototype with player, platforms, goal, restart and bounce pad; the updated route reaches the goal headlessly and replays exactly (TASK-027–032).
 - [x] The first phase of the [game prototype plan](feature-game-prototype-1.md) evaluates and latches gameplay outcomes after each fixed step; it still samples the player center rather than sweeping between steps.
+- [x] The second phase adds opt-in coyote time, jump buffering and variable jump height; default controller state remains bit-identical across the 300-step regression route.
+- [x] The [first game prototype plan](feature-game-prototype-1.md) now has a validated three-level headless campaign and application progression/HUD; a player reports seeing victory on reaching the goal in a Vulkan run, while full live acceptance and its APNG remain pending.
 - [x] Import Blender glTF geometry for scene-file loading, rendering and physics, within the limits of TASK-033.
 - [x] Reusable Poly Haven import skill and opt-in player/obstacle/platform scene, with retained textures/provenance and a Vulkan album image (TASK-034).
 - [ ] Resolve the Poly Haven convex-mesh impact limitation before treating this asset scene as physics-precision acceptance: the 600-step drop reaches 56.36 mm floor penetration, above TEST-004's 5 mm limit.

@@ -1151,6 +1151,18 @@ fn player_control_moves_jumps_on_edges_and_replays_exactly() {
         created["structuredContent"]["controller"]["spec"]["max_speed"],
         5.0
     );
+    assert_eq!(
+        created["structuredContent"]["controller"]["spec"]["coyote_steps"],
+        0
+    );
+    assert_eq!(
+        created["structuredContent"]["controller"]["spec"]["jump_buffer_steps"],
+        0
+    );
+    assert_eq!(
+        created["structuredContent"]["controller"]["spec"]["jump_release_scale"],
+        1.0
+    );
     call(&mut server, "sim_record", json!({ "action": "start" }));
     call(&mut server, "sim_step", json!({ "steps": 60 }));
     let controlled = call(
@@ -1246,6 +1258,21 @@ fn player_control_moves_jumps_on_edges_and_replays_exactly() {
 }
 
 #[test]
+fn controller_options_round_trip_through_mcp() {
+    let mut server = Server::new();
+    let mut scenario = player_scenario();
+    scenario["controller"]["coyote_steps"] = json!(6);
+    scenario["controller"]["jump_buffer_steps"] = json!(5);
+    scenario["controller"]["jump_release_scale"] = json!(0.5);
+    let created = call(&mut server, "sim_create", scenario);
+    assert_eq!(created["isError"], false, "{created}");
+    let controller = &created["structuredContent"]["controller"]["spec"];
+    assert_eq!(controller["coyote_steps"], 6);
+    assert_eq!(controller["jump_buffer_steps"], 5);
+    assert_eq!(controller["jump_release_scale"], 0.5);
+}
+
+#[test]
 fn player_inputs_are_validated_atomically_and_bounded() {
     let mut server = Server::new();
     assert_eq!(
@@ -1276,6 +1303,8 @@ fn player_inputs_are_validated_atomically_and_bounded() {
         json!({ "controller": { "max_speed": -1 } }),
         json!({ "controller": { "acceleration": 1e39 } }),
         json!({ "controller": { "ground_normal_min_y": 1.1 } }),
+        json!({ "controller": { "jump_release_scale": -0.1 } }),
+        json!({ "controller": { "jump_release_scale": 1.1 } }),
         json!({ "platforms": [{ "half_extents": [0, 1, 1] }] }),
         json!({ "platforms": [{ "restitution": 2 }] }),
     ] {

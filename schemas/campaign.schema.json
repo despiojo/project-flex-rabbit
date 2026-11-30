@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/despiojo/project-flex-rabbit/schemas/campaign.schema.json",
+  "title": "flex-campaign v1",
+  "description": "Ordered list of flex-scene v1 files. Level paths are relative to this document; the loader rejects absolute paths and any parent-directory component.",
+  "type": "object",
+  "required": ["format", "version", "name", "levels"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "flex-campaign" },
+    "version": { "const": 1, "description": "Breaking changes use a new version." },
+    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "levels": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Relative path to a flex-scene v1 document; absolute paths and parent-directory components are rejected by the loader."
+      }
+    }
+  }
+}

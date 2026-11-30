@@ -85,20 +85,25 @@ plataformas headless, 64 live; el límite de cajas dinámicas sigue siendo
 El controlador referencia `body`, índice de una caja del escenario
 (predeterminado 0, no una plataforma). Parámetros predeterminados:
 `max_speed: 5` m/s, `acceleration: 40` y `air_acceleration: 15` m/s²,
-`jump_speed: 6` m/s, `ground_normal_min_y: 0.7`. Velocidades y aceleraciones
-deben ser finitas y ≥ 0; el umbral de normal debe estar entre 0 y 1.
-La física bloquea la rotación de esa caja. Valores inválidos devuelven
-`invalid_configuration` sin sustituir el mundo; campos desconocidos/tipos
-incorrectos, `invalid_arguments`.
+`jump_speed: 6` m/s, `ground_normal_min_y: 0.7`, `coyote_steps: 0`,
+`jump_buffer_steps: 0` y `jump_release_scale: 1`. Los contadores son pasos
+fijos (sin límite adicional en `sim_create`); la escala debe ser finita y
+estar entre 0 y 1. Velocidades y aceleraciones deben ser finitas y ≥ 0; el
+umbral de normal debe estar entre 0 y 1. La física bloquea la rotación de esa
+caja. Valores inválidos devuelven `invalid_configuration` sin sustituir el
+mundo; campos desconocidos/tipos incorrectos, `invalid_arguments`.
 
 `sim_control` exige ambos campos: `{"move_x": 1, "jump": false}`.
 `move_x` debe ser finito y estar entre -1 y 1: MCP rechaza valores fuera
 de rango (`invalid_arguments`), no los recorta ni los neutraliza. Sin
 controlador devuelve `no_controller`; los errores de la física se propagan.
 La entrada permanece hasta el siguiente comando y se aplica en cada paso
-fijo. `jump` es estado mantenido: solo salta en el flanco de pulsación
-estando apoyado; mantenerlo no repite el salto ni lo encola al aterrizar.
-Para repetir, libera, avanza al menos un paso y vuelve a pulsar.
+fijo. `jump` es estado mantenido y solo responde a su flanco de pulsación;
+mantenerlo no repite el salto. Con la configuración predeterminada debe haber
+apoyo en ese paso y la pulsación no se encola. Los contadores opt-in permiten
+una ventana de coyote tras dejar el apoyo y recordar la pulsación antes de
+aterrizar. En el flanco de liberación, `jump_release_scale` multiplica la
+velocidad ascendente positiva.
 
 `sim_state`, los comandos que devuelven estado y el informe de `sim_step`
 incluyen `platforms: [{id, pose, half_extents, collider}]` y

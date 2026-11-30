@@ -59,6 +59,9 @@
         "acceleration": { "type": "number", "minimum": 0, "default": 40 },
         "air_acceleration": { "type": "number", "minimum": 0, "default": 15 },
         "jump_speed": { "type": "number", "minimum": 0, "default": 6 },
+        "coyote_steps": { "type": "integer", "minimum": 0, "maximum": 30, "default": 0, "description": "Extra fixed steps in which a jump can still fire after leaving support." },
+        "jump_buffer_steps": { "type": "integer", "minimum": 0, "maximum": 30, "default": 0, "description": "Fixed steps for which a jump press is remembered before landing." },
+        "jump_release_scale": { "type": "number", "minimum": 0, "maximum": 1, "default": 1, "description": "Multiplier applied to upward velocity when jump is released." },
         "ground_normal_min_y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 }
       }
     },

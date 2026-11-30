@@ -1,5 +1,6 @@
-//! `flex-scene validate <file>`: validates one scene file without a GPU or
-//! physics world. Model references resolve relative to the scene file.
+//! `flex-scene validate <file>` and `validate-campaign <file>` validate scene
+//! files without a GPU or physics world. Model references resolve relative to
+//! the scene file.
 //! Prints a JSON report; exit 0 valid, 1 invalid, 2 usage/IO.
 
 use std::io::Read;
@@ -9,8 +10,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [command, path] if command == "validate" => validate(path),
+        [command, path] if command == "validate-campaign" => validate_campaign(path),
         _ => {
-            eprintln!("usage: flex-scene validate <file.scene.json>");
+            eprintln!(
+                "usage: flex-scene validate <file.scene.json> | validate-campaign <file.campaign.json>"
+            );
             ExitCode::from(2)
         }
     }
@@ -39,6 +43,25 @@ fn validate(path: &str) -> ExitCode {
                 "bodies": scene.body_ids().len(),
                 "joints": scene.joint_ids().len(),
                 "meshes": scene.scenario().static_meshes.len(),
+            }),
+            ExitCode::SUCCESS,
+        ),
+        Err(errors) => (
+            serde_json::json!({ "valid": false, "errors": errors }),
+            ExitCode::from(1),
+        ),
+    };
+    println!("{report}");
+    code
+}
+
+fn validate_campaign(path: &str) -> ExitCode {
+    let (report, code) = match flex_scene::load_campaign(std::path::Path::new(path)) {
+        Ok(campaign) => (
+            serde_json::json!({
+                "valid": true,
+                "name": campaign.name,
+                "levels": campaign.levels.len(),
             }),
             ExitCode::SUCCESS,
         ),

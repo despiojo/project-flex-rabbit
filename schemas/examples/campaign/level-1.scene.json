@@ -1,0 +1,29 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "Salto entre plataformas",
+  "floor": { "half_extents": [2.0, 0.5, 2.0] },
+  "bodies": [
+    {
+      "id": "player",
+      "center": [-5.8, 0.5, 0.0],
+      "shape": { "type": "box", "half_extents": [0.3, 0.5, 0.3] },
+      "ccd": true
+    }
+  ],
+  "platforms": [
+    { "id": "start", "center": [-5.3, -0.25, 0.0], "half_extents": [1.7, 0.25, 1.0] },
+    { "id": "middle", "center": [-0.5, 0.75, 0.0], "half_extents": [1.4, 0.25, 1.0] },
+    { "id": "finish", "center": [4.0, 1.75, 0.0], "half_extents": [1.7, 0.25, 1.0] }
+  ],
+  "player": {
+    "body": "player",
+    "coyote_steps": 6,
+    "jump_buffer_steps": 6,
+    "jump_release_scale": 0.5
+  },
+  "gameplay": {
+    "goal": { "center": [5.0, 2.7, 0.0], "half_extents": [0.6, 0.7, 0.6] },
+    "kill_y": -3.0
+  }
+}

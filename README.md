@@ -117,6 +117,20 @@ detectarse. En control live, `sim_reset` conserva la
 escena declarativa; la última entrada del teclado o de `sim_control` queda
 activa hasta que otra la sustituya o se reinicie la simulación.
 
+Para iniciar la campaña opt-in (tres niveles, sin cambiar el arranque
+predeterminado):
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --campaign schemas\examples\campaign\campaign.json
+```
+
+En campaña, R reinicia el nivel y conserva el contador de caídas; Enter avanza
+solo tras una victoria. Enter en el último nivel reinicia la campaña y sus
+caídas. El título muestra nivel, estado, tiempo simulado y caídas. La campaña
+headless se valida con `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+--manifest-path crates\scene\Cargo.toml --test campaign`; rutas y límites
+medidos están en [`crates/scene/README.md`](crates/scene/README.md).
+
 Con `--agent-pipe NAME` en la aplicación y en `flex-mcp`, `resources/read`
 expone `measurements://live/pacing` (snapshot F2 y último informe terminado,
 solo en memoria) y `measurements://live/memory` (working set y commit privado

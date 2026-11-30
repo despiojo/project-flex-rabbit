@@ -142,7 +142,7 @@ impl PhysicalScene {
         self.last_tick = None;
     }
 
-    pub fn advance(&mut self, now: Instant) -> Result<(), String> {
+    pub fn advance(&mut self, now: Instant) -> Result<u32, String> {
         self.sync_player_input()?;
         let elapsed = if self.is_paused() {
             0.0
@@ -192,7 +192,7 @@ impl PhysicalScene {
         if !self.is_paused() {
             self.last_tick = Some(now);
         }
-        Ok(())
+        Ok(result.steps)
     }
 
     pub fn set_paused(&mut self, paused: bool, now: Instant) {

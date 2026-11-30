@@ -74,11 +74,15 @@ jugador: bloquea sus rotaciones al construir o reiniciar, incluso si la
 articulación especifica otros bloqueos; los cambios explícitos de bloqueos
 en tiempo de ejecución siguen permitidos. Al inicio de **cada paso fijo**, acerca su
 velocidad X a `move_x * max_speed` como máximo `acceleration * dt` (en suelo)
-o `air_acceleration * dt` (en el aire). El salto fija la velocidad Y a
-`jump_speed` solo en el flanco de pulsación y si hay apoyo: un contacto del
-paso anterior con normal Y ≥ `ground_normal_min_y` y separación ≤
-`GROUND_CONTACT_TOLERANCE` (2 cm, filtra contactos predictivos). El cuerpo
-sigue siendo dinámico: empuja cajas y recibe impulsos. `set_control_input`
+o `air_acceleration * dt` (en el aire). Por defecto, el salto fija la
+velocidad Y a `jump_speed` solo en el flanco de pulsación y si hay apoyo: un
+contacto del paso anterior con normal Y ≥ `ground_normal_min_y` y separación
+≤ `GROUND_CONTACT_TOLERANCE` (2 cm, filtra contactos predictivos). Los
+parámetros opt-in `coyote_steps` y `jump_buffer_steps` (ambos 0 por defecto)
+permiten saltar durante una ventana fija tras perder apoyo o recordar una
+pulsación antes de aterrizar. `jump_release_scale` (1 por defecto, finito en
+[0, 1]) multiplica la velocidad ascendente al soltar salto. El cuerpo sigue
+siendo dinámico: empuja cajas y recibe impulsos. `set_control_input`
 guarda la entrada aplicada en los pasos siguientes; `reset` la vuelve neutra.
 
 Medido (`tests\controller.rs`, 60 Hz): con objetivo 5 m/s y fricción 0,5 la
