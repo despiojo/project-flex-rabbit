@@ -105,6 +105,56 @@ fn errors(doc: &Value) -> Vec<(ErrorCode, String)> {
 }
 
 #[test]
+fn scene_retains_model_render_data_without_changing_physics_geometry() {
+    let source = scene(json!({
+        "meshes": [{
+            "id": "character",
+            "model": "models/character.glb",
+            "object": "Body"
+        }]
+    }));
+    let model = flex_model::Model {
+        meshes: vec![flex_model::Mesh {
+            name: "Body".into(),
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            render_primitives: vec![flex_model::RenderPrimitive {
+                indices: vec![0, 1, 2],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                tex_coords_0: Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+                tangents: None,
+                material: Some(flex_model::Material {
+                    base_color_factor: [0.3, 0.4, 0.5, 1.0],
+                    metallic_factor: 0.2,
+                    roughness_factor: 0.7,
+                    emissive_factor: [0.0; 3],
+                    base_color_texture: None,
+                    metallic_roughness_texture: None,
+                    normal_texture: None,
+                    occlusion_texture: None,
+                    emissive_texture: None,
+                }),
+            }],
+        }],
+    };
+    let mut loader = |path: &str| {
+        assert_eq!(path, "models/character.glb");
+        Ok(model.clone())
+    };
+    let parsed =
+        flex_scene::parse_with_models(&source.to_string().into_bytes(), &mut loader).unwrap();
+
+    let physics_mesh = &parsed.scenario().static_meshes[0].mesh;
+    assert_eq!(physics_mesh.positions, model.meshes[0].positions);
+    assert_eq!(physics_mesh.triangles, model.meshes[0].triangles);
+    let render_mesh = parsed.static_render_meshes()[0].as_ref().unwrap();
+    assert_eq!(
+        render_mesh.render_primitives,
+        model.meshes[0].render_primitives
+    );
+}
+
+#[test]
 fn default_example_is_the_physics_default() {
     let doc: Value = serde_json::from_str(DEFAULT).unwrap();
     assert!(schema_accepts(&doc));

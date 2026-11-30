@@ -20,7 +20,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] Import Blender glTF geometry for scene-file loading, rendering and physics, within the limits of TASK-033.
 - [x] Reusable Poly Haven import skill and opt-in player/obstacle/platform scene, with retained textures/provenance and a Vulkan album image (TASK-034).
 - [ ] Resolve the Poly Haven convex-mesh impact limitation before treating this asset scene as physics-precision acceptance: the 600-step drop reaches 56.36 mm floor penetration, above TEST-004's 5 mm limit.
-- [ ] Add glTF materials, textures and a basic directional-plus-ambient lighting setup (TASK-035–038); the current renderer still uses flat shaded colors.
+- [ ] Load glTF images/textures and add scene-configurable directional-plus-ambient lighting (TASK-036–038); TASK-035 now preserves render attributes and material assignments, but the renderer still uses flat shaded colors.
 - [x] Headless scene loading, agent control, recording/replay and candidate evaluation; live capture and measurements are opt-in.
 - [ ] Complete visual acceptance and validate the updated prototype route live; recording shows the route, but the live outcome was not read.
 - [ ] Finish AG-24 live scene loading and exposure of ragdoll/deformables when integrated; integrate the native plugin host into the application and MCP (AG-30).
@@ -144,7 +144,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-033 | Import glTF 2.0 models and use their triangle meshes for rendering and collision in scene files. | Yes: `crates\model`, scene-relative loading via `--scene` and `flex-scene validate`, dynamic convex hulls and static concave trimeshes. MCP accepts inline meshes but does not resolve model paths; the watcher monitors the scene JSON only. Materials, textures and animation are ignored; large-mesh performance is unmeasured. Evidence: `crates\scene\README.md` and `crates\model\README.md`. | 2026-11-30 |
+| TASK-033 | Import glTF 2.0 models and use their triangle meshes for rendering and collision in scene files. | Yes: `crates\model`, scene-relative loading via `--scene` and `flex-scene validate`, dynamic convex hulls and static concave trimeshes. MCP accepts inline meshes but does not resolve model paths; the watcher monitors the scene JSON only. TASK-035 now preserves render attributes and material assignments, but the renderer remains flat-shaded; image loading, texture sampling and animation are not implemented. Large-mesh performance is unmeasured. Evidence: `crates\scene\README.md` and `crates\model\README.md`. | 2026-11-30 |
 | TASK-034 | Add `.github\skills\flex-polyhaven-import` with an explicit, no-overwrite downloader for official glTF assets, their buffers/textures and a checksum provenance manifest; prepare the duck, crate and board in `schemas\examples\polyhaven.scene.json` without changing default startup. | Yes: offline importer regressions, scene-file validation, normalized dimensions, 600 finite headless steps and a preserved Vulkan image. This is asset-import acceptance, not TEST-004 precision acceptance: maximum measured floor penetration is 56.36 mm. Evidence: `crates\scene\README.md` and `docs\album`. | 2026-11-30 |
 
 ### Implementation Phase 9
@@ -158,13 +158,14 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 
 | Task | Description | Completed | Date |
 |------|-------------|-------------|------|
-| TASK-035 | Extend `crates\model\src\lib.rs` with render-only primitive/material assignments, vertex normals, UV0 and tangents; preserve authored normals and generate missing normals/tangents when required. Import `baseColorFactor`, `metallicFactor`, `roughnessFactor`, emissive factor and texture references with glTF defaults. Carry this render data through `crates\scene` and `src\scene.rs` without merging away material boundaries or changing the existing physics mesh. | No | |
+| TASK-035 | Extend `crates\model\src\lib.rs` with render-only primitive/material assignments, vertex normals, UV0 and tangents; preserve authored normals and generate missing normals/tangents when required. Import `baseColorFactor`, `metallicFactor`, `roughnessFactor`, emissive factor and texture references with glTF defaults. Carry this render data through `crates\scene` and `src\scene.rs` without merging away material boundaries or changing the existing physics mesh. | Yes | 2026-11-30 |
 | TASK-036 | Add bounded PNG/JPEG image loading for scene-relative glTF URIs, data URIs and GLB buffer views in `crates\model`; reject traversal and unsupported image formats explicitly. In `src\render.rs`, upload and reuse textures/samplers, implement base-color/emissive sRGB versus linear normal/occlusion/metallic-roughness maps, UV0 and glTF sampler wrap/filter modes. Read occlusion from R, roughness from G and metallic from B (including Poly Haven ARM maps). Supply neutral maps only when a texture is omitted; a declared missing or corrupt image is an error. | No | |
 | TASK-037 | Add a backward-compatible optional `lighting` field to `schemas\scene.schema.json` and `crates\scene`: a nonzero directional-light vector, finite nonnegative RGB/intensity and constant ambient RGB/intensity. Add matching render uniforms and world-space normals with the inverse-transpose normal matrix in `src\render.rs` and `src\scene.wgsl`; implement direct metallic-roughness shading plus ambient diffuse fill. `--scene` selects the authored setup explicitly; omitted lighting preserves the current appearance and debug colors, with no physics mutation. | No | |
 | TASK-038 | Add material/texture parser regressions, missing/corrupt image and lighting validation cases, plus an opt-in Vulkan render test that compares textured/untextured and light-on/light-off captures at the same paused physics state. Exercise the duck, crate and board together in `schemas\examples\polyhaven.scene.json`, retain a dated image in `docs\album`, and document measured limits and commands in `crates\model\README.md` and `docs\agentic.md`. | No | |
 
-Acceptance gates: TEST-011–013. These tasks are planned, not capabilities
-provided by the geometry-only importer or the current flat-shading shader.
+Acceptance gates: TEST-011–013. TASK-035 is implemented; TASK-036–038 remain
+planned capabilities beyond render-attribute/material preservation and the
+current flat-shading shader.
 
 ### Agentic catalog (AG-22)
 
@@ -357,7 +358,7 @@ or optimiser is provided; limits and measurements are in
 - **DEP-005**: egui and egui-winit/egui-wgpu integrations for optional diagnostics.
 - **DEP-006**: Rapier 3D and Parry 3D as the rigid/soft-body foundation.
 - **DEP-007**: 3D math types compatible with the selected wgpu, scene, and Rapier interfaces.
-- **DEP-008**: Asset loading only after the first in-code mesh and basic scene prove the runtime. Implemented (2026-11-30) for mesh geometry: `crates\model` (`flex-model`, only `serde`/`serde_json`) imports glTF 2.0 `.glb`/`.gltf` triangle meshes exported from Blender; `--scene` resolves scene-relative models and the renderer draws them with flat shading. Materials, UVs, textures, skins and animation are ignored; dynamic meshes collide as their convex hull.
+- **DEP-008**: Asset loading only after the first in-code mesh and basic scene prove the runtime. Implemented (2026-11-30) for mesh geometry: `crates\model` (`flex-model`, only `serde`/`serde_json`) imports glTF 2.0 `.glb`/`.gltf` triangle meshes exported from Blender; `--scene` resolves scene-relative models and the renderer draws them with flat shading. TASK-035 preserves material factors/references, primitive boundaries, normals, UV0 and tangents for render use; image loading, texture sampling, material shading, skins and animation are not implemented. Dynamic meshes collide as their convex hull.
 
 ## 5. Files
 
@@ -370,7 +371,7 @@ or optimiser is provided; limits and measurements are in
 - **FILE-007**: docs\arquitectura.md records the proposed component diagram and data boundaries.
 - **FILE-008**: docs\dependencias.md records the version candidates, features, fork provenance, and update policy.
 - **FILE-009**: `.github\skills\flex-polyhaven-import`, `schemas\examples\polyhaven.scene.json` and `schemas\examples\models\polyhaven` define the asset-authoring workflow and its opt-in reference scene.
-- **FILE-010**: `crates\model\src\lib.rs`, `crates\scene\src\lib.rs`, `schemas\scene.schema.json`, `src\scene.rs`, `src\render.rs` and `src\scene.wgsl` are the planned material, texture and lighting boundaries (TASK-035–038).
+- **FILE-010**: `crates\model\src\lib.rs`, `crates\scene\src\lib.rs`, `schemas\scene.schema.json`, `src\scene.rs`, `src\render.rs` and `src\scene.wgsl` are the material, texture and lighting boundaries; TASK-035 implements material/attribute import and render-pose plumbing, while TASK-036–038 remain.
 - **FILE-011**: GLOSSARY.md defines the engine's domain vocabulary.
 
 ## 6. Testing

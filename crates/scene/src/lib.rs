@@ -150,6 +150,8 @@ pub struct Scene {
     scenario: Scenario,
     articulation: Articulation,
     gameplay: Option<Gameplay>,
+    body_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
+    static_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +230,18 @@ impl Scene {
     }
     pub fn articulation(&self) -> &Articulation {
         &self.articulation
+    }
+    /// Render-only model data aligned with body construction order.
+    pub fn body_render_mesh(&self, id: &str) -> Option<Arc<flex_model::Mesh>> {
+        let index = self.body_ids.iter().position(|body| body == id)?;
+        self.body_render_mesh_at(index)
+    }
+    pub fn body_render_mesh_at(&self, index: usize) -> Option<Arc<flex_model::Mesh>> {
+        self.body_render_meshes.get(index)?.clone()
+    }
+    /// Render-only model data aligned with static mesh declarations.
+    pub fn static_render_meshes(&self) -> &[Option<Arc<flex_model::Mesh>>] {
+        &self.static_render_meshes
     }
     pub fn to_physics(&self) -> (Scenario, Articulation) {
         (self.scenario.clone(), self.articulation.clone())
@@ -453,6 +467,12 @@ struct MeshSource<'a> {
     object: &'a Option<String>,
 }
 
+#[derive(Clone)]
+struct ResolvedMesh {
+    physics: Arc<MeshShape>,
+    render: Option<Arc<flex_model::Mesh>>,
+}
+
 /// Resolves a scene-relative model path to a parsed glTF model. Paths are
 /// already checked to be relative, without `..`, ending in `.glb`/`.gltf`.
 pub type ModelLoader<'a> = dyn FnMut(&str) -> Result<Model, ModelError> + 'a;
@@ -507,7 +527,7 @@ fn valid_model_path(path: &str) -> bool {
 struct Models<'l, 'a> {
     loader: &'l mut ModelLoader<'a>,
     files: HashMap<String, Result<Model, ModelError>>,
-    meshes: HashMap<(String, Option<String>), Arc<MeshShape>>,
+    meshes: HashMap<(String, Option<String>), ResolvedMesh>,
 }
 
 impl Models<'_, '_> {
@@ -517,7 +537,7 @@ impl Models<'_, '_> {
         source: MeshSource,
         dynamic: bool,
         path: &str,
-    ) -> Option<Arc<MeshShape>> {
+    ) -> Option<ResolvedMesh> {
         let mesh = match (source.positions, source.triangles, source.model) {
             (Some(positions), Some(triangles), None) => {
                 e.check(
@@ -525,10 +545,13 @@ impl Models<'_, '_> {
                     format!("{path}/object"),
                     "object requires model",
                 );
-                Arc::new(MeshShape {
-                    positions: positions.clone(),
-                    triangles: triangles.clone(),
-                })
+                ResolvedMesh {
+                    physics: Arc::new(MeshShape {
+                        positions: positions.clone(),
+                        triangles: triangles.clone(),
+                    }),
+                    render: None,
+                }
             }
             (None, None, Some(model)) => {
                 return self.model(e, model, source.object.as_deref(), dynamic, path);
@@ -542,7 +565,7 @@ impl Models<'_, '_> {
                 return None;
             }
         };
-        match mesh.check(dynamic) {
+        match mesh.physics.check(dynamic) {
             Ok(()) => Some(mesh),
             Err(message) => {
                 e.push(ErrorCode::InvalidValue, path, message);
@@ -558,7 +581,7 @@ impl Models<'_, '_> {
         object: Option<&str>,
         dynamic: bool,
         path: &str,
-    ) -> Option<Arc<MeshShape>> {
+    ) -> Option<ResolvedMesh> {
         let model_path = format!("{path}/model");
         if !valid_model_path(model) {
             e.push(
@@ -608,10 +631,13 @@ impl Models<'_, '_> {
                     .map_err(|error| (model_path.clone(), error.to_string())),
             };
             let mesh = match mesh {
-                Ok(mesh) => Arc::new(MeshShape {
-                    positions: mesh.positions,
-                    triangles: mesh.triangles,
-                }),
+                Ok(mesh) => ResolvedMesh {
+                    physics: Arc::new(MeshShape {
+                        positions: mesh.positions.clone(),
+                        triangles: mesh.triangles.clone(),
+                    }),
+                    render: Some(Arc::new(mesh)),
+                },
                 Err((at, message)) => {
                     e.push(ErrorCode::InvalidModel, at, message);
                     return None;
@@ -620,7 +646,7 @@ impl Models<'_, '_> {
             self.meshes.insert(key, mesh.clone());
             mesh
         };
-        match mesh.check(dynamic) {
+        match mesh.physics.check(dynamic) {
             Ok(()) => Some(mesh),
             Err(message) => {
                 e.push(ErrorCode::InvalidModel, model_path, message);
@@ -922,25 +948,25 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
     let mut box_locks = Vec::new();
     let mut body_index: HashMap<String, usize> = HashMap::new();
     let mut body_ids = Vec::with_capacity(file.bodies.len());
+    let mut body_render_meshes = Vec::with_capacity(file.bodies.len());
     for (i, b) in file.bodies.iter().enumerate() {
         let p = |field: &str| format!("/bodies/{i}/{field}");
         declare(&mut e, &b.id, p("id"), true);
         let id = b.id.clone().unwrap_or_default();
         body_index.entry(id.clone()).or_insert(i);
         body_ids.push(id);
-        let (half_extents, mesh) = match &b.shape {
+        let (half_extents, mesh, render_mesh) = match &b.shape {
             ShapeDef::Box { half_extents } => {
                 e.positive3(half_extents, p("shape/half_extents"));
-                (*half_extents, None)
+                (*half_extents, None, None)
             }
             ShapeDef::Mesh {
                 positions,
                 triangles,
                 model,
                 object,
-            } => (
-                default_half_extents(),
-                models.resolve(
+            } => {
+                let resolved = models.resolve(
                     &mut e,
                     MeshSource {
                         positions,
@@ -950,9 +976,15 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
                     },
                     true,
                     &p("shape"),
-                ),
-            ),
+                );
+                (
+                    default_half_extents(),
+                    resolved.as_ref().map(|mesh| mesh.physics.clone()),
+                    resolved.and_then(|mesh| mesh.render),
+                )
+            }
         };
+        body_render_meshes.push(render_mesh);
         e.finite(&b.center, &p("center"));
         e.finite(&[b.angle_z], &p("angle_z"));
         if e.finite(&b.linear_velocity, &p("linear_velocity")) {
@@ -1099,6 +1131,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         });
     }
     let mut static_meshes = Vec::with_capacity(file.meshes.len());
+    let mut static_render_meshes = Vec::with_capacity(file.meshes.len());
     for (i, m) in file.meshes.iter().enumerate() {
         let p = |field: &str| format!("/meshes/{i}/{field}");
         declare(&mut e, &m.id, p("id"), false);
@@ -1112,11 +1145,13 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             model: &m.model,
             object: &m.object,
         };
-        if let Some(mesh) = models.resolve(&mut e, source, false, &format!("/meshes/{i}")) {
+        let resolved = models.resolve(&mut e, source, false, &format!("/meshes/{i}"));
+        static_render_meshes.push(resolved.as_ref().and_then(|mesh| mesh.render.clone()));
+        if let Some(mesh) = resolved {
             static_meshes.push(StaticMeshSpec {
                 center: m.center,
                 angle_z: m.angle_z,
-                mesh,
+                mesh: mesh.physics,
                 friction: m.friction,
                 restitution: m.restitution,
             });
@@ -1201,5 +1236,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         },
         articulation: Articulation { box_locks, joints },
         gameplay,
+        body_render_meshes,
+        static_render_meshes,
     })
 }

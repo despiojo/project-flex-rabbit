@@ -28,12 +28,14 @@ física sigue siendo la autoridad y el diseño de juego aún no está decidido.
   [`crates/scene/README.md`](../crates/scene/README.md#modelos-de-blender-medidas--2026-11-29).
 - [x] Importador reutilizable de Poly Haven y escena opt-in con pato, caja y
   tabla (TASK-034), con procedencia, texturas conservadas y captura Vulkan.
+- [x] TASK-035 conserva por primitiva normales, UV0, tangentes y materiales
+  glTF, sin alterar la geometría física; los datos llegan a las poses de
+  render. Imágenes, shading e iluminación siguen pendientes (TASK-036–038).
 - [ ] Resolver la penetración transitoria de estas mallas convexas antes de
   usarlas como aceptación de precisión: 56,36 mm al caer, frente a los 5 mm
   de TEST-004. Medidas y límites en `crates/scene/README.md`.
-- [ ] Materiales glTF y texturas base-color, normales, oclusión y
-  metallic-roughness; iluminación básica con una luz direccional y relleno
-  ambiente (TASK-035–038, fase 9 del plan). No implementado todavía.
+- [ ] Cargar texturas glTF y añadir shading metallic-roughness e iluminación
+  direccional más ambiente (TASK-036–038, fase 9 del plan).
 - [ ] Completar la aceptación visual y verificar el resultado del recorrido
   actualizado en live.
 - [ ] Completar carga de escenas live por MCP y exposición de ragdoll y
@@ -255,12 +257,13 @@ no ejecuta contenido descargado y rechaza directorios existentes. La escena
 `schemas\examples\polyhaven.scene.json` se carga por archivo, no por la galería
 ni MCP. Conservar texturas no significa que el renderer ya las muestre.
 
-El soporte visual se planifica en TASK-035–038: materiales por primitiva,
-normales/UV/tangentes, carga PNG/JPEG y mapas PBR, y una luz direccional con
-relleno ambiente configurable. Se mantendrá la apariencia de escenas
-anteriores cuando no declaren iluminación. Sombras, HDRI/IBL, transparencia
-y múltiples luces quedan fuera del primer conjunto. Los cambios serán solo
-de render: no alterarán colisiones, control ni pasos físicos.
+TASK-035 ya conserva materiales por primitiva, normales, UV0 y tangentes en
+los datos de render sin cambiar la física. Siguen pendientes la carga PNG/JPEG,
+los mapas PBR y una luz direccional con relleno ambiente configurable
+(TASK-036–038). Se mantendrá la apariencia de escenas anteriores cuando no
+declaren iluminación. Sombras, HDRI/IBL, transparencia y múltiples luces
+quedan fuera del primer conjunto. Los cambios serán solo de render: no
+alterarán colisiones, control ni pasos físicos.
 
 #### Verificación AG-23 — 2026-11-29
 

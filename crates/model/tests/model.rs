@@ -120,6 +120,65 @@ fn triangle_gltf(nodes: Value, scene_nodes: Value) -> Value {
     })
 }
 
+fn triangle_with_render_data() -> (Value, Vec<u8>) {
+    let mut bin = f32_bytes(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+    let normals_offset = bin.len();
+    bin.extend(f32_bytes(&[[0.0, 0.0, 1.0]; 3]));
+    let uv_offset = bin.len();
+    bin.extend(
+        [[0.0_f32, 0.0], [1.0, 0.0], [0.0, 1.0]]
+            .iter()
+            .flatten()
+            .flat_map(|value| value.to_le_bytes()),
+    );
+    let tangent_offset = bin.len();
+    bin.extend(
+        [[1.0_f32, 0.0, 0.0, 1.0]; 3]
+            .iter()
+            .flatten()
+            .flat_map(|value| value.to_le_bytes()),
+    );
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "Triangle", "mesh": 0 }],
+        "meshes": [{ "primitives": [{
+            "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TANGENT": 3 },
+            "material": 0
+        }]}],
+        "materials": [{
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [0.2, 0.3, 0.4, 1.0],
+                "metallicFactor": 0.25,
+                "roughnessFactor": 0.6,
+                "baseColorTexture": { "index": 0, "texCoord": 0 },
+                "metallicRoughnessTexture": { "index": 0 }
+            },
+            "normalTexture": { "index": 0, "scale": 0.8 },
+            "occlusionTexture": { "index": 0, "strength": 0.7 },
+            "emissiveFactor": [0.1, 0.2, 0.3],
+            "emissiveTexture": { "index": 0 }
+        }],
+        "textures": [{ "source": 0 }],
+        "images": [{ "uri": "albedo.png" }],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2" },
+            { "bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC4" }
+        ],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": normals_offset, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": uv_offset, "byteLength": 24 },
+            { "buffer": 0, "byteOffset": tangent_offset, "byteLength": 48 }
+        ],
+        "buffers": [{ "byteLength": bin.len() }]
+    });
+    (document, bin)
+}
+
 fn parse_json(document: &Value) -> Result<Model, ModelError> {
     parse(&serde_json::to_vec(document).unwrap(), &mut no_loader)
 }
@@ -168,6 +227,203 @@ fn glb_cube_bakes_node_translation() {
     assert_eq!(mesh.triangles.len(), 12);
     assert_eq!(mesh.bounds(), Some(([0.5, 1.5, 2.5], [1.5, 2.5, 3.5])));
     assert_outward(mesh);
+}
+
+#[test]
+fn gltf_render_attributes_and_material_assignments_survive_import() {
+    let (document, bin) = triangle_with_render_data();
+    let model = parse_glb(&document, &bin).unwrap();
+    let mesh = model.mesh("Triangle").unwrap();
+
+    assert_eq!(
+        mesh.positions,
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    );
+    assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+    assert_eq!(mesh.render_primitives.len(), 1);
+    let primitive = &mesh.render_primitives[0];
+    assert_eq!(primitive.indices, vec![0, 1, 2]);
+    assert_eq!(primitive.normals, vec![[0.0, 0.0, 1.0]; 3]);
+    assert_eq!(
+        primitive.tex_coords_0,
+        Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    );
+    assert_eq!(primitive.tangents, Some(vec![[1.0, 0.0, 0.0, 1.0]; 3]));
+    assert_eq!(
+        primitive.material,
+        Some(flex_model::Material {
+            base_color_factor: [0.2, 0.3, 0.4, 1.0],
+            metallic_factor: 0.25,
+            roughness_factor: 0.6,
+            emissive_factor: [0.1, 0.2, 0.3],
+            base_color_texture: Some(flex_model::TextureReference {
+                index: 0,
+                tex_coord: 0
+            }),
+            metallic_roughness_texture: Some(flex_model::TextureReference {
+                index: 0,
+                tex_coord: 0
+            }),
+            normal_texture: Some(flex_model::NormalTextureReference {
+                index: 0,
+                tex_coord: 0,
+                scale: 0.8
+            }),
+            occlusion_texture: Some(flex_model::OcclusionTextureReference {
+                index: 0,
+                tex_coord: 0,
+                strength: 0.7
+            }),
+            emissive_texture: Some(flex_model::TextureReference {
+                index: 0,
+                tex_coord: 0
+            }),
+        })
+    );
+}
+
+#[test]
+fn missing_normals_and_tangents_are_generated_for_render_primitives() {
+    let (mut document, bin) = triangle_with_render_data();
+    document["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("NORMAL");
+    document["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TANGENT");
+    let model = parse_glb(&document, &bin).unwrap();
+    let primitive = &model.meshes[0].render_primitives[0];
+
+    assert_eq!(primitive.normals, vec![[0.0, 0.0, 1.0]; 3]);
+    assert_eq!(primitive.tangents, Some(vec![[1.0, 0.0, 0.0, 1.0]; 3]));
+    assert_eq!(
+        primitive.tex_coords_0,
+        Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    );
+}
+
+#[test]
+fn node_transform_uses_inverse_transpose_for_normals_and_reorthogonalizes_tangents() {
+    let (mut document, mut bin) = triangle_with_render_data();
+    document["nodes"][0]["scale"] = json!([2.0, 1.0, 1.0]);
+    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+    for vertex in 0..3 {
+        for (component, value) in [diagonal, diagonal, 0.0].into_iter().enumerate() {
+            let offset = 36 + vertex * 12 + component * 4;
+            bin[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    let model = parse_glb(&document, &bin).unwrap();
+    let primitive = &model.meshes[0].render_primitives[0];
+    assert_close(
+        primitive.normals[0],
+        [1.0 / 5.0_f32.sqrt(), 2.0 / 5.0_f32.sqrt(), 0.0],
+    );
+    let tangent = primitive.tangents.as_ref().unwrap()[0];
+    assert!((tangent[0] - 2.0 / 5.0_f32.sqrt()).abs() < 1e-5);
+    assert!((tangent[1] + 1.0 / 5.0_f32.sqrt()).abs() < 1e-5);
+    assert_eq!(tangent[3], 1.0);
+}
+
+#[test]
+fn primitive_material_boundaries_and_gltf_defaults_are_preserved() {
+    let (mut document, bin) = triangle_with_render_data();
+    document["materials"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({}));
+    let mut second = document["meshes"][0]["primitives"][0].clone();
+    second["material"] = json!(1);
+    document["meshes"][0]["primitives"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+
+    let model = parse_glb(&document, &bin).unwrap();
+    let mesh = &model.meshes[0];
+    assert_eq!(mesh.triangles.len(), 2);
+    assert_eq!(mesh.render_primitives.len(), 2);
+    let material = mesh.render_primitives[1].material.as_ref().unwrap();
+    assert_eq!(material.base_color_factor, [1.0; 4]);
+    assert_eq!(material.metallic_factor, 1.0);
+    assert_eq!(material.roughness_factor, 1.0);
+    assert_eq!(material.emissive_factor, [0.0; 3]);
+    assert_eq!(mesh.render_primitives[0].indices, [0, 1, 2]);
+    assert_eq!(mesh.render_primitives[1].indices, [3, 4, 5]);
+}
+
+#[test]
+fn merging_node_instances_offsets_each_render_primitive() {
+    let (mut document, bin) = triangle_with_render_data();
+    document["nodes"] = json!([{ "name": "First", "mesh": 0 }, { "name": "Second", "mesh": 0 }]);
+    document["scenes"][0]["nodes"] = json!([0, 1]);
+    let model = parse_glb(&document, &bin).unwrap();
+    let merged = model.merged("combined").unwrap();
+
+    assert_eq!(merged.triangles, [[0, 1, 2], [3, 4, 5]]);
+    assert_eq!(merged.render_primitives.len(), 2);
+    assert_eq!(merged.render_primitives[0].indices, [0, 1, 2]);
+    assert_eq!(merged.render_primitives[1].indices, [3, 4, 5]);
+    assert_eq!(
+        merged.render_primitives[0].material,
+        merged.render_primitives[1].material
+    );
+}
+
+#[test]
+fn invalid_material_texture_references_are_rejected() {
+    let (mut document, bin) = triangle_with_render_data();
+    document["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"] = json!(3);
+    let error = parse_glb(&document, &bin).unwrap_err();
+    assert!(
+        matches!(error, ModelError::InvalidData(message) if message.contains("texture 3 out of range"))
+    );
+}
+
+#[test]
+fn normalized_glb_attributes_are_decoded_and_non_opaque_materials_are_rejected() {
+    let mut bin = f32_bytes(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+    bin.extend([127_i8, 0, 0, 127, 0, 0, 127, 0, 0].map(|value| value as u8));
+    bin.extend([0_u8, 0, 255, 0, 0, 255]);
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [{
+            "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+            "material": 0
+        }]}],
+        "materials": [{ "alphaMode": "OPAQUE" }],
+        "textures": [],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 1, "componentType": 5120, "normalized": true, "count": 3, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5121, "normalized": true, "count": 3, "type": "VEC2" }
+        ],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": 36, "byteLength": 9 },
+            { "buffer": 0, "byteOffset": 45, "byteLength": 6 }
+        ],
+        "buffers": [{ "byteLength": bin.len() }]
+    });
+    let model = parse_glb(&document, &bin).unwrap();
+    let primitive = &model.meshes[0].render_primitives[0];
+    assert_eq!(primitive.normals, vec![[1.0, 0.0, 0.0]; 3]);
+    assert_eq!(
+        primitive.tex_coords_0,
+        Some(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    );
+
+    let (mut unsupported, bin) = triangle_with_render_data();
+    unsupported["materials"][0]["alphaMode"] = json!("BLEND");
+    assert!(matches!(
+        parse_glb(&unsupported, &bin),
+        Err(ModelError::Unsupported(message)) if message.contains("alphaMode BLEND")
+    ));
 }
 
 #[test]
