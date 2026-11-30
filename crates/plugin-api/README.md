@@ -3,7 +3,8 @@
 Sistema de plugins nativo (AG-30). Define el trait `Plugin`, el manifiesto
 con capacidades declaradas y `PluginHost`, que valida el registro, aplica el
 ciclo de vida y envía comandos a la física validada. Headless: depende solo de
-`flex-physics`. Decisión y límites en
+`flex-physics` y `serde_json`, sin depender del servidor MCP ni de la ventana.
+Decisión y límites en
 [`docs/adr/0006-plugins-nativos.md`](../../docs/adr/0006-plugins-nativos.md).
 
 ## Uso
@@ -59,6 +60,48 @@ hooks en frames, paso manual y `sim_step` live; mantiene los IDs del inspector
 y el límite de 64 cajas. El flag `--plugin-demo-gravity` activa el ejemplo en
 el proceso que posee la simulación. El estado de plugins no se guarda en las
 grabaciones del inspector y sobrevive a reset y cambios de escena.
+
+## Herramientas MCP de plugins (AG-34)
+
+`Plugin::mcp_tools` devuelve las definiciones iniciales tras `init`. El nombre
+de cada `PluginTool` es un único segmento `[a-z][a-z0-9-]*`, sin guion final;
+el host añade `plugin.<nombre-del-plugin>.`, por ejemplo
+`plugin.examples.tools.read-gravity`. Cada plugin solo controla sus propias
+definiciones, sin ocultar ni sustituir herramientas incorporadas. El registro
+de plugins sigue siendo estático: no carga bibliotecas en ejecución.
+
+Para cambiar su catálogo, el plugin modifica su estado y llama a
+`ctx.tools_changed()` desde `on_step` o `call_mcp_tool`; el host vuelve a
+consultar y validar `mcp_tools`. Una declaración inválida o un pánico retira
+todas las herramientas de ese plugin y lo marca `Faulted`; un fallo durante
+`on_step` o el cierre también las retira. Cambios idénticos no modifican el
+catálogo. Una devolución de error recuperable en `call_mcp_tool` también
+actualiza el catálogo si se marcó el cambio: el estado interno nativo no se
+revierte.
+
+`call_mcp_tool` recibe el nombre local, argumentos JSON y un `ToolContext`.
+Solo puede leer mediante `WorldView` o solicitar comandos con `submit` y las
+capacidades declaradas. El host descarta la cola si falla el callback o su
+resultado no es válido; en caso contrario aplica hasta 64 comandos validados,
+en orden, sin avanzar física. Si se rechaza un comando, se detiene la cola:
+los anteriores permanecen aplicados y el error informa de su número. En
+`flex-mcp`, `AddBox` respeta además el máximo headless de 1.000 cajas.
+Errores de argumentos, capacidad y presupuesto no marcan el plugin como
+fallido; `PluginError::Failed` y los pánicos sí.
+
+Límites: 16 herramientas por plugin y 128 por host; nombre local de hasta 56
+bytes (128 con el espacio de nombres) y descripción de 1–1.024 bytes UTF-8.
+El esquema ocupa hasta 8.192 bytes; los argumentos y el resultado, hasta
+65.536 bytes cada uno, medidos como JSON compacto. El esquema debe ser un
+objeto con `"type": "object"`; el host no valida el resto del JSON Schema: cada
+implementación debe comprobar sus argumentos y devolver
+`PluginError::InvalidArguments` al rechazarlos. Los argumentos omitidos o
+`null` se convierten en `{}`; el resultado debe ser un objeto.
+Son límites del contrato del host, no límites de CPU/memoria para código
+nativo. El ejemplo ejecutable y las notificaciones están documentados en
+[`crates/agent/README.md`](../agent/README.md#herramientas-mcp-dinámicas).
+La guía de autoría está en
+[`flex-plugin-tools`](../../.github/skills/flex-plugin-tools/SKILL.md).
 
 ## Ejemplo y validación
 

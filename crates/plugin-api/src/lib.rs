@@ -5,16 +5,23 @@
 //! See `docs/adr/0006-plugins-nativos.md`.
 
 mod host;
+mod mcp;
 
 pub use host::{
     CommandOutcome, Fault, Hook, HostError, PluginHost, PluginId, PluginInfo, PluginState,
     StepReport,
+};
+pub use mcp::{
+    MAX_PLUGIN_TOOL_DESCRIPTION_BYTES, MAX_PLUGIN_TOOL_IO_BYTES, MAX_PLUGIN_TOOL_NAME_LEN,
+    MAX_PLUGIN_TOOL_SCHEMA_BYTES, MAX_PLUGIN_TOOLS, MAX_PLUGIN_TOOLS_PER_PLUGIN, PluginTool,
+    PluginToolCallError, ToolContext, qualified_tool_name,
 };
 
 use flex_physics::{
     AxisLocks, BoxId, BoxProperties, BoxSpec, BoxState, DebugContact, Diagnostics, FloorState,
     PhysicsError, Simulation,
 };
+use serde_json::Value;
 
 /// Version of this contract. A manifest declaring another value is rejected.
 pub const API_VERSION: u32 = 1;
@@ -173,6 +180,12 @@ pub enum PluginError {
     CapabilityDenied(Capability),
     CommandBudgetExceeded,
     UnknownBox,
+    /// Invalid arguments supplied to an MCP tool; the plugin remains active.
+    InvalidArguments(String),
+    /// Invalid metadata supplied when publishing MCP tools.
+    InvalidToolDefinition(String),
+    /// An MCP tool catalog exceeds a host limit.
+    ToolLimitExceeded(String),
     /// Plugin-defined failure; the host faults the plugin.
     Failed(String),
 }
@@ -183,6 +196,9 @@ impl PluginError {
             Self::CapabilityDenied(_) => "capability_denied",
             Self::CommandBudgetExceeded => "command_budget_exceeded",
             Self::UnknownBox => "unknown_box",
+            Self::InvalidArguments(_) => "invalid_arguments",
+            Self::InvalidToolDefinition(_) => "invalid_tool_definition",
+            Self::ToolLimitExceeded(_) => "limit_exceeded",
             Self::Failed(_) => "plugin_failed",
         }
     }
@@ -270,6 +286,7 @@ pub struct StepContext<'a> {
     world: WorldView<'a>,
     tick: u64,
     commands: Vec<PluginCommand>,
+    tools_changed: bool,
 }
 
 impl<'a> StepContext<'a> {
@@ -285,19 +302,33 @@ impl<'a> StepContext<'a> {
     /// Queues a command for the boundary after all hooks of this tick ran.
     /// Commands of a plugin whose hook fails or panics are discarded.
     pub fn submit(&mut self, command: PluginCommand) -> Result<(), PluginError> {
-        self.world.require(command.required_capability())?;
-        if self.commands.len() >= MAX_COMMANDS_PER_STEP {
-            return Err(PluginError::CommandBudgetExceeded);
-        }
-        self.commands.push(command);
-        Ok(())
+        queue_command(&self.world, &mut self.commands, command)
     }
+
+    /// Re-evaluates this plugin's MCP tool catalog after the hook succeeds.
+    pub fn tools_changed(&mut self) {
+        self.tools_changed = true;
+    }
+}
+
+fn queue_command(
+    world: &WorldView<'_>,
+    commands: &mut Vec<PluginCommand>,
+    command: PluginCommand,
+) -> Result<(), PluginError> {
+    world.require(command.required_capability())?;
+    if commands.len() >= MAX_COMMANDS_PER_STEP {
+        return Err(PluginError::CommandBudgetExceeded);
+    }
+    commands.push(command);
+    Ok(())
 }
 
 /// Registration trait. Lifecycle: `manifest` (once, at registration) →
 /// `init` (once, at host start) → `on_step` (once per fixed step) →
-/// `shutdown` (once). A hook that returns an error or panics faults the
-/// plugin, which then receives no further calls.
+/// `shutdown` (once). Lifecycle and catalog failures fault the plugin.
+/// Tool-call input and capability errors are recoverable; `Failed` and panics
+/// fault the plugin, which then receives no further calls.
 pub trait Plugin {
     fn manifest(&self) -> PluginManifest;
 
@@ -306,6 +337,24 @@ pub trait Plugin {
     }
 
     fn on_step(&mut self, ctx: &mut StepContext<'_>) -> Result<(), PluginError>;
+
+    /// Returns local MCP tool names and metadata. Called after initialization
+    /// and when a hook explicitly marks the catalog as changed.
+    fn mcp_tools(&self) -> Result<Vec<PluginTool>, PluginError> {
+        Ok(Vec::new())
+    }
+
+    /// Executes one previously registered local tool name.
+    fn call_mcp_tool(
+        &mut self,
+        _name: &str,
+        _arguments: Value,
+        _ctx: &mut ToolContext<'_>,
+    ) -> Result<Value, PluginError> {
+        Err(PluginError::Failed(
+            "plugin does not implement MCP tool dispatch".into(),
+        ))
+    }
 
     fn shutdown(&mut self) {}
 }

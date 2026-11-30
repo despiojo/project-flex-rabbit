@@ -38,10 +38,10 @@ headless de 1.000 cajas.
 reciben más hooks. Los fallos de inicialización impiden crear el servidor;
 los de cierre explícito se devuelven al integrador y el binario los informa
 en stderr. `sim_record` y `sim_replay` devuelven `plugins_incompatible` con
-plugins activos: no registran estado interno ni comandos de plugins y no
+el host de plugins habilitado: no registran estado interno ni comandos y no
 serían reproducibles. `sim_evaluate` sigue ejecutándose aisladamente, sin
-plugins. No hay carga dinámica ni herramientas MCP aportadas por plugins; el
-código nativo no está aislado y puede realizar E/S o bloquear el proceso.
+plugins. No hay carga dinámica de bibliotecas: el código nativo no está
+aislado y puede realizar E/S o bloquear el proceso.
 
 La aplicación gráfica también admite `--plugin-demo-gravity`, incluida su
 combinación con `--agent-pipe`. El proxy `flex-mcp` usa solo `--agent-pipe`:
@@ -52,12 +52,57 @@ inspector y stderr. Durante `frame_record`, los eventos se agregan entre los
 fragmentos de cada llamada. Reset y cambios de escena conservan estado y ticks
 del plugin; las grabaciones de parámetros del inspector no capturan ese estado.
 
+## Herramientas MCP dinámicas
+
+Un plugin enlazado puede aportar herramientas propias mediante `mcp_tools` y
+`call_mcp_tool`; el host las publica como `plugin.<plugin>.<herramienta>`.
+Las herramientas incorporadas y el modo sin plugins no cambian. Solo `flex-mcp` headless las publica; la aplicación gráfica no. Tras un
+cambio de catálogo, `flex-mcp` envía una notificación JSON-RPC sin `id`:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}
+```
+
+Se envía después de la respuesta que causó el cambio y solo tras recibir
+`notifications/initialized`. Varios cambios en una llamada se agrupan en
+una notificación; el cliente vuelve a consultar `tools/list`. Una caída del
+plugin y `shutdown_plugins` retiran sus herramientas. Los integradores que
+usan `Server` directamente deben consumir `take_notification()` después de
+cada mensaje o llamada; como máximo hay una notificación pendiente.
+
+Demostración headless, independiente de la de gravedad:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\agent\Cargo.toml --bin flex-mcp -- --plugin-demo-tools
+```
+
+Tras `initialize` y `notifications/initialized`, llamar a
+`plugin.examples.tools.toggle-read` con `{"enabled":true}` registra
+`plugin.examples.tools.read-gravity` y genera la notificación; con `false`
+la retira. `plugin.examples.tools.set-gravity` recibe
+`{"gravity":[0,-4,0]}` y aplica un comando validado sin avanzar el reloj.
+`read-gravity` usa la capacidad de lectura declarada.
+
+Las capacidades y límites, incluida la obligación del plugin de validar los
+argumentos contra su esquema, se describen en
+[`crates/plugin-api/README.md`](../plugin-api/README.md#herramientas-mcp-de-plugins-ag-34).
+Los fallos del callback descartan sus comandos; si la física rechaza un
+comando después de aplicar otros, el resultado es un error con
+`data.command` y `data.applied_commands`, sin revertir los anteriores.
+Los errores propios incluyen `capability_denied`, `command_budget_exceeded`,
+`invalid_tool_output`, `invalid_tool_definition`, `plugin_failed` y
+`plugin_panicked`; un nombre retirado devuelve el error JSON-RPC habitual
+de herramienta desconocida.
+Los límites no convierten los plugins nativos en un sandbox.
+
 ## Protocolo
 
 Implementa `initialize` (revisiones 2025-06-18, 2025-03-26 y 2024-11-05),
 `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`,
-`resources/templates/list`, `prompts/list` y `prompts/get`. No admite lotes,
-suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
+`resources/templates/list`, `prompts/list` y `prompts/get`. No admite lotes ni
+suscripciones. Solo el modo headless con plugins anuncia
+`tools.listChanged: true` y emite cambios de catálogo; el servidor
+predeterminado y live anuncian `false`. Recursos y prompts anuncian
 `listChanged: false`; recursos también `subscribe: false`.
 
 | Herramienta | Efecto |

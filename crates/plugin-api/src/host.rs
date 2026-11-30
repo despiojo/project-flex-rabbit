@@ -2,10 +2,13 @@ use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flex_physics::{BoxId, PhysicsError, Simulation};
+use serde_json::{Value, json};
 
 use crate::{
-    API_VERSION, Capabilities, MAX_PLUGINS, Plugin, PluginCommand, PluginError, StepContext,
+    API_VERSION, Capabilities, MAX_PLUGIN_TOOL_IO_BYTES, MAX_PLUGIN_TOOLS, MAX_PLUGINS, Plugin,
+    PluginCommand, PluginError, PluginTool, PluginToolCallError, StepContext, ToolContext,
     WorldView, is_valid_name,
+    mcp::{json_fits, validate_tools},
 };
 
 /// Dense registration index within one host.
@@ -23,6 +26,8 @@ pub enum Hook {
     Manifest,
     Init,
     Step,
+    ToolRegistration,
+    ToolCall,
     Shutdown,
 }
 
@@ -36,6 +41,10 @@ impl Fault {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Panicked { .. } => "plugin_panicked",
+            Self::Failed {
+                hook: Hook::ToolRegistration,
+                error,
+            } => error.code(),
             Self::Failed { .. } => "plugin_failed",
         }
     }
@@ -116,6 +125,7 @@ struct Slot {
     capabilities: Capabilities,
     plugin: Box<dyn Plugin>,
     state: PluginState,
+    tools: Vec<PluginTool>,
 }
 
 /// Owns plugins, enforces capabilities and drives the lifecycle. The host
@@ -125,6 +135,7 @@ pub struct PluginHost {
     slots: Vec<Slot>,
     phase: Phase,
     tick: u64,
+    tools_revision: u64,
 }
 
 impl Default for PluginHost {
@@ -152,12 +163,31 @@ fn guarded<T>(hook: Hook, f: impl FnOnce() -> Result<T, PluginError>) -> Result<
     }
 }
 
+fn refresh_tools(slot: &mut Slot, available: usize) -> Result<bool, Fault> {
+    let tools = guarded(Hook::ToolRegistration, || slot.plugin.mcp_tools())?;
+    validate_tools(&tools, available).map_err(|error| Fault::Failed {
+        hook: Hook::ToolRegistration,
+        error,
+    })?;
+    let changed = slot.tools != tools;
+    slot.tools = tools;
+    Ok(changed)
+}
+
+fn fault_slot(slot: &mut Slot, fault: Fault) -> bool {
+    let changed = !slot.tools.is_empty();
+    slot.tools.clear();
+    slot.state = PluginState::Faulted(fault);
+    changed
+}
+
 impl PluginHost {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
             phase: Phase::Registering,
             tick: 0,
+            tools_revision: 0,
         }
     }
 
@@ -188,6 +218,7 @@ impl PluginHost {
             capabilities: manifest.capabilities,
             plugin,
             state: PluginState::Registered,
+            tools: Vec::new(),
         });
         Ok(PluginId(self.slots.len() - 1))
     }
@@ -199,16 +230,27 @@ impl PluginHost {
         }
         self.phase = Phase::Running;
         let mut faults = Vec::new();
+        let mut tools_count = 0;
+        let mut tools_changed = false;
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let world = WorldView::new(sim, slot.capabilities);
             let plugin = &mut slot.plugin;
-            slot.state = match guarded(Hook::Init, || plugin.init(&world)) {
-                Ok(()) => PluginState::Active,
+            let result = guarded(Hook::Init, || plugin.init(&world));
+            let result = result.and_then(|()| refresh_tools(slot, MAX_PLUGIN_TOOLS - tools_count));
+            slot.state = match result {
+                Ok(changed) => {
+                    tools_changed |= changed;
+                    tools_count += slot.tools.len();
+                    PluginState::Active
+                }
                 Err(fault) => {
                     faults.push((PluginId(index), fault.clone()));
                     PluginState::Faulted(fault)
                 }
             };
+        }
+        if tools_changed {
+            self.tools_revision = self.tools_revision.wrapping_add(1);
         }
         Ok(faults)
     }
@@ -243,6 +285,8 @@ impl PluginHost {
         };
         let mut limited = Vec::new();
         let mut batches = Vec::new();
+        let mut tools_count: usize = self.slots.iter().map(|slot| slot.tools.len()).sum();
+        let mut tools_changed = false;
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if slot.state != PluginState::Active {
                 continue;
@@ -251,15 +295,37 @@ impl PluginHost {
                 world: WorldView::new(sim, slot.capabilities),
                 tick: self.tick,
                 commands: Vec::new(),
+                tools_changed: false,
             };
             let plugin = &mut slot.plugin;
             match guarded(Hook::Step, || plugin.on_step(&mut ctx)) {
-                Ok(()) => batches.push((PluginId(index), ctx.commands)),
+                Ok(()) => {
+                    if ctx.tools_changed {
+                        let previous = slot.tools.len();
+                        match refresh_tools(slot, MAX_PLUGIN_TOOLS - tools_count + previous) {
+                            Ok(changed) => {
+                                tools_changed |= changed;
+                                tools_count = tools_count - previous + slot.tools.len();
+                            }
+                            Err(fault) => {
+                                tools_count -= previous;
+                                tools_changed |= fault_slot(slot, fault.clone());
+                                report.faults.push((PluginId(index), fault));
+                                continue;
+                            }
+                        }
+                    }
+                    batches.push((PluginId(index), ctx.commands));
+                }
                 Err(fault) => {
                     report.faults.push((PluginId(index), fault.clone()));
-                    slot.state = PluginState::Faulted(fault);
+                    tools_count -= slot.tools.len();
+                    tools_changed |= fault_slot(slot, fault);
                 }
             }
+        }
+        if tools_changed {
+            self.tools_revision = self.tools_revision.wrapping_add(1);
         }
         self.tick += 1;
         for (plugin, commands) in batches {
@@ -291,6 +357,140 @@ impl PluginHost {
         Ok(report)
     }
 
+    /// Currently active tool definitions, in plugin and declaration order.
+    pub fn tools(&self) -> impl Iterator<Item = (&str, &PluginTool)> {
+        self.slots
+            .iter()
+            .filter(|slot| slot.state == PluginState::Active)
+            .flat_map(|slot| {
+                slot.tools
+                    .iter()
+                    .map(move |tool| (slot.name.as_str(), tool))
+            })
+    }
+
+    /// Changes only when the visible tool catalog changes.
+    pub fn tools_revision(&self) -> u64 {
+        self.tools_revision
+    }
+
+    fn tool_slot(&self, name: &str) -> Option<(usize, usize)> {
+        let (plugin, local) = name.strip_prefix("plugin.")?.rsplit_once('.')?;
+        self.slots.iter().enumerate().find_map(|(index, slot)| {
+            if slot.name != plugin || slot.state != PluginState::Active {
+                return None;
+            }
+            slot.tools
+                .iter()
+                .position(|tool| tool.name == local)
+                .map(|tool| (index, tool))
+        })
+    }
+
+    pub fn has_tool(&self, name: &str) -> bool {
+        self.tool_slot(name).is_some()
+    }
+
+    /// Calls one active, namespaced tool. Commands are validated and applied
+    /// after a successful callback, without advancing physics.
+    pub fn call_mcp_tool(
+        &mut self,
+        sim: &mut Simulation,
+        name: &str,
+        arguments: Value,
+        max_boxes: usize,
+    ) -> Result<Value, PluginToolCallError> {
+        if self.phase != Phase::Running {
+            return Err(PluginToolCallError::InvalidPhase);
+        }
+        let (index, tool_index) = self
+            .tool_slot(name)
+            .ok_or(PluginToolCallError::UnknownTool)?;
+        let arguments = if arguments.is_null() {
+            json!({})
+        } else {
+            arguments
+        };
+        if !arguments.is_object() {
+            return Err(PluginToolCallError::InvalidArguments(
+                "tool arguments must be a JSON object".into(),
+            ));
+        }
+        if !json_fits(&arguments, MAX_PLUGIN_TOOL_IO_BYTES) {
+            return Err(PluginToolCallError::LimitExceeded("tool arguments"));
+        }
+        let tools_count: usize = self.slots.iter().map(|slot| slot.tools.len()).sum();
+        let mut catalog_changed = false;
+        let result = (|| {
+            let (output, commands) = {
+                let slot = &mut self.slots[index];
+                let local_name = slot.tools[tool_index].name.clone();
+                let mut ctx = ToolContext {
+                    world: WorldView::new(sim, slot.capabilities),
+                    commands: Vec::new(),
+                    tools_changed: false,
+                };
+                let outcome = guarded(Hook::ToolCall, || {
+                    slot.plugin.call_mcp_tool(&local_name, arguments, &mut ctx)
+                });
+                if matches!(
+                    &outcome,
+                    Err(Fault::Panicked { .. })
+                        | Err(Fault::Failed {
+                            error: PluginError::Failed(_),
+                            ..
+                        })
+                ) {
+                    let fault = outcome.unwrap_err();
+                    catalog_changed |= fault_slot(slot, fault.clone());
+                    return Err(PluginToolCallError::Fault(fault));
+                }
+                if ctx.tools_changed {
+                    let previous = slot.tools.len();
+                    match refresh_tools(slot, MAX_PLUGIN_TOOLS - tools_count + previous) {
+                        Ok(changed) => catalog_changed |= changed,
+                        Err(fault) => {
+                            catalog_changed |= fault_slot(slot, fault.clone());
+                            return Err(PluginToolCallError::Fault(fault));
+                        }
+                    }
+                }
+                let output = match outcome {
+                    Ok(output) => output,
+                    Err(Fault::Failed { error, .. }) => {
+                        return Err(PluginToolCallError::Plugin(error));
+                    }
+                    Err(Fault::Panicked { .. }) => unreachable!("panic handled above"),
+                };
+                if !output.is_object() {
+                    return Err(PluginToolCallError::InvalidOutput);
+                }
+                if !json_fits(&output, MAX_PLUGIN_TOOL_IO_BYTES) {
+                    return Err(PluginToolCallError::LimitExceeded("tool output"));
+                }
+                (output, ctx.commands)
+            };
+            for (applied, command) in commands.into_iter().enumerate() {
+                if matches!(command, PluginCommand::AddBox(_)) && sim.box_ids().count() >= max_boxes
+                {
+                    return Err(PluginToolCallError::BoxLimit { applied });
+                }
+                if let Err(error) = apply(sim, &command) {
+                    return Err(PluginToolCallError::CommandRejected {
+                        command: command.code(),
+                        applied,
+                        error,
+                    });
+                }
+            }
+            Ok(output)
+        })();
+        if catalog_changed {
+            self.tools_revision = self.tools_revision.wrapping_add(1);
+        }
+        result
+    }
+
     /// Calls `shutdown` on active plugins in reverse registration order.
     /// Registered-but-never-started plugins are stopped without calls.
     pub fn shutdown(&mut self) -> Result<Vec<(PluginId, Fault)>, HostError> {
@@ -299,7 +499,10 @@ impl PluginHost {
         }
         self.phase = Phase::ShutDown;
         let mut faults = Vec::new();
+        let mut tools_changed = false;
         for (index, slot) in self.slots.iter_mut().enumerate().rev() {
+            tools_changed |= !slot.tools.is_empty();
+            slot.tools.clear();
             match slot.state {
                 PluginState::Active => {
                     let plugin = &mut slot.plugin;
@@ -317,6 +520,9 @@ impl PluginHost {
                 PluginState::Registered => slot.state = PluginState::Stopped,
                 _ => {}
             }
+        }
+        if tools_changed {
+            self.tools_revision = self.tools_revision.wrapping_add(1);
         }
         Ok(faults)
     }
