@@ -1,0 +1,20 @@
+[package]
+name = "flex-plugin-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+flex-physics = { path = "../physics" }
+flex-plugin-api = { path = "../plugin-api" }
+wasmi = { version = "=2.0.4", default-features = false, features = [
+    "std",
+    "validate",
+    "stable",
+    "auto-dispatch",
+] }
+
+[dev-dependencies]
+wat = "=1.263.0"
