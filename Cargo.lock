@@ -575,6 +575,7 @@ version = "0.1.0"
 dependencies = [
  "flex-physics",
  "flex-plugin-api",
+ "flex-plugin-wasm",
  "flex-scene",
  "serde",
  "serde_json",

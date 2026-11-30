@@ -23,40 +23,19 @@ fn balance_damper_demo() -> balance_damper::BalanceDamper {
 
 /// Opt-in `--plugin-wasm` (AG-31): loads one sandboxed module into the same
 /// `PluginHost` as native plugins. `allowed` is the explicit capability
-/// allowlist; the file is size-checked before reading.
+/// allowlist; the file is size-checked before reading. `flex-mcp` shares the
+/// same loader.
 fn load_wasm_plugin(
     path: &std::path::Path,
     allowed: flex_plugin_api::Capabilities,
     fuel: Option<u64>,
 ) -> Result<flex_plugin_wasm::WasmPlugin, String> {
-    let mut limits = flex_plugin_wasm::SandboxLimits::default();
-    if let Some(fuel) = fuel {
-        limits.fuel_per_call = fuel;
-    }
     let display = path.display();
-    let size = std::fs::metadata(path)
-        .map_err(|error| format!("--plugin-wasm {display}: {error}"))?
-        .len();
-    if size > limits.max_module_bytes as u64 {
-        return Err(format!(
-            "--plugin-wasm {display}: module_too_large ({size} > {} bytes)",
-            limits.max_module_bytes
-        ));
-    }
-    let bytes = std::fs::read(path).map_err(|error| format!("--plugin-wasm {display}: {error}"))?;
-    let plugin = flex_plugin_wasm::WasmPlugin::load(&bytes, limits, allowed)
-        .map_err(|error| format!("--plugin-wasm {display}: {}: {error:?}", error.code()))?;
-    let capabilities: Vec<_> = flex_plugin_api::Plugin::manifest(&plugin)
-        .capabilities
-        .iter()
-        .map(|capability| capability.code())
-        .collect();
+    let plugin = flex_agent::wasm::load_wasm_plugin(path, allowed, fuel)
+        .map_err(|error| format!("--plugin-wasm {display}: {error}"))?;
     eprintln!(
-        "Plugin WASM activado: {} ({}; capacidades [{}]; fuel {} por llamada)",
-        flex_plugin_api::Plugin::manifest(&plugin).name,
-        display,
-        capabilities.join(", "),
-        limits.fuel_per_call
+        "Plugin WASM activado: {} ({display})",
+        flex_agent::wasm::describe(&plugin, fuel)
     );
     Ok(plugin)
 }

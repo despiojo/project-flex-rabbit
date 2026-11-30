@@ -32,28 +32,16 @@ pub struct Options {
     pub start_paused: bool,
 }
 
-/// Upper bound of `--plugin-wasm` modules per run.
-pub const MAX_WASM_PLUGINS: usize = 8;
+/// Upper bound of `--plugin-wasm` modules per run, shared with `flex-mcp`.
+pub use flex_agent::wasm::MAX_WASM_PLUGINS;
 
 fn parse_capabilities(list: &str) -> Result<flex_plugin_api::Capabilities, String> {
-    let mut set = flex_plugin_api::Capabilities::NONE;
-    for name in list.split(',').map(str::trim) {
-        let capability = flex_plugin_api::Capability::ALL
-            .into_iter()
-            .find(|capability| capability.code() == name)
-            .ok_or_else(|| {
-                let known: Vec<_> = flex_plugin_api::Capability::ALL
-                    .iter()
-                    .map(|capability| capability.code())
-                    .collect();
-                format!(
-                    "--plugin-wasm-allow: capacidad desconocida '{name}'; válidas: {}",
-                    known.join(", ")
-                )
-            })?;
-        set = set.with(capability);
-    }
-    Ok(set)
+    flex_agent::wasm::parse_capabilities(list).map_err(|name| {
+        format!(
+            "--plugin-wasm-allow: capacidad desconocida '{name}'; válidas: {}",
+            flex_agent::wasm::capability_codes()
+        )
+    })
 }
 
 impl Options {
