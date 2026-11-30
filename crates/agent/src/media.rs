@@ -905,7 +905,7 @@ mod tests {
         recorder.push(&frame).unwrap();
         assert_eq!(recorder.status()["pending_steps"], 0);
         assert!(!recorder.advanced(2));
-        let dir = std::env::temp_dir().join(format!("flex-media-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("flex-media-unfilmed-{}", std::process::id()));
         let path = dir.join("unfilmed.png");
         let _ = fs::remove_file(&path);
         let mut tail = Recorder::new(path.clone(), [2, 2], 3, 1.0 / 60.0, 0, &frame).unwrap();
