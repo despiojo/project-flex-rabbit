@@ -27,7 +27,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] Headless scene loading, agent control, recording/replay and candidate evaluation; live capture and measurements are opt-in.
 - [x] TASK-039 combines imported glTF geometry, revolute joints, player control, a bounce platform and a goal in an opt-in showcase; headless tests pass and the live Vulkan route reaches the goal in 236 steps. A 119-frame APNG is retained in `docs\album`.
 - [ ] Complete visual acceptance and validate the updated prototype route live; recording shows the route, but the live outcome was not read.
-- [ ] Finish AG-24 live scene loading and exposure of ragdoll/deformables when integrated; integrate the native plugin host into the graphical application (AG-30). Opt-in headless MCP integration is available.
+- [ ] Finish AG-24 exposure of ragdoll/deformables when integrated; live scene loading has been tested. Integrate the native plugin host into the graphical application (AG-30); opt-in headless MCP integration is available.
 - [ ] Continue the partial ragdoll, deformable, destruction and fluid experiments (TASK-018, 020, 022–024); WASM sandboxing and plugin-provided MCP tools remain pending (AG-31, AG-34).
 - [ ] Extend AG-32 beyond the evaluated opt-in semi-active damping example; active balance and procedural animation remain unimplemented.
 - [x] `flex://catalog/availability` lists all seven examples; a protocol test checks the published list against resource discovery.
@@ -185,17 +185,17 @@ The catalog performs no runtime filesystem access or simulation mutation;
 inspector ScenarioFile configurations are not implicitly imported or converted.
 URI templates, subscriptions and change notifications are not supported.
 Headless protocol tests cover discovery, error contracts, stdio and
-state/recording preservation. The `flex://catalog/availability` text still
-lists the original six examples, although discovery also exposes
-`prototype-level`.
+state/recording preservation. The availability text lists all seven examples.
 
 AG-24 is in progress: the headless `sim_load_scene` tool validates a
 flex-scene v1 document (or built-in example id) with `crates\scene`, reports
 accumulated JSON-Pointer errors as `invalid_scene`, and replaces the
 simulation with the scene's `Scenario` and revolute/spherical `Articulation`.
-Recordings store an `initial_scene` baseline and normalized scene documents;
-live mode rejects the tool with `unsupported_live_tool`. Live loading, ragdoll
-and deformables remain pending.
+Recordings store an `initial_scene` baseline and normalized scene documents.
+Live loading replaces the scene transactionally and was tested with a
+two-body chain; ragdoll and deformables remain pending. A partial failure
+during live frame recording can incorrectly report that physics did not
+advance; its correction is pending.
 
 ### Declarative scene format (AG-20)
 
@@ -232,9 +232,9 @@ No GPU performance or long-run stability claim is made.
 Joints on boxes with the default Z translation lock
 are documented as divergent, not rejected. The previously planned MCP
 publication is implemented: AG-22 publishes the schema and seven built-in
-examples, and AG-24 provides headless
-`sim_load_scene` for documents and examples. Live MCP scene loading, ragdoll,
-and deformable exposure remain outside the completed scope.
+examples, and AG-24 provides headless and live `sim_load_scene` for documents
+and examples. Ragdoll and deformable exposure remain outside the completed
+scope.
 
 ### Scene file loading and hot reload (AG-21)
 

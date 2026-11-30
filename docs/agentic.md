@@ -62,9 +62,9 @@ el centro del jugador y no barre el trayecto entre pasos.
   persona que jugó observó victoria al llegar a la meta; quedan sin confirmar
   las caídas y reinicios en cada nivel, y falta el APNG. Detalles en
   [`crates/scene/README.md`](../crates/scene/README.md#campaña-observación-live--2026-11-30).
-- [ ] Completar carga de escenas live por MCP y exposición de ragdoll y
-  deformables cuando se integren (AG-24); integrar el host de plugins en la
-  aplicación gráfica (AG-30). En `flex-mcp` headless ya existe de forma opt-in.
+- [ ] Exponer ragdoll y deformables cuando se integren (AG-24); integrar el
+  host de plugins en la aplicación gráfica (AG-30). En `flex-mcp` headless ya
+  existe de forma opt-in.
 - [ ] Continuar el experimento aislado de fluidos TASK-024: el intercambio
   manual de impulsos con Rapier se ha medido en 2D, pero el sólido sale del
   recipiente y no hay integración de producción ni captura visual.
@@ -140,7 +140,7 @@ como glTF 2.0 mediante `crates/model`); no admite otros tipos de cuerpo.
 | AG-21 | Recarga en caliente de escenas y parámetros con informe de errores estructurado. | `--scene PATH`, `--watch-scene` opcional, debounce y sustitución transaccional en EventLoop; JSON en stderr/inspector | ✅ |
 | AG-22 | Recursos y prompts MCP: esquemas, ADR, escenarios guardados y plantillas de experimento. | catálogo cerrado `resources/list`/`read`, `prompts/list`/`get`, con `flex://schemas/scene` y los siete ejemplos `flex://scenes/examples/*` | ✅ |
 | AG-23 | Skills de autoría: crear escenario, añadir experimento aislado, registrar resultados e importar assets de Poly Haven. | `flex-scene-authoring`, `flex-experiment-authoring`, `flex-experiment-results`, `flex-polyhaven-import` | ✅ |
-| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | `sim_load_scene` headless (escena con uniones revolute/spherical, record/replay); faltan live, ragdoll y deformables | 🚧 |
+| AG-24 | Joints, ragdoll y deformables expuestos en el protocolo cuando se integren en la escena. | `sim_load_scene` headless y live con uniones revolute/spherical; faltan ragdoll y deformables | 🚧 |
 
 ### Etapa 3 — Extensibilidad: plugins y comportamiento
 
@@ -540,11 +540,16 @@ acepta un documento `flex-scene` v1 o un ejemplo incorporado, lo valida con
 estables; límites 1 MiB, 1.000 cuerpos y 1.000 uniones) y sustituye la
 simulación por su `Scenario` y sus uniones revolute/spherical; `sim_reset`
 las reconstruye. Se integra con record/replay mediante `initial_scene` y
-argumentos normalizados `{"scene": documento}`. Live lo rechaza con
-`unsupported_live_tool` porque la aplicación aún no renueva los IDs del
-inspector para escenas recibidas por MCP. Faltan la carga live, ragdoll y
-deformables en la escena. Contrato y medición de los seis ejemplos (600 pasos,
-sin fallo) en [`crates/agent/README.md`](../crates/agent/README.md).
+argumentos normalizados `{"scene": documento}`. Live sustituye la escena de
+forma transaccional y renueva los IDs del inspector; una prueba Vulkan y una
+grabación validaron una cadena de dos cuerpos. Faltan ragdoll y deformables
+en la escena. Contrato y límites en
+[`crates/agent/README.md`](../crates/agent/README.md).
+
+Durante una grabación live, si falla la captura después de avanzar pasos,
+`window_not_visible` puede afirmar incorrectamente que la física no avanzó.
+El avance parcial y la pérdida del fotograma pendiente están por corregir;
+consulta el estado antes de reintentar.
 
 ### Capturas de hitos (AG-15) — 2026-11-29
 
