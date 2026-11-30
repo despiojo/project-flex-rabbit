@@ -72,6 +72,10 @@ el centro del jugador y no barre el trayecto entre pasos.
 - [ ] Continuar TASK-018/020: un barrido de ganancias del hombro no alcanzó
   el objetivo ni completó la ventana de recuperación en los 27 pares
   ganancia/semilla. Límites y datos en `crates/ragdoll/README.md`.
+- [ ] Continuar TASK-022/023: el control Z reduce la deriva en un impacto
+  concreto, pero no la bloquea; un ensayo de fragmentos unidos rompe una
+  unión con unos 50 mm de penetración de manifold. Detalles y límites en
+  `crates/deformables/README.md`.
 - [x] `flex://catalog/availability` enumera los siete ejemplos; una prueba
   contrasta la lista con los recursos descubiertos.
 - [x] El flujo de CI headless incluye las pruebas propias de `crates/model`.
