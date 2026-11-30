@@ -267,7 +267,19 @@ impl Experiment {
     pub fn measurement(&self) -> &Measurement {
         &self.measurement
     }
+
+    /// Read-only state for visual traces; does not affect the run.
+    pub fn particle_positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.particles.iter().map(|p| p.position)
+    }
+
+    pub fn body_translation(&self) -> Vec3 {
+        self.world.bodies[self.body].translation()
+    }
 }
+
+/// Particle radius, cuboid half extents and the fixed container (MIN, MAX), in metres.
+pub const VIEW: (f32, Vec3, Vec3, Vec3) = (RADIUS, HALF, MIN, MAX);
 
 #[cfg(test)]
 mod tests {

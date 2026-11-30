@@ -14,6 +14,11 @@ const PARTS: [(Vec3, Vec3); 6] = [
     (Vec3::new(0.10, 0.66, 0.0), Vec3::new(0.06, 0.23, 0.06)),
     (Vec3::new(0.40, 1.80, 0.0), Vec3::new(0.23, 0.07, 0.07)),
 ];
+/// Half extents of the six cuboid parts, in `state()` order.
+pub fn part_half_extents() -> impl Iterator<Item = Vec3> {
+    PARTS.into_iter().map(|(_, half)| half)
+}
+
 const SHOULDER: Vec3 = Vec3::new(0.17, 0.15, 0.0);
 const ARM_INNER: Vec3 = Vec3::new(-0.23, 0.0, 0.0);
 const HAND: Vec3 = Vec3::new(0.23, 0.0, 0.0);

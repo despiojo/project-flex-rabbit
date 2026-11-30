@@ -269,9 +269,124 @@ pub fn run_shoulder_sweep() -> Result<(), String> {
     Ok(())
 }
 
+/// Grid of the trace: one column per stiffness, one row per damping.
+const TRACE_COLUMNS: [f32; 3] = [-4.5, 0.0, 4.5];
+const TRACE_ROWS: [f32; 3] = [3.6, 0.9, -1.8];
+const TRACE_COLORS: [[f32; 4]; 3] = [
+    [1.0, 0.5, 0.1, 1.0],
+    [0.25, 0.9, 0.45, 1.0],
+    [0.3, 0.55, 1.0, 1.0],
+];
+pub const TRACE_STEPS: usize = 600;
+
+fn json_number(out: &mut String, value: f32) {
+    let rounded = (value * 10_000.0).round() / 10_000.0;
+    out.push_str(&format!("{}", if rounded == 0.0 { 0.0 } else { rounded }));
+}
+
+fn json_array(out: &mut String, values: &[f32]) {
+    out.push('[');
+    for (i, &value) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        json_number(out, value);
+    }
+    out.push(']');
+}
+
+/// `flex-trace` v1 of the reach-and-recoil schedule of `run_trial` (seed
+/// `SEED`, reach and recoil enabled) for the nine gain pairs: frame `n` is the
+/// state after `n` steps. Only observes the runs; for the opt-in `--trace`
+/// replay of the live application.
+pub fn shoulder_sweep_trace() -> Result<String, String> {
+    let mut runs = Vec::new();
+    for (row, damping) in DAMPINGS.into_iter().enumerate() {
+        for (column, stiffness) in STIFFNESSES.into_iter().enumerate() {
+            let gains = ShoulderGains { stiffness, damping };
+            runs.push((
+                row,
+                column,
+                SpatialExperiment::with_shoulder_gains(SEED, gains, true, true),
+            ));
+        }
+    }
+    let halves: Vec<_> = crate::spatial::part_half_extents().collect();
+    let mut out = String::from(
+        "{\"format\":\"flex-trace\",\"version\":1,\"name\":\"task-018-shoulder-sweep\",\"frames\":[",
+    );
+    for frame in 0..=TRACE_STEPS {
+        if frame > 0 {
+            for (_, _, run) in &mut runs {
+                run.step().map_err(str::to_owned)?;
+            }
+            out.push(',');
+        }
+        out.push_str("\n{\"boxes\":[");
+        let mut first = true;
+        let mut ground = Vec::new();
+        for (row, column, run) in &runs {
+            let (dx, dy) = (TRACE_COLUMNS[*column], TRACE_ROWS[*row]);
+            for (state, half) in run.state().iter().zip(&halves) {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                out.push_str("{\"center\":");
+                json_array(
+                    &mut out,
+                    &[state.position.x + dx, state.position.y + dy, state.position.z],
+                );
+                out.push_str(",\"rotation\":");
+                json_array(&mut out, &state.rotation);
+                out.push_str(",\"half_extents\":");
+                json_array(&mut out, &[half.x, half.y, half.z]);
+                out.push_str(",\"color\":");
+                json_array(&mut out, &TRACE_COLORS[*row]);
+                out.push('}');
+            }
+            ground.push([dx - 1.5, dy, -0.3, dx + 1.5, dy, -0.3]);
+        }
+        out.push_str("],\"lines\":[{\"color\":[0.6,0.6,0.65,1],\"segments\":[");
+        for (i, segment) in ground.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            json_array(&mut out, segment);
+        }
+        out.push_str("]}]}");
+    }
+    out.push_str("\n]}\n");
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweep_trace_matches_the_trial_schedule() {
+        let trace = shoulder_sweep_trace().unwrap();
+        assert!(trace.starts_with("{\"format\":\"flex-trace\",\"version\":1,"));
+        assert_eq!(trace.matches("\n{\"boxes\":").count(), TRACE_STEPS + 1);
+        assert!(!trace.contains("NaN") && !trace.contains("inf"));
+        // The traced run is the trial's reach run: same state after 600 steps.
+        let gains = ShoulderGains {
+            stiffness: 40.0,
+            damping: 8.0,
+        };
+        let mut traced = SpatialExperiment::with_shoulder_gains(SEED, gains, true, true);
+        let mut scheduled = SpatialExperiment::with_shoulder_gains(SEED, gains, true, true);
+        for _ in 0..TRACE_STEPS {
+            traced.step().unwrap();
+        }
+        scheduled.run(180).unwrap();
+        scheduled.run(180).unwrap();
+        for _ in 361..=600 {
+            scheduled.step().unwrap();
+        }
+        assert_eq!(traced.state(), scheduled.state());
+    }
 
     #[test]
     fn gain_sweep_preserves_warmup_and_reset() {
