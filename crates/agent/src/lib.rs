@@ -98,7 +98,7 @@ fn physics_error(error: &PhysicsError) -> ToolError {
         PhysicsError::InvalidJoint => ToolError::new("invalid_joint", "invalid joint state"),
         PhysicsError::InvalidState { .. } => ToolError::new(
             "invalid_state",
-            format!("{error:?}; call sim_reset or sim_create to recover"),
+            format!("{error:?}; call sim_reset, sim_create or sim_load_scene to recover"),
         ),
     }
 }
@@ -370,7 +370,8 @@ impl LoadSceneInput {
     }
 }
 
-fn scene_errors(errors: Vec<flex_scene::SceneError>) -> ToolError {
+/// Reports scene validation or construction errors consistently across hosts.
+pub fn scene_errors(errors: Vec<flex_scene::SceneError>) -> ToolError {
     ToolError {
         code: "invalid_scene",
         message: format!(
@@ -379,6 +380,39 @@ fn scene_errors(errors: Vec<flex_scene::SceneError>) -> ToolError {
         ),
         data: Some(json!({ "errors": errors })),
     }
+}
+
+/// Resolves a live scene without filesystem access and enforces live world limits.
+pub fn resolve_live_scene(
+    arguments: Value,
+) -> Result<(flex_scene::Scene, Option<String>), ToolError> {
+    let input: LoadSceneInput = parse(arguments)?;
+    let (scene, _) = input.resolve()?;
+    if scene.scenario().boxes.len() > MAX_LIVE_BOXES {
+        return Err(ToolError::new(
+            "limit_exceeded",
+            "live mode allows at most 64 boxes",
+        ));
+    }
+    if scene.scenario().platforms.len() > MAX_LIVE_PLATFORMS {
+        return Err(ToolError::new(
+            "limit_exceeded",
+            "live mode allows at most 64 platforms",
+        ));
+    }
+    Ok((scene, input.example))
+}
+
+/// Returns the normal simulation state and the identifiers of a loaded scene.
+pub fn loaded_scene_state(sim: &mut Simulation, scene: &flex_scene::Scene) -> Value {
+    let mut state = SimulationTools { sim }.state(true);
+    state["scene"] = json!({
+        "name": scene.name(),
+        "body_ids": scene.body_ids(),
+        "joint_ids": scene.joint_ids(),
+        "joint_count": scene.articulation().joints.len(),
+    });
+    state
 }
 
 #[derive(Deserialize)]
@@ -526,7 +560,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_load_scene",
-            "description": "Replace the simulation with a flex-scene v1 document (boxes, axis locks, revolute and spherical joints). Provide exactly one of scene (the document, schema flex://schemas/scene) or example (a built-in id from flex://scenes/examples/<id>). Body i of the document becomes box index i. Validation errors return code invalid_scene with data.errors [{code, path (JSON Pointer), message}]; the previous simulation is kept. sim_reset rebuilds the loaded scene; sim_create discards it. Headless only.",
+            "description": "Replace the simulation with a flex-scene v1 document (boxes, axis locks, revolute and spherical joints). Provide exactly one of scene (the document, schema flex://schemas/scene) or example (a built-in id from flex://scenes/examples/<id>). Body i of the document becomes box index i. Validation errors return code invalid_scene with data.errors [{code, path (JSON Pointer), message}]; the previous simulation is kept. sim_reset rebuilds the loaded scene; sim_create discards it. Live preserves pause and refreshes inspector IDs, with at most 64 bodies and 64 platforms.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -918,14 +952,7 @@ impl Server {
     ) -> Result<Value, ToolError> {
         self.sim = scene.build().map_err(|e| scene_errors(vec![e]))?;
         self.scene = Some(document);
-        let mut state = self.state(true);
-        state["scene"] = json!({
-            "name": scene.name(),
-            "body_ids": scene.body_ids(),
-            "joint_ids": scene.joint_ids(),
-            "joint_count": scene.articulation().joints.len(),
-        });
-        Ok(state)
+        Ok(loaded_scene_state(&mut self.sim, scene))
     }
 
     fn record(&mut self, input: RecordInput) -> Result<Value, ToolError> {
@@ -1498,10 +1525,11 @@ pub fn call_live_tool(
             ));
         }
         "sim_load_scene" => {
-            return Err(ToolError::new(
-                "unsupported_live_tool",
-                "sim_load_scene requires headless mode; use the inspector gallery in the live app",
-            ));
+            let (scene, _) = resolve_live_scene(arguments)?;
+            let mut replacement = scene.build().map_err(|error| scene_errors(vec![error]))?;
+            replacement.set_paused(sim.is_paused());
+            *sim = replacement;
+            return Ok(loaded_scene_state(sim, &scene));
         }
         evaluate::EVALUATE_TOOL => {
             return Err(ToolError::new(
@@ -1618,7 +1646,7 @@ pub fn handle_request_with_resources(
             let mut result = initialize_result(&params);
             if live {
                 result["instructions"] = json!(
-                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes and 64 platforms. sim_control sets held player input without stepping. Box indices become obsolete after reset/create. Record/replay, sim_evaluate and sim_load_scene are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics. frame_screenshot writes a new PNG file and frame_record films agent sim_step calls into a new APNG file (milestone evidence; never overwrites)."
+                    "Live graphical application; no headless fallback. Units: metres, seconds, radians. sim_pause before sim_step (1..=60). At most 64 boxes and 64 platforms. sim_load_scene accepts a document or built-in example without loading model files. sim_control sets held player input without stepping. Box indices become obsolete after reset/create/load_scene. Record/replay and sim_evaluate are headless-only. frame_capture (requires sim_pause(true)) reads back the window's color (PNG) and depth (f32, in content[1] JSON) without advancing physics. frame_screenshot writes a new PNG file and frame_record films agent sim_step calls into a new APNG file (milestone evidence; never overwrites)."
                 );
             }
             Ok(result)
@@ -1636,12 +1664,7 @@ pub fn handle_request_with_resources(
                 definitions.retain(|t| {
                     !matches!(
                         t["name"].as_str(),
-                        Some(
-                            "sim_record"
-                                | "sim_replay"
-                                | "sim_load_scene"
-                                | evaluate::EVALUATE_TOOL
-                        )
+                        Some("sim_record" | "sim_replay" | evaluate::EVALUATE_TOOL)
                     )
                 });
                 for tool in definitions.iter_mut() {
@@ -1651,6 +1674,11 @@ pub fn handle_request_with_resources(
                                 json!(MAX_LIVE_BOXES);
                             tool["inputSchema"]["properties"]["platforms"]["maxItems"] =
                                 json!(MAX_LIVE_PLATFORMS);
+                        }
+                        Some("sim_load_scene") => {
+                            tool["inputSchema"]["properties"]["scene"]["description"] = json!(
+                                "flex-scene v1 document; at most 64 bodies, 64 platforms and 1000 joints. The entire IPC request is limited to 1 MiB. Model file references are not loaded."
+                            );
                         }
                         Some("sim_add_box") => {
                             tool["description"] =

@@ -55,7 +55,7 @@ suscripciones ni notificaciones del servidor. Recursos y prompts anuncian
 | Herramienta | Efecto |
 |-------------|--------|
 | `sim_create` | Sustituye la simulación por un escenario nuevo. |
-| `sim_load_scene` | Valida una escena `flex-scene` v1 (`scene`) o un ejemplo incorporado (`example`) y sustituye la simulación por su `Scenario` y sus uniones. |
+| `sim_load_scene` | Valida una escena `flex-scene` v1 (`scene`) o un ejemplo incorporado (`example`) y sustituye la simulación por su `Scenario` y sus uniones, también en live. |
 | `sim_reset` | Reconstruye el escenario (o la escena cargada, con sus uniones) y elimina cajas añadidas y fallos. |
 | `sim_step` | Avanza N pasos fijos (máx. 36.000) y devuelve penetración máxima, \|Z\| máximo, velocidad máxima y diagnósticos. |
 | `sim_control` | Fija la entrada horizontal y salto del jugador, sin avanzar física (headless y live). |
@@ -181,8 +181,24 @@ siendo 1 y las grabaciones previas siguen siendo válidas. Un
 `sim_load_scene` dentro de la grabación se registra como
 `{"scene": <documento>}`, nunca por id de ejemplo, y su error la invalida.
 `sim_replay` exige exactamente una de las dos bases (`invalid_recording` si no).
-Live no lo admite (`unsupported_live_tool`): la aplicación todavía no renueva
-los IDs del inspector ni la galería para escenas recibidas por MCP.
+
+En live, `sim_load_scene` se anuncia y ejecuta en el hilo de la aplicación:
+construye la escena antes de sustituir el mundo, conserva la pausa y renueva
+los IDs del inspector. También actualiza la geometría, el estado de juego y
+la selección de la galería cuando se usa un ejemplo; con `scene`, la galería
+queda sin selección. `sim_reset` reconstruye la escena y sus uniones;
+`sim_create` la descarta. La carga no necesita pausa, pero para observar o
+avanzar determinísticamente conviene pausarla antes.
+
+Tras validar el formato, live limita la escena a 64 cuerpos y 64 plataformas
+(`limit_exceeded`); los errores del formato, incluidos sus límites de 1.000
+cuerpos, plataformas o uniones, devuelven primero `invalid_scene`. El frame de
+la pipe, **incluida la envoltura JSON-RPC**, no puede superar 1 MiB. Tanto en
+headless como en live se admiten mallas definidas en línea, pero no se abren
+rutas de modelos: una referencia a un archivo devuelve `invalid_scene` con
+`model_unavailable` en `data.errors`. La carga MCP no concede acceso a
+archivos ni red. Un watcher de `--scene` activo puede reemplazar más tarde
+la escena MCP cuando cambie el archivo vigilado.
 
 ## Evaluación de candidatos (`sim_evaluate`, AG-33)
 
@@ -336,14 +352,15 @@ JSON-RPC -32001, nunca un resultado de otra simulación.
 Los pasos en pausa sincronizan las poses del render con la física. Las
 mutaciones que no cambian la pausa ni reconstruyen la escena conservan el
 tiempo de reloj pendiente.
-`sim_create` y `sim_reset` preservan la pausa. Los índices MCP se revalidan
-contra las cajas existentes al ejecutar, pero se reutilizan tras reset/create:
-consulte de nuevo `sim_state` antes de editar. Los IDs estables del inspector
-se renuevan para rechazar selecciones obsoletas. `sim_record`, `sim_replay` y
-`sim_load_scene` no se anuncian en live y devuelven `unsupported_live_tool` si
-se invocan, sin tocar el mundo de la ventana.
+`sim_create`, `sim_reset` y `sim_load_scene` preservan la pausa. Los índices
+MCP se revalidan contra las cajas existentes al ejecutar, pero se reutilizan
+tras reset/create/load: consulte de nuevo `sim_state` antes de editar. Los
+IDs estables del inspector se renuevan para rechazar selecciones obsoletas.
+`sim_record`, `sim_replay` y `sim_evaluate` no se anuncian en live y
+devuelven `unsupported_live_tool` si se invocan, sin tocar el mundo de la
+ventana.
 Un fallo físico se informa como `invalid_state`, pausa el mundo y permite
-recuperarlo con reset/create sin sustituir el proceso.
+recuperarlo con reset/create/load sin sustituir el proceso.
 
 La pipe `\\.\pipe\NOMBRE` acepta nombres ASCII de 1–80 letras, dígitos,
 guiones, puntos o guiones bajos. Su DACL permite al propietario y SYSTEM;
@@ -358,7 +375,8 @@ estado antes de repetir una mutación. No se reintentan comandos.
 El hilo se detiene y libera la pipe al salir, incluso con lecturas parciales.
 No hay E/S de archivos desde herramientas, ni acceso al checkout principal.
 Los resets/grabaciones del inspector siguen siendo configuraciones de una
-caja; `sim_reset` reconstruye el escenario físico completo de `sim_create`.
+caja; `sim_reset` reconstruye el escenario físico completo de `sim_create` o
+la escena cargada por `sim_load_scene`.
 
 ## Captura de frame (AG-12)
 
@@ -545,6 +563,7 @@ notificaciones.
 ## Límites
 
 - Una simulación por proceso; no hay persistencia entre sesiones.
-- Solo cajas y suelo; joints, ragdoll y deformables no están expuestos.
+- Las escenas permiten cajas, plataformas, mallas en línea y joints revolute
+  o spherical; ragdoll y deformables no están integrados en el protocolo.
 - El modo live requiere Windows y una aplicación Vulkan activa; no hay HTTP,
-  replay live ni modificación de joints/deformables.
+  replay live ni modificación individual de joints/deformables.
