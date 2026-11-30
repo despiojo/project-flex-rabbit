@@ -29,6 +29,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [ ] Complete visual acceptance and validate the updated prototype route live; recording shows the route, but the live outcome was not read.
 - [ ] Finish AG-24 live scene loading and exposure of ragdoll/deformables when integrated; integrate the native plugin host into the graphical application (AG-30). Opt-in headless MCP integration is available.
 - [ ] Continue the partial ragdoll, deformable, destruction and fluid experiments (TASK-018, 020, 022–024); WASM sandboxing and plugin-provided MCP tools remain pending (AG-31, AG-34).
+- [ ] Extend AG-32 beyond the evaluated opt-in semi-active damping example; active balance and procedural animation remain unimplemented.
 - [x] `flex://catalog/availability` lists all seven examples; a protocol test checks the published list against resource discovery.
 - [x] Headless CI includes the standalone `crates\model` tests alongside physics, agent, scene and plugin-api. The updated GitHub Actions workflow has not yet run.
 - [ ] Add a preserved visual album capture for the Blender import milestone; the previously observed live frame was not saved as an album artifact.

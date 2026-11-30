@@ -150,7 +150,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 |----|-----------|----------------------|--------|
 | AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api`, [ADR 0006](adr/0006-plugins-nativos.md); host opt-in en `flex-mcp` headless, integración gráfica pendiente | 🚧 |
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | host WASM | ⏳ |
-| AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | API de controladores | ⏳ |
+| AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api`; equilibrio activo y animación procedural pendientes | 🚧 |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
 | AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | `tools/list_changed` | ⏳ |
 
