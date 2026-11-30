@@ -83,6 +83,10 @@ la retira. `plugin.examples.tools.set-gravity` recibe
 `{"gravity":[0,-4,0]}` y aplica un comando validado sin avanzar el reloj.
 `read-gravity` usa la capacidad de lectura declarada.
 
+Validación del 2026-11-30 (toolchain 1.99.1, `--locked -j 1`): `crates\plugin-api`
+18 pruebas ok y `crates\agent` 61 ok, tanto con `--test-threads=1` como en
+paralelo. No se ha probado en la aplicación live.
+
 Las capacidades y límites, incluida la obligación del plugin de validar los
 argumentos contra su esquema, se describen en
 [`crates/plugin-api/README.md`](../plugin-api/README.md#herramientas-mcp-de-plugins-ag-34).
