@@ -59,7 +59,7 @@ el centro del jugador y no barre el trayecto entre pasos.
   [`crates/scene/README.md`](../crates/scene/README.md#campaña-observación-live--2026-11-30).
 - [ ] Completar carga de escenas live por MCP y exposición de ragdoll y
   deformables cuando se integren (AG-24); integrar el host de plugins en la
-  aplicación y `flex-mcp` (AG-30).
+  aplicación gráfica (AG-30). En `flex-mcp` headless ya existe de forma opt-in.
 - [ ] Continuar el experimento aislado de fluidos TASK-024: el intercambio
   manual de impulsos con Rapier se ha medido en 2D, pero el sólido sale del
   recipiente y no hay integración de producción ni captura visual.
@@ -136,7 +136,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
-| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api` (`flex-plugin-api`), [ADR 0006](adr/0006-plugins-nativos.md); host headless, sin integrar en la aplicación ni en `flex-mcp` | 🚧 |
+| AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api`, [ADR 0006](adr/0006-plugins-nativos.md); host opt-in en `flex-mcp` headless, integración gráfica pendiente | 🚧 |
 | AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | host WASM | ⏳ |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | API de controladores | ⏳ |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
@@ -218,10 +218,11 @@ versiones ajenas con códigos estables. Ciclo de vida: registro → `init` →
 mediante una vista filtrada por capacidades y encolan comandos acotados
 (64 por paso) que el host aplica tras todos los hooks, en la frontera previa
 al paso, a través de la API validada de `Simulation`. Errores y pánicos
-marcan el plugin como `Faulted` y descartan sus comandos del tick. No es un
-sandbox (AG-31), no hay carga dinámica ni herramientas MCP de plugins
-(AG-34), y falta integrarlo en la aplicación y en `flex-mcp`, por lo que
-sigue 🚧. Tests, ejemplo `box_rain` y medidas en
+marcan el plugin como `Faulted` y descartan sus comandos del tick. `flex-mcp`
+headless admite plugins nativos enlazados opt-in; mientras están activos
+rechaza grabación y replay. No es un sandbox (AG-31), no hay carga dinámica
+ni herramientas MCP de plugins (AG-34), y falta integrarlo en la aplicación
+gráfica, por lo que sigue 🚧. Tests, ejemplo `box_rain` y medidas en
 [`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
 
 ### Evaluación de candidatos (AG-33)

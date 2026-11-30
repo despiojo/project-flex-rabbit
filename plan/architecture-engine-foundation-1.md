@@ -27,7 +27,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] Headless scene loading, agent control, recording/replay and candidate evaluation; live capture and measurements are opt-in.
 - [x] TASK-039 combines imported glTF geometry, revolute joints, player control, a bounce platform and a goal in an opt-in showcase; headless tests pass and the live Vulkan route reaches the goal in 236 steps. A 119-frame APNG is retained in `docs\album`.
 - [ ] Complete visual acceptance and validate the updated prototype route live; recording shows the route, but the live outcome was not read.
-- [ ] Finish AG-24 live scene loading and exposure of ragdoll/deformables when integrated; integrate the native plugin host into the application and MCP (AG-30).
+- [ ] Finish AG-24 live scene loading and exposure of ragdoll/deformables when integrated; integrate the native plugin host into the graphical application (AG-30). Opt-in headless MCP integration is available.
 - [ ] Continue the partial ragdoll, deformable, destruction and fluid experiments (TASK-018, 020, 022–024); WASM sandboxing and plugin-provided MCP tools remain pending (AG-31, AG-34).
 - [x] `flex://catalog/availability` lists all seven examples; a protocol test checks the published list against resource discovery.
 - [x] Headless CI includes the standalone `crates\model` tests alongside physics, agent, scene and plugin-api. The updated GitHub Actions workflow has not yet run.
@@ -318,7 +318,7 @@ live run; sustained IPC overhead and GPU memory remain unmeasured.
 
 ### Native plugin API (AG-30)
 
-AG-30 is partially delivered as the standalone headless crate
+AG-30 is partially delivered as the headless crate
 `crates\plugin-api` (`flex-plugin-api`), depending only on `flex-physics`
 (ADR 0006). Plugins declare a namespaced name, contract version and
 deny-by-default capabilities; the host rejects invalid, duplicate and
@@ -326,9 +326,10 @@ foreign-version manifests with stable codes and drives register → init →
 per-fixed-step hook → shutdown. Hooks only read a capability-filtered view
 and queue bounded commands that the host applies after all hooks, before
 the fixed step, through the validated `Simulation` API. Hook errors and
-panics fault only that plugin and discard its tick commands. Eight headless
-tests and strict clippy pass. It is not a sandbox (AG-31), has no dynamic
-loading, and is not yet integrated into the application or flex-mcp.
+panics fault only that plugin and discard its tick commands. `flex-mcp`
+can run statically linked plugins opt-in in headless mode; recording and
+replay are rejected while plugins are active. It is not a sandbox (AG-31),
+has no dynamic loading, and is not integrated into the graphical application.
 
 ### Headless candidate evaluation (AG-33)
 
