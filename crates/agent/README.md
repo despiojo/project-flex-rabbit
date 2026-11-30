@@ -458,7 +458,9 @@ se conservan (no hay rollback) y el error mantiene su código (`window_not_visib
 `capture_timeout`, `capture_failed`, `invalid_state`…) con `data`:
 `partial`, `steps_requested`, `steps_applied` (diferencia del reloj de
 física), `physics`, `recording` y, si existía, `cause_data`. Solo cuando
-`steps_applied` es 0 el mensaje dice que la física no avanzó. El fotograma
+`steps_applied` es 0 el mensaje dice que la física no avanzó. La grabación
+contabiliza también los pasos de un tramo que termina con fallo físico,
+no solo los de tramos completados con éxito. El fotograma
 pendiente no se pierde: `recording.frame_due` y `pending_steps` lo indican y
 el siguiente `sim_step` lo captura del estado actual antes de avanzar (si
 entre medias hubo reset o carga, refleja ese estado). `stop` intenta
