@@ -149,7 +149,7 @@ Requiere API interna estable entre núcleo, física, escena y render (PAT-001).
 | ID | Necesidad | Entregable propuesto | Estado |
 |----|-----------|----------------------|--------|
 | AG-30 | Sistema de plugins nativo: trait de registro, ciclo de vida y capacidades declaradas. | `crates/plugin-api`, [ADR 0006](adr/0006-plugins-nativos.md); host opt-in en `flex-mcp` headless, integración gráfica pendiente | 🚧 |
-| AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | host WASM | ⏳ |
+| AG-31 | Plugins de terceros o generados por agentes en sandbox (WASM) con límites de CPU, memoria y sin E/S implícita. | Adaptador opt-in `crates/plugin-wasm` con pruebas adversariales; falta integración en aplicación/MCP | 🚧 |
 | AG-32 | Comportamientos y controladores (animación procedural, balance) definidos como plugins evaluables. | Ejemplo opt-in de amortiguamiento semiactivo evaluado en `crates/plugin-api`; equilibrio activo y animación procedural pendientes | 🚧 |
 | AG-33 | Bucle de optimización con agente en el bucle: proponer parámetros, ejecutar headless, puntuar con métricas objetivas. | herramienta `sim_evaluate` headless (el agente propone; sin búsqueda automática) | ✅ |
 | AG-34 | Herramientas MCP aportadas por plugins, registradas dinámicamente con espacio de nombres. | `tools/list_changed` | ⏳ |
@@ -236,6 +236,15 @@ rechaza grabación y replay. No es un sandbox (AG-31), no hay carga dinámica
 ni herramientas MCP de plugins (AG-34), y falta integrarlo en la aplicación
 gráfica, por lo que sigue 🚧. Tests, ejemplo `box_rain` y medidas en
 [`crates/plugin-api/README.md`](../crates/plugin-api/README.md).
+
+`crates/plugin-wasm` adapta módulos WASM al mismo host de forma opt-in
+(AG-31), con autorización explícita de capacidades, fuel por llamada y
+límites de memoria lineal, tablas, pila y recursión. Pasaron 28 pruebas,
+incluidas 27 adversariales. No hay WASI ni importaciones arbitrarias; el fuel
+no acota tiempo real ni la memoria total del proceso. Falta integrarlo en la
+aplicación y MCP. Contrato, medidas y límites en
+[`crates/plugin-wasm/README.md`](../crates/plugin-wasm/README.md) y
+[ADR 0007](adr/0007-plugins-wasm.md).
 
 ### Evaluación de candidatos (AG-33)
 
