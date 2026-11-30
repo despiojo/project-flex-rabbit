@@ -22,11 +22,44 @@ pub struct Options {
     pub plugin_demo_gravity: bool,
     pub plugin_demo_balance_damper: bool,
     pub trace: Option<PathBuf>,
+    /// Sandboxed WASM modules (AG-31), in registration order.
+    pub plugin_wasm: Vec<PathBuf>,
+    /// Capabilities granted to every WASM module; none unless listed.
+    pub plugin_wasm_allow: flex_plugin_api::Capabilities,
+    pub plugin_wasm_fuel: Option<u64>,
+    /// Starts with physics paused, so no automatic step (or plugin hook)
+    /// runs before an agent or the user resumes it.
+    pub start_paused: bool,
+}
+
+/// Upper bound of `--plugin-wasm` modules per run.
+pub const MAX_WASM_PLUGINS: usize = 8;
+
+fn parse_capabilities(list: &str) -> Result<flex_plugin_api::Capabilities, String> {
+    let mut set = flex_plugin_api::Capabilities::NONE;
+    for name in list.split(',').map(str::trim) {
+        let capability = flex_plugin_api::Capability::ALL
+            .into_iter()
+            .find(|capability| capability.code() == name)
+            .ok_or_else(|| {
+                let known: Vec<_> = flex_plugin_api::Capability::ALL
+                    .iter()
+                    .map(|capability| capability.code())
+                    .collect();
+                format!(
+                    "--plugin-wasm-allow: capacidad desconocida '{name}'; válidas: {}",
+                    known.join(", ")
+                )
+            })?;
+        set = set.with(capability);
+    }
+    Ok(set)
 }
 
 impl Options {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
         let mut options = Self::default();
+        let mut allow_seen = false;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             if arg == "--scene" {
@@ -76,7 +109,47 @@ impl Options {
                     return Err("--trace requiere una ruta".into());
                 }
                 options.trace = Some(path.into());
+            } else if arg == "--start-paused" {
+                options.start_paused = true;
+            } else if arg == "--plugin-wasm" {
+                let path = args.next().ok_or("--plugin-wasm requiere una ruta")?;
+                if path.is_empty() || path.to_string_lossy().starts_with("--") {
+                    return Err("--plugin-wasm requiere una ruta".into());
+                }
+                if options.plugin_wasm.len() == MAX_WASM_PLUGINS {
+                    return Err(format!(
+                        "--plugin-wasm admite como máximo {MAX_WASM_PLUGINS} módulos"
+                    ));
+                }
+                options.plugin_wasm.push(path.into());
+            } else if arg == "--plugin-wasm-allow" {
+                if allow_seen {
+                    return Err("--plugin-wasm-allow duplicado".into());
+                }
+                allow_seen = true;
+                let list = args
+                    .next()
+                    .ok_or("--plugin-wasm-allow requiere una lista de capacidades")?
+                    .into_string()
+                    .map_err(|_| "--plugin-wasm-allow requiere texto Unicode")?;
+                options.plugin_wasm_allow = parse_capabilities(&list)?;
+            } else if arg == "--plugin-wasm-fuel" {
+                if options.plugin_wasm_fuel.is_some() {
+                    return Err("--plugin-wasm-fuel duplicado".into());
+                }
+                let fuel = args
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|fuel| *fuel > 0)
+                    .ok_or("--plugin-wasm-fuel requiere un entero positivo")?;
+                options.plugin_wasm_fuel = Some(fuel);
             }
+        }
+        if (allow_seen || options.plugin_wasm_fuel.is_some()) && options.plugin_wasm.is_empty() {
+            return Err(
+                "--plugin-wasm-allow y --plugin-wasm-fuel requieren --plugin-wasm PATH".into(),
+            );
         }
         if options.watch_scene && options.scene.is_none() {
             return Err("--watch-scene requiere --scene PATH".into());
@@ -94,10 +167,12 @@ impl Options {
                 || options.agent_pipe.is_some()
                 || options.plugin_demo_gravity
                 || options.plugin_demo_balance_damper
+                || !options.plugin_wasm.is_empty()
+                || options.start_paused
                 || options.trace.is_some())
         {
             return Err(
-                "--renderer-probe es incompatible con --scene, --campaign, --agent-pipe, --plugin-demo-* y --trace".into(),
+                "--renderer-probe es incompatible con --scene, --campaign, --agent-pipe, --plugin-demo-*, --plugin-wasm y --trace".into(),
             );
         }
         Ok(options)
@@ -237,6 +312,80 @@ mod tests {
 
     fn options(args: &[&str]) -> Result<Options, String> {
         Options::parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn wasm_plugins_are_opt_in_deny_by_default_and_validated() {
+        use flex_plugin_api::{Capabilities, Capability};
+        let default = options(&[]).unwrap();
+        assert!(default.plugin_wasm.is_empty());
+        assert_eq!(default.plugin_wasm_allow, Capabilities::NONE);
+        assert!(default.plugin_wasm_fuel.is_none());
+        assert!(!default.start_paused);
+        assert!(options(&["--start-paused"]).unwrap().start_paused);
+        assert!(options(&["--start-paused", "--renderer-probe"]).is_err());
+
+        let denied = options(&["--plugin-wasm", "a.wasm"]).unwrap();
+        assert_eq!(denied.plugin_wasm, vec![PathBuf::from("a.wasm")]);
+        assert_eq!(denied.plugin_wasm_allow, Capabilities::NONE);
+
+        let granted = options(&[
+            "--plugin-wasm",
+            "a.wasm",
+            "--plugin-wasm",
+            "b.wasm",
+            "--plugin-wasm-allow",
+            "spawn_bodies, read_world",
+            "--plugin-wasm-fuel",
+            "5000",
+        ])
+        .unwrap();
+        assert_eq!(granted.plugin_wasm.len(), 2);
+        assert_eq!(
+            granted.plugin_wasm_allow,
+            Capabilities::of(&[Capability::SpawnBodies, Capability::ReadWorld])
+        );
+        assert_eq!(granted.plugin_wasm_fuel, Some(5000));
+
+        let too_many: Vec<&str> =
+            std::iter::repeat_n(["--plugin-wasm", "m.wasm"], MAX_WASM_PLUGINS + 1)
+                .flatten()
+                .collect();
+        for args in [
+            vec!["--plugin-wasm"],
+            vec!["--plugin-wasm", "--tools"],
+            vec!["--plugin-wasm-allow", "read_world"],
+            vec!["--plugin-wasm-fuel", "10"],
+            vec![
+                "--plugin-wasm",
+                "a.wasm",
+                "--plugin-wasm-allow",
+                "write_files",
+            ],
+            vec!["--plugin-wasm", "a.wasm", "--plugin-wasm-allow"],
+            vec![
+                "--plugin-wasm",
+                "a.wasm",
+                "--plugin-wasm-allow",
+                "read_world",
+                "--plugin-wasm-allow",
+                "read_world",
+            ],
+            vec!["--plugin-wasm", "a.wasm", "--plugin-wasm-fuel", "0"],
+            vec!["--plugin-wasm", "a.wasm", "--plugin-wasm-fuel", "-1"],
+            vec![
+                "--plugin-wasm",
+                "a.wasm",
+                "--plugin-wasm-fuel",
+                "1",
+                "--plugin-wasm-fuel",
+                "2",
+            ],
+            vec!["--plugin-wasm", "a.wasm", "--renderer-probe"],
+            too_many,
+        ] {
+            assert!(options(&args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

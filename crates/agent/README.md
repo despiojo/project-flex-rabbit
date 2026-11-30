@@ -313,8 +313,13 @@ debug; Windows 11 Pro 26300, Ryzen 9 5950X, RTX 4090 (Vulkan, NVIDIA
   reloj de física (60 → 61). `frame_due` quedó `true` con `pending_steps` 1.
   Tras restaurar la ventana, `sim_step(10)` capturó el fotograma pendiente
   antes de avanzar (61 → 72 fotogramas) y `stop` cerró el APNG con
-  `end_steps` 71 y `unfilmed_steps` 0. No se investigó por qué el fallo
-  llegó tras un solo paso cuando la ocultación se programó a unos 2,4 s.
+  `end_steps` 71 y `unfilmed_steps` 0. Causa del fallo tras un solo paso,
+  identificada el 2026-11-30: el cliente PowerShell no enviaba el byte de
+  confirmación que exige la pipe, así que cada conexión esperaba los 5 s de
+  `REQUEST_TIMEOUT` del servidor. Los tiempos anteriores incluyen esa espera
+  (los 60 pasos visibles tardaron bastante menos de 1 s) y la ocultación llegó
+  antes de que empezara el `sim_step`. Los resultados de progreso parcial y de
+  recuperación del fotograma siguen siendo válidos.
 - No se midieron el rendimiento ni escenas con más de dos cuerpos en live.
 
 ## Evaluación de candidatos (`sim_evaluate`, AG-33)
