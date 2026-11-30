@@ -1,0 +1,71 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "showcase",
+  "floor": { "half_extents": [1, 0.5, 2] },
+  "bodies": [
+    {
+      "id": "player",
+      "center": [-6.6, 0.4, 0],
+      "ccd": true,
+      "shape": { "type": "mesh", "model": "models/polyhaven/player/model.gltf" }
+    },
+    {
+      "id": "crate",
+      "center": [-0.45, 1.0, 0],
+      "ccd": true,
+      "shape": { "type": "mesh", "model": "models/polyhaven/obstacle/model.gltf" }
+    },
+    {
+      "id": "rock",
+      "center": [0.6, 0.6, 0],
+      "shape": { "type": "mesh", "model": "models/blender-demo.glb", "object": "Rock" }
+    },
+    {
+      "id": "arm_upper",
+      "shape": { "type": "box", "half_extents": [0.5, 0.1, 0.1] },
+      "center": [-4.5, 5.6, 0],
+      "locks": { "translation": [false, false, false], "rotation": [true, true, false] }
+    },
+    {
+      "id": "arm_lower",
+      "shape": { "type": "box", "half_extents": [0.5, 0.1, 0.1] },
+      "center": [-3.5, 5.6, 0],
+      "locks": { "translation": [false, false, false], "rotation": [true, true, false] }
+    }
+  ],
+  "joints": [
+    {
+      "id": "shoulder",
+      "kind": "revolute",
+      "body1": "world",
+      "body2": "arm_upper",
+      "anchor1": [-5, 5.6, 0],
+      "anchor2": [-0.5, 0, 0],
+      "axis1": [0, 0, 1],
+      "axis2": [0, 0, 1],
+      "contacts_enabled": false
+    },
+    {
+      "id": "elbow",
+      "kind": "revolute",
+      "body1": "arm_upper",
+      "body2": "arm_lower",
+      "anchor1": [0.5, 0, 0],
+      "anchor2": [-0.5, 0, 0],
+      "axis1": [0, 0, 1],
+      "axis2": [0, 0, 1],
+      "contacts_enabled": false
+    }
+  ],
+  "platforms": [
+    { "id": "start", "center": [-5.8, -0.25, 0], "half_extents": [1.3, 0.25, 1] },
+    { "id": "bounce_pad", "center": [1, 1.75, 0], "half_extents": [1.2, 0.25, 1], "restitution": 0.7 },
+    { "id": "finish", "center": [5.2, 2.75, 0], "half_extents": [1.9, 0.25, 1] }
+  ],
+  "meshes": [
+    { "id": "board", "center": [-2.8, 0.875, 0], "model": "models/polyhaven/platform/model.gltf" }
+  ],
+  "player": { "body": "player" },
+  "gameplay": { "goal": { "center": [6.2, 3.6, 0], "half_extents": [0.6, 0.8, 0.6] }, "kill_y": -3 }
+}

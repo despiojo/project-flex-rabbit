@@ -422,3 +422,47 @@ paso 0 y no cambia `sim_state`; `ffprobe` confirma PNG de 1280×720. La
 aplicación se cerró al terminar. Véase el [álbum](../../docs/album/README.md).
 Se observan geometría y colores de diagnóstico, no materiales/texturas.
 No se midió rendimiento GPU, aceptación del recorrido ni estabilidad prolongada.
+
+### Showcase de hito (TASK-039, 2026-11-30)
+
+`schemas\examples\showcase.scene.json` combina cuatro modelos glTF (jugador,
+caja, tabla estática y roca), dos bisagras revolutas, controles del jugador,
+una plataforma con restitución y una meta. Se carga solo mediante la ruta
+explícita `--scene`; no forma parte de la galería incorporada ni se carga por
+defecto. La prueba `crates\scene\tests\showcase.rs` usa los modelos desde el
+disco, simula la ruta del jugador y verifica que los cuerpos dinámicos
+permanezcan dentro del encuadre y sin estados inválidos.
+
+Validación y reproducción headless:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\scene\Cargo.toml -- validate schemas\examples\showcase.scene.json
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\scene\Cargo.toml --test showcase -- --nocapture
+```
+
+La validación informa `valid:true`, cinco cuerpos, dos uniones y una malla
+estática. En una ejecución `test` (debug), ruta fijada por el test, el jugador
+alcanza `Won` tras 236 pasos (3,933 s), con tres saltos y centro
+[5,644995, 3,774397, 0] m. La velocidad máxima de los cuerpos dinámicos es
+7,685357 m/s; el |Z| absoluto máximo es 0,000000134 m. La prueba del brazo
+articulado, durante 600 pasos (10 s) sin entrada, mide para `arm_lower` un
+rango X de -6,4997 a -3,5000 m. Pasaron ambas pruebas.
+
+El máximo de `-bottom_y` respecto al plano Y=0 durante la ruta fue 36,181 mm.
+Es una estimación AABB que no comprueba la huella del suelo ni mide contactos,
+y supera el límite de 5 mm de TEST-004; el showcase no es evidencia de
+aceptación de precisión.
+El ensayo es headless y no mide render, materiales, rendimiento CPU/GPU,
+control humano ni estabilidad prolongada.
+
+Procedencia: base `cd36c9e331efb1089c66ee01d97e600870631e64` más los cambios
+locales del showcase (escena y prueba sin seguimiento al validar); `rustc
+1.99.1` (`58cf8f9c3`), Windows 11 Pro `10.0.26300`, AMD Ryzen 9 5950X.
+Rapier `3406750a38286a0d3c7d0f4be2f9d53153e81d90`, parche local con huella
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06`. El proceso Vulkan real, con
+NVIDIA GeForce RTX 4090 y driver NVIDIA 621.40, recorrió 236 pasos (3,933 s),
+alcanzó el centro de meta y registró tres saltos sin fallo físico. La captura
+APNG [del recorrido](../../docs/album/2026-11-30-task-039-showcase-route.png)
+se hizo con `frame_record`, `every_steps=2` y `max_side=640`; `ffprobe`
+confirma 119 fotogramas de 640×360. Muestra geometría y colores de diagnóstico,
+no materiales ni texturas. Estado en el [álbum](../../docs/album/README.md).
