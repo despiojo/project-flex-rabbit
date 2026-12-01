@@ -25,7 +25,7 @@ plan.
 
 ## 1. Requirements & Constraints
 
-- **REQ-001**: A scene may opt into swept trigger detection: a trigger (goal or collectible) is entered when the player's axis-aligned box, moving in a straight line from `previous_pose` to `pose` during a fixed step, overlaps the trigger box at any point of that step.
+- **REQ-001**: A scene may opt into swept trigger detection: a trigger (goal or collectible) is entered when the player's axis-aligned box, moving in a straight line from its center at the previous gameplay observation to its current center during a fixed step, overlaps the trigger box at any point of that step.
 - **REQ-002**: With detection omitted or set to `center`, outcomes are evaluated exactly as today (player center inside the goal box, center below `kill_y`), so the first campaign keeps its measured win steps 174/292/196 and the `prototype-level` and `showcase` routes are unchanged.
 - **REQ-003**: When the goal and the kill plane are both reached during the same step under swept detection, the earlier entry time wins; on a tie, `Lost` wins (existing precedence).
 - **REQ-004**: A scene may declare up to 64 collectibles. Each is collected the first time it is entered under the scene's detection mode and stays collected until reset or level change. Collecting never mutates physics.
@@ -57,8 +57,8 @@ plan.
 |------|-------------|-----------|------|
 | TASK-001 | In `crates\scene\src\lib.rs`, add `pub enum Detection { Center, SweptBounds }` (serde `center` / `swept_bounds`, default `Center`) and an optional `detection` field in `GameplayDef`/`Gameplay`. Store the player's half-extents in `Gameplay` when the scene is built. Add `detection` to `schemas\scene.schema.json` `gameplay`. | | |
 | TASK-002 | Add a pure function `swept_entry(prev: [f32; 3], curr: [f32; 3], player_half: [f32; 3], trigger: &Goal) -> Option<f32>` returning the earliest entry fraction in `0.0..=1.0` of the moving player box into the trigger box (slab test of the center segment against the trigger expanded by `player_half`); `Some(0.0)` when already overlapping. Unit-test: stationary inside/outside, a 30 m/s pass through a 0.1 m trigger within one step, a grazing segment, a zero-length segment. | | |
-| TASK-003 | Add `pub struct GameplayState { outcome: Outcome, collected: Vec<bool> }` in `crates\scene` with `new(&Gameplay)`, `observe(&mut self, &Gameplay, &Simulation)`, `outcome()`, `collected()` and `reset()`. `observe` does nothing once the outcome is not `Playing`. Under `Center` it reproduces `Gameplay::evaluate` exactly; keep `evaluate` as a thin wrapper for existing callers. Under `SweptBounds` it uses `swept_entry` with `previous_pose`/`pose`, computes the kill-plane crossing fraction from the center's Y, and applies REQ-003 ordering. | | |
-| TASK-004 | In `src\scene.rs`, replace `gameplay_outcome: Option<Outcome>` with `Option<GameplayState>`; the `advance_frame_observed` observer and `update_gameplay` call `observe`; reset and scene load recreate the state. Keep `gameplay_outcome()` with its current signature. | | |
+| TASK-003 | Add `pub struct GameplayState { outcome: Outcome, collected: Vec<bool>, last_center: [f32; 3] }` in `crates\scene` with `new(&Gameplay, &Simulation)` (takes `last_center` from the player's current pose), `observe(&mut self, &Gameplay, &Simulation)`, `outcome()`, `collected()` and `reset(&Simulation)`. `observe` does nothing once the outcome is not `Playing`. Under `Center` it reproduces `Gameplay::evaluate` exactly; keep `evaluate` as a thin wrapper for existing callers. Under `SweptBounds` it calls `swept_entry` from `last_center` to the current center, computes the kill-plane crossing fraction from the center's Y, and applies REQ-003 ordering; it then stores the current center in `last_center`. Do not use `BoxState::previous_pose`: `Simulation::single_step` overwrites it with the post-step pose, which would yield a zero-length segment. | | |
+| TASK-004 | In `src\scene.rs`, replace `gameplay_outcome: Option<Outcome>` with `Option<GameplayState>`; reset and scene load recreate the state. Every path that advances physics must call `observe` once per fixed step: the `advance_frame_observed` observer, the single-step (`S`) path, and any multi-step path used by the pipe or MCP (switch those to a per-step loop or an observed variant). Keep `gameplay_outcome()` with its current signature. Add a test that N single steps and one N-step advance yield the same outcome and collected set. | | |
 | TASK-005 | Tests: (a) in `crates\scene\tests\campaign.rs`, the first campaign still wins at steps 174/292/196 with unchanged jump counts; (b) a scene with `swept_bounds` and a 0.1 m-wide goal crossed at high speed in one step yields `Won`, while the same scene with `center` stays `Playing`; (c) a step that crosses both the kill plane and the goal yields the earlier event, and `Lost` on a tie. | | |
 
 ### Implementation Phase 2
@@ -79,8 +79,8 @@ plan.
 
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
-| TASK-011 | Add an optional top-level scene field `camera: { follow: bool, bounds_x: [min, max], dead_zone_x: f32 }` (`dead_zone_x` default 1.5, `0..=4`; `bounds_x` finite with `max - min >= 2 * CAMERA_HALF_HEIGHT`). `follow` requires a `player`. Validate with paths under `/camera`; mirror in `schemas\scene.schema.json`; expose `Scene::camera()`. | | |
-| TASK-012 | In `src\render.rs`, change `camera_matrix(width, height)` to take a focus X (`CAMERA_EYE`/`CAMERA_TARGET` X replaced by it, Y and Z unchanged) and keep a `camera_focus_x: f32` (default 0.0) used by the main pass, frame capture and the shading camera position. Existing call sites pass 0.0, so renders without `camera` are unchanged. Extend `lateral_camera_preserves_aspect_axes_and_depth`. | | |
+| TASK-011 | Add an optional top-level scene field `camera: { follow: bool, bounds_x: [min, max], dead_zone_x: f32 }` (`dead_zone_x` default 1.5, `0..=4`; `bounds_x` finite with `max > min`; a level narrower than the view is centered by TASK-013, since the visible width depends on the window aspect and is unknown to `crates\scene`). `follow` requires a `player`. Validate with paths under `/camera`; mirror in `schemas\scene.schema.json`; expose `Scene::camera()`. | | |
+| TASK-012 | In `src\render.rs`, change `camera_matrix(width, height)` to take a focus X (`CAMERA_EYE`/`CAMERA_TARGET` X replaced by it, Y and Z unchanged) and keep a `camera_focus_x: f32` (default 0.0) used by the main pass (create and resize), frame capture and the shading camera position. In `src\main.rs`, the frame-capture metadata (`capture::CameraInfo`, which today copies `CAMERA_EYE`/`CAMERA_TARGET`) must report the focused eye and target. Existing call sites pass 0.0, so renders and capture metadata without `camera` are unchanged. Extend `lateral_camera_preserves_aspect_axes_and_depth` (pure math, no GPU). | | |
 | TASK-013 | Add `src\camera.rs` with `CameraFollow { focus_x }`: `snap(player_x, bounds, half_width)` and `update(player_x, dead_zone, bounds, half_width)`, which moves the focus only by the amount the player leaves the dead zone, then clamps it so the view stays within `bounds_x`. Unit-test dead zone, clamping at both ends, and a level narrower than the view (centered). | | |
 | TASK-014 | In `src\main.rs`, when the active scene has `camera.follow`, update `CameraFollow` each rendered frame from the interpolated player pose and window aspect, and pass its focus to the renderer; snap on load, reset and level change. Debug lines and the inspector keep working in world space. | | |
 
@@ -117,7 +117,7 @@ plan.
 
 - **DEP-001**: Patched Rapier fork in `third_party\rapier` (tag `v0.36.1`, commit `3406750a38286a0d3c7d0f4be2f9d53153e81d90`, patch `friction-harness\solver-final.patch`), prepared by `.github\skills\motor-flex\scripts\prepare-rapier.ps1`.
 - **DEP-002**: The completed first game prototype plan: per-step observation (`advance_frame_observed`), controller options, campaign format, `--campaign`, `CampaignRun` and the title HUD.
-- **DEP-003**: Vulkan-capable adapter for TASK-012's render test, TASK-017 and TASK-018 only.
+- **DEP-003**: Vulkan-capable adapter for TASK-017 and TASK-018 only.
 - **DEP-004**: Phase 2 depends on Phase 1 (`GameplayState`); Phase 3 is independent of Phases 1–2; Phase 4 depends on Phases 1–3; Phase 5 depends on Phases 1–4.
 
 ## 5. Files
@@ -145,7 +145,7 @@ plan.
 
 ## 7. Risks & Assumptions
 
-- **RISK-001**: The swept test uses the straight segment between `previous_pose` and `pose`, not the true path within the step; a bounce inside one step could be missed or reported slightly early. Mitigation: at 60 Hz the error is under one step of travel; record any live case in TASK-017.
+- **RISK-001**: The swept test uses the straight segment between consecutive observed centers, not the true path within the step; a bounce inside one step could be missed or reported slightly early. Mitigation: at 60 Hz the error is under one step of travel; record any live case in TASK-017.
 - **RISK-002**: Long levels add platforms and may cost frame time. Mitigation: levels stay under 40 static boxes; record frame time in TASK-017 if it drops below 60 Hz.
 - **RISK-003**: Changing `camera_matrix`'s signature touches frame capture and shading paths. Mitigation: existing call sites pass focus 0.0 and the existing render test plus an unchanged first-campaign capture check no visual change.
 - **RISK-004**: A dead-zone camera with no smoothing may feel abrupt at bounds. Mitigation: TASK-017 records it; smoothing is a follow-up, not part of this plan.

@@ -94,8 +94,8 @@ el centro del jugador y no barre el trayecto entre pasos.
 - [ ] Ejecutar el [segundo plan del prototipo](../plan/feature-game-prototype-2.md):
   detección barrida opt-in, coleccionables que pueden bloquear la meta,
   cámara que sigue al jugador en horizontal y una campaña de dos niveles
-  largos. Los campos nuevos de escena se aceptan en `sim_load_scene`; MCP no
-  evalúa el gameplay.
+  largos. El plan prevé que `sim_load_scene` acepte los campos nuevos de
+  escena con el mismo parser; MCP no evalúa el gameplay.
 
 ## Principios
 
