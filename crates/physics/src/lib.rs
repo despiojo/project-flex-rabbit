@@ -979,7 +979,8 @@ impl Simulation {
             .set_shape(SharedShape::cuboid(target[0], target[1], target[2]));
         self.world.bodies[body].set_position(position, true);
         self.boxes[index].half_extents = target;
-        self.contacts_valid = false;
+        // The bottom face does not move, so last step's contacts still describe
+        // ground and walls for this step's controller.
         want
     }
 

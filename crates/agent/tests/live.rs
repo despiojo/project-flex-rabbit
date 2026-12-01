@@ -108,6 +108,38 @@ fn live_player_control_and_platform_limits_use_the_authoritative_world() {
 }
 
 #[test]
+fn live_abilities_are_granted_and_kept_by_sim_reset() {
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    assert_eq!(
+        call_live_tool(&mut sim, "sim_set_abilities", json!({ "stick": true }))
+            .unwrap_err()
+            .code,
+        "no_controller"
+    );
+    call_live_tool(&mut sim, "sim_create", json!({ "controller": {} })).unwrap();
+    let state = call_live_tool(
+        &mut sim,
+        "sim_set_abilities",
+        json!({ "squeeze": true, "stick": true }),
+    )
+    .unwrap();
+    let expected = json!({ "squeeze": true, "stick": true, "heavy": false });
+    assert_eq!(state["controller"]["abilities"], expected);
+    call_live_tool(
+        &mut sim,
+        "sim_control",
+        json!({ "move_x": 0, "jump": false, "squeeze": true }),
+    )
+    .unwrap();
+    call_live_tool(&mut sim, "sim_pause", json!({ "paused": true })).unwrap();
+    let stepped = call_live_tool(&mut sim, "sim_step", json!({ "steps": 2 })).unwrap();
+    assert_eq!(stepped["controller"]["squeezed"], true);
+    let reset = call_live_tool(&mut sim, "sim_reset", json!({})).unwrap();
+    assert_eq!(reset["controller"]["abilities"], expected);
+    assert_eq!(reset["controller"]["squeezed"], false);
+}
+
+#[test]
 fn live_resources_are_closed_validated_bounded_and_separate_from_tools() {
     use flex_agent::{ToolError, handle_request_with_resources, measurements};
     let request = |params: Value, live, result: Result<Value, ToolError>| {

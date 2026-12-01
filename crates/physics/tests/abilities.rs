@@ -426,3 +426,68 @@ fn invalid_ability_tuning_and_missing_controller_are_rejected() {
 fn sim_is_healthy(sim: &Simulation) -> bool {
     sim.diagnostics().fault.is_none()
 }
+
+/// Squeezing widens the collider without a clearance check; measure what the
+/// contact solver does when the wider box overlaps walls.
+fn squeeze_between(walls: Vec<PlatformSpec>, label: &str) -> (f32, f32) {
+    let mut sim = Simulation::new(player_scenario(Vec::new(), walls)).unwrap();
+    sim.set_abilities(ALL).unwrap();
+    sim.advance_steps(10).unwrap();
+    let start_x = player(&sim).pose.translation[0];
+    let mut max_speed = 0.0_f32;
+    sim.set_control_input(ControlInput {
+        squeeze: true,
+        ..ControlInput::default()
+    })
+    .unwrap();
+    for _ in 0..120 {
+        sim.advance_steps(1).unwrap();
+        let s = player(&sim);
+        max_speed = max_speed.max(s.linear_velocity[0].hypot(s.linear_velocity[1]));
+    }
+    let s = player(&sim);
+    let drift = (s.pose.translation[0] - start_x).abs();
+    println!(
+        "squeeze {label}: max_speed={max_speed:.4} m/s, x_drift={drift:.4} m, bottom_y={:.4} m",
+        s.bottom_y
+    );
+    assert!(sim_is_healthy(&sim));
+    assert!(controller(&sim).squeezed);
+    assert!(s.bottom_y.abs() < 0.05, "{s:?}");
+    (max_speed, drift)
+}
+
+#[test]
+fn squeezing_against_walls_stays_finite_and_bounded() {
+    let wall = |x: f32| PlatformSpec {
+        center: [x, 2.0, 0.0],
+        half_extents: [0.25, 2.0, 0.5],
+        ..PlatformSpec::default()
+    };
+    // Right face of the player flush with a wall face at x = 0.5.
+    let (speed, drift) = squeeze_between(vec![wall(0.75)], "flush against a wall");
+    assert!(speed < 10.0 && drift < 0.5, "speed {speed}, drift {drift}");
+    // A 1.1 m shaft: the 1.0 m player fits, the squeezed 1.3 m one does not.
+    let (speed, drift) = squeeze_between(vec![wall(-0.8), wall(0.8)], "in a 1.1 m shaft");
+    assert!(speed < 10.0 && drift < 0.5, "speed {speed}, drift {drift}");
+}
+
+#[test]
+fn a_jump_pressed_on_the_squeeze_step_still_fires() {
+    let mut sim = Simulation::new(player_scenario(Vec::new(), Vec::new())).unwrap();
+    sim.set_abilities(ALL).unwrap();
+    sim.advance_steps(10).unwrap();
+    assert!(controller(&sim).grounded);
+    hold(
+        &mut sim,
+        ControlInput {
+            jump: true,
+            squeeze: true,
+            ..ControlInput::default()
+        },
+        1,
+    );
+    let c = controller(&sim);
+    assert!(c.squeezed && c.grounded);
+    assert_eq!(c.jumps, 1);
+}

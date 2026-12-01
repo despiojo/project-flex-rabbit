@@ -1318,6 +1318,64 @@ fn controller_options_round_trip_through_mcp() {
 }
 
 #[test]
+fn abilities_granted_before_recording_replay_exactly() {
+    let mut server = Server::new();
+    call(&mut server, "sim_create", player_scenario());
+    call(
+        &mut server,
+        "sim_set_abilities",
+        json!({ "squeeze": true, "heavy": true }),
+    );
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    call(&mut server, "sim_step", json!({ "steps": 20 }));
+    call(
+        &mut server,
+        "sim_control",
+        json!({ "move_x": 1, "jump": false, "squeeze": true, "heavy": true }),
+    );
+    call(&mut server, "sim_step", json!({ "steps": 30 }));
+    let full = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(full["controller"]["squeezed"], true);
+    let recording =
+        call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
+    assert_eq!(recording["commands"][0]["name"], "sim_set_abilities");
+    let replay = call(&mut server, "sim_replay", json!({ "recording": recording }));
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(replay["structuredContent"]["final_state"], full);
+}
+
+#[test]
+fn loaded_scene_start_abilities_reach_the_simulation_and_its_replay() {
+    let mut server = Server::new();
+    let scene = json!({
+        "format": "flex-scene", "version": 1,
+        "bodies": [{ "id": "player", "center": [0, 0.5, 0] }],
+        "player": { "body": "player", "start_abilities": ["stick", "heavy"] }
+    });
+    let loaded = call(&mut server, "sim_load_scene", json!({ "scene": scene }));
+    assert_eq!(loaded["isError"], false, "{loaded}");
+    let expected = json!({ "squeeze": false, "stick": true, "heavy": true });
+    assert_eq!(
+        loaded["structuredContent"]["controller"]["abilities"], expected,
+        "{loaded}"
+    );
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    call(
+        &mut server,
+        "sim_control",
+        json!({ "move_x": 0, "jump": false, "heavy": true }),
+    );
+    call(&mut server, "sim_step", json!({ "steps": 5 }));
+    let full = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(full["controller"]["heavy"], true);
+    let recording =
+        call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
+    let replay = call(&mut server, "sim_replay", json!({ "recording": recording }));
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(replay["structuredContent"]["final_state"], full);
+}
+
+#[test]
 fn abilities_are_granted_applied_recorded_and_kept_by_reset() {
     let mut server = Server::new();
     assert_eq!(
@@ -1362,7 +1420,10 @@ fn abilities_are_granted_applied_recorded_and_kept_by_reset() {
     assert_eq!(controller["heavy"], true);
     assert_eq!(controller["clinging"], false);
     let full = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
-    assert_eq!(full["boxes"][0]["half_extents"][1], f64::from(0.5_f32 * 0.4));
+    assert_eq!(
+        full["boxes"][0]["half_extents"][1],
+        f64::from(0.5_f32 * 0.4)
+    );
     let recording =
         call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
     assert!(

@@ -1131,10 +1131,32 @@ impl Server {
                     None => (Some(scenario_json(self.sim.scenario())), None),
                 };
                 let baseline = initial_scenario.as_ref().or(initial_scene.as_ref());
+                // Abilities survive reset but are not part of the baseline, so a
+                // granted set is recorded as the first command.
+                let commands: Vec<RecordedCommand> = self
+                    .sim
+                    .abilities()
+                    .filter(|a| *a != Abilities::default())
+                    .map(|a| RecordedCommand {
+                        name: "sim_set_abilities".to_owned(),
+                        arguments: json!({ "squeeze": a.squeeze, "stick": a.stick, "heavy": a.heavy }),
+                    })
+                    .into_iter()
+                    .collect();
                 let encoded_bytes = serde_json::to_vec(&baseline)
                     .map_err(|error| ToolError::new("internal_error", error.to_string()))?
                     .len()
-                    .saturating_add(RECORDING_ENVELOPE_BYTES);
+                    .saturating_add(RECORDING_ENVELOPE_BYTES)
+                    .saturating_add(
+                        commands
+                            .iter()
+                            .map(|c| {
+                                c.arguments.to_string().len()
+                                    + c.name.len()
+                                    + RECORDED_COMMAND_ENVELOPE_BYTES
+                            })
+                            .sum(),
+                    );
                 if encoded_bytes > MAX_RECORDING_BYTES {
                     return Err(ToolError::new(
                         "limit_exceeded",
@@ -1147,7 +1169,7 @@ impl Server {
                     engine_version: flex_physics::ENGINE_VERSION.to_owned(),
                     initial_scenario,
                     initial_scene,
-                    commands: Vec::new(),
+                    commands,
                     encoded_bytes,
                     invalidated: None,
                 });

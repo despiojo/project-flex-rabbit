@@ -375,11 +375,24 @@ Sin habilidades, o concedidas sin su entrada, el recorrido de regresión de
 | Caja de 4 kg a 8 m/s contra el jugador quieto, 60 pasos | jugador en x = 1,669 m | `heavy`: jugador en x = 0,336 m |
 | Caer junto a una pared empujando hacia ella, 50 pasos | v_y = −1,925 m/s y acelerando | pegado 30 pasos; v_y mínima −1,039 m/s |
 
-Límite medido: sin `stick`, empujar contra una pared ya frena la caída por
-fricción de contacto (−1,925 m/s tras 50 pasos), aunque no la limita ni
-permite el salto de pared. La aplicación todavía no asigna teclas a
-`squeeze` y `heavy` ni concede habilidades por recogida (fase 2); no se han
-probado en live.
+Límites medidos:
+
+- Sin `stick`, empujar contra una pared ya frena la caída por fricción de
+  contacto (−1,925 m/s tras 50 pasos), aunque no la limita ni permite el salto
+  de pared.
+- Al aplastarse, el ensanchamiento no comprueba espacio. Pegado a una pared,
+  el solver lo separa 0,150 m con velocidad máxima 0,981 m/s. En un pozo de
+  1,1 m (cabe el jugador de 1 m, no el aplastado de 1,3 m) queda incrustado
+  0,1 m en cada pared, quieto y con la base a 0,025 m del suelo, sin fallo
+  ni estado no finito durante 120 pasos. Los niveles deben evitar pozos más
+  estrechos que el ancho aplastado.
+- Las habilidades no forman parte del escenario. Al empezar una grabación
+  MCP con habilidades concedidas, la grabación incluye un `sim_set_abilities`
+  inicial para que el replay sea idéntico.
+- En la aplicación, R recarga el documento de escena y vuelve a
+  `start_abilities`; el `sim_reset` de MCP conserva las habilidades
+  concedidas. La aplicación todavía no asigna teclas a `squeeze` y `heavy` ni
+  concede habilidades por recogida (fase 2); no se han probado en live.
 
 ### Nivel jugable: medidas headless — 2026-11-29
 
