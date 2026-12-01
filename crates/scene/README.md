@@ -319,6 +319,18 @@ bytes, 377 fotogramas): `docs\album\2026-11-30-game-prototype-campaign.png`.
 Cierra TASK-020. No usa `--campaign` ni el teclado (Enter, R, pérdidas), así que
 TASK-019 sigue pendiente.
 
+### Campaña: prueba con teclado — 2026-12-01
+
+El jugador ejecutó `--campaign schemas\examples\campaign\campaign.json` en
+Vulkan, jugó con teclado y resumió el resultado como «todo correcto» con los
+valores de controlador actuales de los niveles. El informe no detalla cada
+comprobación de TASK-019 (caída y reinicio por nivel, Enter, contador de
+caídas, sensación del controlador) ni se anotaron los pasos de victoria; los
+medidos siguen siendo 174, 292 y 196 (headless y grabación live). Ese día
+volvieron a pasar las pruebas de `crates\physics` y `crates\scene`; no se
+repitieron las de `crates\agent`, la raíz ni clippy. Cierra TASK-019 a partir
+de ese informe.
+
 ### Nivel jugable: medidas headless — 2026-11-29
 
 Base `d3f78b3c3b0a23c8b703f746c6228219941ae625` más los cambios
