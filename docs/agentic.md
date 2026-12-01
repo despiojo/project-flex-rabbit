@@ -34,9 +34,6 @@ el centro del jugador y no barre el trayecto entre pasos.
 - [x] TASK-010–018 añade una campaña de tres niveles, rutas headless con
   controles negativos y progresión/HUD en la aplicación. Resultados y límites
   medidos están en [`crates/scene/README.md`](../crates/scene/README.md#campaña-resultados-headless-2026-11-30).
-- [x] TASK-019: el 2026-12-01 el jugador informa de que la campaña con teclado
-  en Vulkan funciona en los tres niveles; el plan del prototipo queda
-  completado.
 - [x] Importación de modelos glTF de Blender y mallas para render y física
   (TASK-033); medidas y límites en
   [`crates/scene/README.md`](../crates/scene/README.md#modelos-de-blender-medidas--2026-11-29).
@@ -63,10 +60,11 @@ el centro del jugador y no barre el trayecto entre pasos.
   captura en el álbum.
 - [ ] Completar la aceptación visual y verificar el resultado del recorrido
   actualizado en live.
-- [ ] Completar la aceptación live de la campaña: se ejecutó en Vulkan y la
-  persona que jugó observó victoria al llegar a la meta; quedan sin confirmar
-  las caídas y reinicios en cada nivel, y falta el APNG. Detalles en
-  [`crates/scene/README.md`](../crates/scene/README.md#campaña-observación-live--2026-11-30).
+- [x] Aceptación live de la campaña (TASK-019/020): APNG guionizado en el
+  álbum y, el 2026-12-01, el jugador informa de que la campaña con teclado en
+  Vulkan funciona en los tres niveles; el plan del prototipo queda completado.
+  Detalles en
+  [`crates/scene/README.md`](../crates/scene/README.md#campaña-prueba-con-teclado--2026-12-01).
 - [ ] Exponer ragdoll y deformables cuando se integren (AG-24); el host de
   plugins nativos (AG-30) ya funciona opt-in en `flex-mcp` headless y en la
   aplicación gráfica.
