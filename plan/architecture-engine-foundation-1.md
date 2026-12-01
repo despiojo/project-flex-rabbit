@@ -35,6 +35,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] `flex://catalog/availability` lists all seven examples; a protocol test checks the published list against resource discovery.
 - [x] Headless CI includes the standalone `crates\model` tests alongside physics, agent, scene and plugin-api. The updated GitHub Actions workflow has not yet run.
 - [ ] Add a preserved visual album capture for the Blender import milestone; the previously observed live frame was not saved as an album artifact.
+- [ ] Execute the [second game prototype plan](feature-game-prototype-2.md): ability-based progression (squeeze, stick, heavy) with a render-only reactive blob around the rigid player core, swept pickup detection, horizontal camera follow, a three-level ability campaign, and an isolated spring-cluster blob experiment.
 
 ## 1. Requirements & Constraints
 

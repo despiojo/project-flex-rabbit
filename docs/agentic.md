@@ -93,6 +93,13 @@ el centro del jugador y no barre el trayecto entre pasos.
   La versión actualizada del flujo aún no se ha ejecutado en GitHub Actions.
 - [ ] Captura conservada del hito de importación en el
   [álbum](album/README.md).
+- [ ] Ejecutar el [segundo plan del prototipo](../plan/feature-game-prototype-2.md):
+  progresión por habilidades (aplastarse, pegarse, pesado) con un blob
+  reactivo solo de render alrededor del núcleo rígido, recogida barrida,
+  cámara que sigue al jugador en horizontal, una campaña de tres niveles y un
+  experimento aislado de blob con muelles. El plan prevé que `sim_load_scene`
+  acepte los campos nuevos con el mismo parser y una herramienta
+  `sim_set_abilities`; MCP no evalúa el gameplay.
 
 ## Principios
 
