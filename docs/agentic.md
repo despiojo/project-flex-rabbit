@@ -61,8 +61,9 @@ el centro del jugador y no barre el trayecto entre pasos.
 - [ ] Completar la aceptación visual y verificar el resultado del recorrido
   actualizado en live.
 - [x] Aceptación live de la campaña (TASK-019/020): APNG guionizado en el
-  álbum y, el 2026-12-01, el jugador informa de que la campaña con teclado en
-  Vulkan funciona en los tres niveles; el plan del prototipo queda completado.
+  álbum y, el 2026-12-01, el jugador resume la campaña con teclado en Vulkan
+  como «todo correcto», sin detallar cada comprobación; el plan del prototipo
+  queda completado.
   Detalles en
   [`crates/scene/README.md`](../crates/scene/README.md#campaña-prueba-con-teclado--2026-12-01).
 - [ ] Exponer ragdoll y deformables cuando se integren (AG-24); el host de

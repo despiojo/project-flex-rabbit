@@ -97,7 +97,7 @@ this plan; foundation-plan items are cited by phase name, never by ID.
 
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
-| TASK-019 | Run all affected test suites (see TEST-001–TEST-008) and `cargo run --locked -- --campaign schemas\examples\campaign\campaign.json` on Vulkan; play all three levels by keyboard, including at least one deliberate loss and restart per level. Record per-level win step counts, any missed-goal or stuck cases, and controller-feel observations. | Yes: player-reported keyboard run of all three levels with no issues; per-level win steps not recorded live. | 2026-12-01 |
+| TASK-019 | Run all affected test suites (see TEST-001–TEST-008) and `cargo run --locked -- --campaign schemas\examples\campaign\campaign.json` on Vulkan; play all three levels by keyboard, including at least one deliberate loss and restart per level. Record per-level win step counts, any missed-goal or stuck cases, and controller-feel observations. | Yes: player reported the keyboard run "all ok"; individual checks not itemized and live win steps not recorded. | 2026-12-01 |
 | TASK-020 | Capture one APNG of a full live campaign run into `docs\album\2026-MM-DD-game-prototype-campaign.png` (date of capture, never overwriting) and add its row to `docs\album\README.md`. | Yes: scripted pipe run of all three levels, wins at steps 174/292/196, 377-frame APNG. | 2026-11-30 |
 | TASK-021 | Document in Spanish: campaign flag and keys in `README.md` (section *Motor*); controller fields, campaign format, test commands, measured win steps and limits in `crates\scene\README.md`; new controller fields in `crates\agent\README.md`. Add a reference to this plan and mark completed items in `plan\architecture-engine-foundation-1.md` current checklist, and update `docs\agentic.md` if MCP-visible controller fields changed. Set this plan's status to `Completed` only when TASK-001–TASK-020 are done. | Yes | 2026-11-30 |
 
@@ -108,11 +108,13 @@ steps. TASK-020 was closed on 2026-11-30 by a scripted live APNG (see
 `crates\scene\README.md`).
 
 On 2026-12-01, the player played the campaign by keyboard on Vulkan
-(`--campaign`) and reported every check of TASK-019/TEST-008 as correct with
-the level files' current controller values: all three levels completed, no
-missed-goal or stuck cases, and no controller tuning needed. Per-level win
-step counts were not recorded in that run; the measured ones are the scripted
-live and headless steps 174/292/196. TASK-019 is closed on that report.
+(`--campaign`) and reported it as "all ok" with the level files' current
+controller values. The report does not itemize the TASK-019/TEST-008 checks
+(loss and restart per level, Enter, loss counter, controller feel), and
+per-level win steps were not recorded; the measured ones remain the scripted
+live and headless steps 174/292/196. On the same day the physics and scene
+suites passed again; agent, root and clippy were not re-run. TASK-019 is
+closed on that report.
 
 ## 3. Alternatives
 

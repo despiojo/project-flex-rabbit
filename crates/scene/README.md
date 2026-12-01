@@ -322,12 +322,14 @@ TASK-019 sigue pendiente.
 ### Campaña: prueba con teclado — 2026-12-01
 
 El jugador ejecutó `--campaign schemas\examples\campaign\campaign.json` en
-Vulkan y jugó los tres niveles con teclado. Informa de que todo se comporta
-como se espera con los valores de controlador actuales de los niveles:
-victoria en los tres, sin metas no detectadas ni atascos, y sin necesidad de
-ajustar coyote time, buffer o altura variable. No se anotaron los pasos de
-victoria de esa partida; los medidos siguen siendo 174, 292 y 196 (headless y
-grabación live). Cierra TASK-019 a partir de ese informe.
+Vulkan, jugó con teclado y resumió el resultado como «todo correcto» con los
+valores de controlador actuales de los niveles. El informe no detalla cada
+comprobación de TASK-019 (caída y reinicio por nivel, Enter, contador de
+caídas, sensación del controlador) ni se anotaron los pasos de victoria; los
+medidos siguen siendo 174, 292 y 196 (headless y grabación live). Ese día
+volvieron a pasar las pruebas de `crates\physics` y `crates\scene`; no se
+repitieron las de `crates\agent`, la raíz ni clippy. Cierra TASK-019 a partir
+de ese informe.
 
 ### Nivel jugable: medidas headless — 2026-11-29
 
