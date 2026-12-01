@@ -91,6 +91,11 @@ el centro del jugador y no barre el trayecto entre pasos.
   La versión actualizada del flujo aún no se ha ejecutado en GitHub Actions.
 - [ ] Captura conservada del hito de importación en el
   [álbum](album/README.md).
+- [ ] Ejecutar el [segundo plan del prototipo](../plan/feature-game-prototype-2.md):
+  detección barrida opt-in, coleccionables que pueden bloquear la meta,
+  cámara que sigue al jugador en horizontal y una campaña de dos niveles
+  largos. Los campos nuevos de escena se aceptan en `sim_load_scene`; MCP no
+  evalúa el gameplay.
 
 ## Principios
 
