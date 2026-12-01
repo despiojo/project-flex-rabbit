@@ -37,6 +37,7 @@ impl HeldKeys {
         ControlInput {
             move_x: i8::from(self.d || self.right) as f32 - i8::from(self.a || self.left) as f32,
             jump: self.space,
+            ..ControlInput::default()
         }
     }
 }

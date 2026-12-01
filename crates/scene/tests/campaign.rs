@@ -131,7 +131,11 @@ fn input_at(step: usize, segments: &[(usize, f32, bool)]) -> ControlInput {
         .find(|(start, _, _)| step >= *start)
         .copied()
         .unwrap_or((0, 0.0, false));
-    ControlInput { move_x, jump }
+    ControlInput {
+        move_x,
+        jump,
+        ..ControlInput::default()
+    }
 }
 
 #[derive(Debug)]

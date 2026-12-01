@@ -22,6 +22,7 @@ fn route_input(step: u32) -> ControlInput {
             0.0
         },
         jump: [48, 115, 180].contains(&step),
+        ..ControlInput::default()
     }
 }
 

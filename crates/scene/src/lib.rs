@@ -9,9 +9,9 @@
 
 use flex_model::{Model, ModelError};
 use flex_physics::{
-    Articulation, AxisLocks, BoxId, BoxSpec, ControllerSpec, JointBody, JointKind, JointSpec,
-    MAX_SOLVER_ITERATIONS, MIN_JOINT_AXIS_LENGTH, MeshShape, PlatformSpec, Scenario, Simulation,
-    StaticMeshSpec,
+    Abilities, Articulation, AxisLocks, BoxId, BoxSpec, ControllerSpec, JointBody, JointKind,
+    JointSpec, MAX_SOLVER_ITERATIONS, MIN_JOINT_AXIS_LENGTH, MeshShape, PlatformSpec, Scenario,
+    Simulation, StaticMeshSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -158,6 +158,7 @@ pub struct Scene {
     articulation: Articulation,
     gameplay: Option<Gameplay>,
     lighting: Option<Lighting>,
+    start_abilities: Abilities,
     body_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
     static_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
 }
@@ -285,15 +286,26 @@ impl Scene {
     pub fn to_physics(&self) -> (Scenario, Articulation) {
         (self.scenario.clone(), self.articulation.clone())
     }
-    /// Constructs the authoritative simulation; `reset` reproduces this scene.
+    /// Abilities the player holds when this scene is loaded on its own
+    /// (`player.start_abilities`).
+    pub fn start_abilities(&self) -> Abilities {
+        self.start_abilities
+    }
+    /// Constructs the authoritative simulation with `start_abilities` granted;
+    /// `reset` reproduces this scene and keeps the abilities held at that time.
     pub fn build(&self) -> Result<Simulation, SceneError> {
-        Simulation::with_articulation(self.scenario.clone(), self.articulation.clone()).map_err(
-            |e| SceneError {
-                code: ErrorCode::PhysicsRejected,
-                path: String::new(),
-                message: format!("flex-physics rejected the scene: {e:?}"),
-            },
-        )
+        let rejected = |e| SceneError {
+            code: ErrorCode::PhysicsRejected,
+            path: String::new(),
+            message: format!("flex-physics rejected the scene: {e:?}"),
+        };
+        let mut sim =
+            Simulation::with_articulation(self.scenario.clone(), self.articulation.clone())
+                .map_err(rejected)?;
+        if self.start_abilities != Abilities::default() {
+            sim.set_abilities(self.start_abilities).map_err(rejected)?;
+        }
+        Ok(sim)
     }
 }
 
@@ -386,6 +398,56 @@ struct PlayerDef {
     jump_release_scale: f32,
     #[serde(deserialize_with = "lossy")]
     ground_normal_min_y: f32,
+    #[serde(deserialize_with = "lossy")]
+    squeeze_height_scale: f32,
+    #[serde(deserialize_with = "lossy")]
+    squeeze_width_scale: f32,
+    #[serde(deserialize_with = "lossy")]
+    wall_normal_min_x: f32,
+    #[serde(deserialize_with = "lossy")]
+    wall_slide_speed: f32,
+    #[serde(deserialize_with = "lossy")]
+    wall_jump_speed_x: f32,
+    #[serde(deserialize_with = "lossy")]
+    heavy_mass_scale: f32,
+    start_abilities: Vec<AbilityName>,
+}
+
+/// Ability names accepted by `player.start_abilities`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbilityName {
+    Squeeze,
+    Stick,
+    Heavy,
+}
+
+impl AbilityName {
+    pub const ALL: [AbilityName; 3] = [Self::Squeeze, Self::Stick, Self::Heavy];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Squeeze => "squeeze",
+            Self::Stick => "stick",
+            Self::Heavy => "heavy",
+        }
+    }
+
+    pub fn is_in(self, abilities: Abilities) -> bool {
+        match self {
+            Self::Squeeze => abilities.squeeze,
+            Self::Stick => abilities.stick,
+            Self::Heavy => abilities.heavy,
+        }
+    }
+
+    pub fn grant(self, abilities: &mut Abilities) {
+        match self {
+            Self::Squeeze => abilities.squeeze = true,
+            Self::Stick => abilities.stick = true,
+            Self::Heavy => abilities.heavy = true,
+        }
+    }
 }
 
 impl Default for PlayerDef {
@@ -401,6 +463,13 @@ impl Default for PlayerDef {
             jump_buffer_steps: c.jump_buffer_steps,
             jump_release_scale: c.jump_release_scale,
             ground_normal_min_y: c.ground_normal_min_y,
+            squeeze_height_scale: c.squeeze_height_scale,
+            squeeze_width_scale: c.squeeze_width_scale,
+            wall_normal_min_x: c.wall_normal_min_x,
+            wall_slide_speed: c.wall_slide_speed,
+            wall_jump_speed_x: c.wall_jump_speed_x,
+            heavy_mass_scale: c.heavy_mass_scale,
+            start_abilities: Vec::new(),
         }
     }
 }
@@ -852,8 +921,15 @@ impl Errors {
         }
     }
     fn unit_interval(&mut self, v: f32, path: String) {
+        self.within(v, 0.0, 1.0, path);
+    }
+    fn within(&mut self, v: f32, min: f32, max: f32, path: String) {
         if self.finite(&[v], &path) {
-            self.check((0.0..=1.0).contains(&v), path, "must be in [0, 1]");
+            self.check(
+                (min..=max).contains(&v),
+                path,
+                &format!("must be in [{min}, {max}]"),
+            );
         }
     }
     fn positive3(&mut self, v: &[f32; 3], path: String) {
@@ -1295,6 +1371,34 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             player.ground_normal_min_y,
             "/player/ground_normal_min_y".into(),
         );
+        for (field, value, min, max) in [
+            (
+                "squeeze_height_scale",
+                player.squeeze_height_scale,
+                0.2,
+                1.0,
+            ),
+            ("squeeze_width_scale", player.squeeze_width_scale, 1.0, 2.0),
+            ("wall_normal_min_x", player.wall_normal_min_x, 0.0, 1.0),
+            ("heavy_mass_scale", player.heavy_mass_scale, 1.0, 20.0),
+        ] {
+            e.within(value, min, max, format!("/player/{field}"));
+        }
+        for (field, value) in [
+            ("wall_slide_speed", player.wall_slide_speed),
+            ("wall_jump_speed_x", player.wall_jump_speed_x),
+        ] {
+            e.non_negative(value, format!("/player/{field}"));
+        }
+        for (i, ability) in player.start_abilities.iter().enumerate() {
+            if player.start_abilities[..i].contains(ability) {
+                e.push(
+                    ErrorCode::InvalidValue,
+                    format!("/player/start_abilities/{i}"),
+                    format!("duplicate ability \"{}\"", ability.as_str()),
+                );
+            }
+        }
         let body = match &player.body {
             None => {
                 e.push(ErrorCode::InvalidId, "/player/body", "body is required");
@@ -1322,8 +1426,22 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             jump_buffer_steps: player.jump_buffer_steps,
             jump_release_scale: player.jump_release_scale,
             ground_normal_min_y: player.ground_normal_min_y,
+            squeeze_height_scale: player.squeeze_height_scale,
+            squeeze_width_scale: player.squeeze_width_scale,
+            wall_normal_min_x: player.wall_normal_min_x,
+            wall_slide_speed: player.wall_slide_speed,
+            wall_jump_speed_x: player.wall_jump_speed_x,
+            heavy_mass_scale: player.heavy_mass_scale,
         })
     });
+    let mut start_abilities = Abilities::default();
+    for ability in file
+        .player
+        .as_ref()
+        .map_or(&[][..], |p| &p.start_abilities[..])
+    {
+        ability.grant(&mut start_abilities);
+    }
     let gameplay = file.gameplay.and_then(|gameplay| {
         e.finite(&gameplay.goal.center, "/gameplay/goal/center");
         e.positive3(
@@ -1366,6 +1484,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         articulation: Articulation { box_locks, joints },
         gameplay,
         lighting: file.lighting,
+        start_abilities,
         body_render_meshes,
         static_render_meshes,
     })

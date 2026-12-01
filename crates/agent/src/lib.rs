@@ -11,7 +11,7 @@
 //! protocol messages receive JSON-RPC errors.
 
 use flex_physics::{
-    BoxId, BoxProperties, BoxSpec, BoxState, ControlInput, ControllerSpec, Diagnostics,
+    Abilities, BoxId, BoxProperties, BoxSpec, BoxState, ControlInput, ControllerSpec, Diagnostics,
     PhysicsError, PlatformSpec, Pose, Scenario, Simulation,
 };
 use flex_plugin_api::{
@@ -116,7 +116,9 @@ fn physics_error(error: &PhysicsError) -> ToolError {
             "invalid_configuration",
             "values must be finite; extents, mass and static contact frequency > 0; friction, damping and soft CCD prediction >= 0; restitution in 0..=1; \
              solver_iterations in 1..=128; timestep in 0.0001..=1 s; box Z velocity must be 0; \
-             controller body must reference a scenario box, speeds/accelerations >= 0, jump_release_scale and ground_normal_min_y in 0..=1",
+             controller body must reference a scenario box, speeds/accelerations >= 0, jump_release_scale and ground_normal_min_y in 0..=1, \
+             squeeze_height_scale in 0.2..=1, squeeze_width_scale in 1..=2, wall_normal_min_x in 0..=1, heavy_mass_scale in 1..=20; \
+             player inputs and abilities require a controller",
         ),
         PhysicsError::InvalidElapsed => ToolError::new("invalid_elapsed", "invalid elapsed time"),
         PhysicsError::UnknownBox => ToolError::new("unknown_box", "box id does not exist"),
@@ -248,6 +250,12 @@ struct ControllerInput {
     jump_buffer_steps: u32,
     jump_release_scale: f32,
     ground_normal_min_y: f32,
+    squeeze_height_scale: f32,
+    squeeze_width_scale: f32,
+    wall_normal_min_x: f32,
+    wall_slide_speed: f32,
+    wall_jump_speed_x: f32,
+    heavy_mass_scale: f32,
 }
 
 impl Default for ControllerInput {
@@ -263,6 +271,12 @@ impl Default for ControllerInput {
             jump_buffer_steps: c.jump_buffer_steps,
             jump_release_scale: c.jump_release_scale,
             ground_normal_min_y: c.ground_normal_min_y,
+            squeeze_height_scale: c.squeeze_height_scale,
+            squeeze_width_scale: c.squeeze_width_scale,
+            wall_normal_min_x: c.wall_normal_min_x,
+            wall_slide_speed: c.wall_slide_speed,
+            wall_jump_speed_x: c.wall_jump_speed_x,
+            heavy_mass_scale: c.heavy_mass_scale,
         }
     }
 }
@@ -279,6 +293,12 @@ impl From<ControllerInput> for ControllerSpec {
             jump_buffer_steps: c.jump_buffer_steps,
             jump_release_scale: c.jump_release_scale,
             ground_normal_min_y: c.ground_normal_min_y,
+            squeeze_height_scale: c.squeeze_height_scale,
+            squeeze_width_scale: c.squeeze_width_scale,
+            wall_normal_min_x: c.wall_normal_min_x,
+            wall_slide_speed: c.wall_slide_speed,
+            wall_jump_speed_x: c.wall_jump_speed_x,
+            heavy_mass_scale: c.heavy_mass_scale,
         }
     }
 }
@@ -288,6 +308,18 @@ impl From<ControllerInput> for ControllerSpec {
 struct ControlToolInput {
     move_x: f32,
     jump: bool,
+    #[serde(default)]
+    squeeze: bool,
+    #[serde(default)]
+    heavy: bool,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AbilitiesInput {
+    squeeze: bool,
+    stick: bool,
+    heavy: bool,
 }
 
 impl ControlToolInput {
@@ -546,7 +578,13 @@ fn controller_schema() -> Value {
             "coyote_steps": { "type": "integer", "minimum": 0, "maximum": 4294967295_u64, "default": 0 },
             "jump_buffer_steps": { "type": "integer", "minimum": 0, "maximum": 4294967295_u64, "default": 0 },
             "jump_release_scale": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 },
-            "ground_normal_min_y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 }
+            "ground_normal_min_y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 },
+            "squeeze_height_scale": { "type": "number", "minimum": 0.2, "maximum": 1, "default": 0.5 },
+            "squeeze_width_scale": { "type": "number", "minimum": 1, "maximum": 2, "default": 1.3 },
+            "wall_normal_min_x": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 },
+            "wall_slide_speed": { "type": "number", "minimum": 0, "default": 1 },
+            "wall_jump_speed_x": { "type": "number", "minimum": 0, "default": 4 },
+            "heavy_mass_scale": { "type": "number", "minimum": 1, "maximum": 20, "default": 4 }
         }
     })
 }
@@ -554,7 +592,9 @@ fn controller_schema() -> Value {
 fn control_properties_schema() -> Value {
     json!({
         "move_x": { "type": "number", "minimum": -1, "maximum": 1, "description": "Held horizontal input." },
-        "jump": { "type": "boolean", "description": "Held jump; fires on press edge, with controller coyote time and buffering if configured." }
+        "jump": { "type": "boolean", "description": "Held jump; fires on press edge, with controller coyote time and buffering if configured. Also wall-jumps while clinging with stick." },
+        "squeeze": { "type": "boolean", "default": false, "description": "Held squeeze; shrinks the player only while the squeeze ability is granted, and expands back only when there is room." },
+        "heavy": { "type": "boolean", "default": false, "description": "Held heavy; multiplies the player's mass only while the heavy ability is granted." }
     })
 }
 
@@ -622,6 +662,19 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object", "properties": control_properties_schema(),
                 "required": ["move_x", "jump"], "additionalProperties": false
+            }
+        },
+        {
+            "name": "sim_set_abilities",
+            "description": "Replace the set of abilities granted to the player (omitted abilities are revoked), without advancing physics. squeeze: holding the squeeze input shrinks the collider; stick: pushing into a wall while airborne clings and jump pushes off; heavy: holding the heavy input multiplies mass. Requires a controller; available headless and live. Reset keeps the granted set.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "squeeze": { "type": "boolean", "default": false },
+                    "stick": { "type": "boolean", "default": false },
+                    "heavy": { "type": "boolean", "default": false }
+                },
+                "additionalProperties": false
             }
         },
         {
@@ -791,7 +844,7 @@ struct ReplayInput {
     recording: Recording,
 }
 
-const RECORDABLE_TOOLS: [&str; 8] = [
+const RECORDABLE_TOOLS: [&str; 9] = [
     "sim_create",
     "sim_load_scene",
     "sim_reset",
@@ -800,6 +853,7 @@ const RECORDABLE_TOOLS: [&str; 8] = [
     "sim_configure",
     "sim_set_box_properties",
     "sim_control",
+    "sim_set_abilities",
 ];
 
 impl Default for Server {
@@ -1077,10 +1131,32 @@ impl Server {
                     None => (Some(scenario_json(self.sim.scenario())), None),
                 };
                 let baseline = initial_scenario.as_ref().or(initial_scene.as_ref());
+                // Abilities survive reset but are not part of the baseline, so a
+                // granted set is recorded as the first command.
+                let commands: Vec<RecordedCommand> = self
+                    .sim
+                    .abilities()
+                    .filter(|a| *a != Abilities::default())
+                    .map(|a| RecordedCommand {
+                        name: "sim_set_abilities".to_owned(),
+                        arguments: json!({ "squeeze": a.squeeze, "stick": a.stick, "heavy": a.heavy }),
+                    })
+                    .into_iter()
+                    .collect();
                 let encoded_bytes = serde_json::to_vec(&baseline)
                     .map_err(|error| ToolError::new("internal_error", error.to_string()))?
                     .len()
-                    .saturating_add(RECORDING_ENVELOPE_BYTES);
+                    .saturating_add(RECORDING_ENVELOPE_BYTES)
+                    .saturating_add(
+                        commands
+                            .iter()
+                            .map(|c| {
+                                c.arguments.to_string().len()
+                                    + c.name.len()
+                                    + RECORDED_COMMAND_ENVELOPE_BYTES
+                            })
+                            .sum(),
+                    );
                 if encoded_bytes > MAX_RECORDING_BYTES {
                     return Err(ToolError::new(
                         "limit_exceeded",
@@ -1093,7 +1169,7 @@ impl Server {
                     engine_version: flex_physics::ENGINE_VERSION.to_owned(),
                     initial_scenario,
                     initial_scene,
-                    commands: Vec::new(),
+                    commands,
                     encoded_bytes,
                     invalidated: None,
                 });
@@ -1406,6 +1482,7 @@ impl SimulationTools<'_> {
             }
             "sim_step" => self.step(parse(arguments)?),
             "sim_control" => self.control(parse(arguments)?),
+            "sim_set_abilities" => self.set_abilities(parse(arguments)?),
             "sim_state" => {
                 let input: StateInput = parse(arguments)?;
                 Ok(self.state(input.include_boxes))
@@ -1441,8 +1518,16 @@ impl SimulationTools<'_> {
             })).collect::<Vec<_>>(),
             "controller": self.sim.controller_state().map(|c| json!({
                 "spec": controller_json(&c.spec),
-                "input": { "move_x": c.input.move_x, "jump": c.input.jump },
+                "input": {
+                    "move_x": c.input.move_x, "jump": c.input.jump,
+                    "squeeze": c.input.squeeze, "heavy": c.input.heavy,
+                },
                 "grounded": c.grounded, "jumps": c.jumps,
+                "abilities": {
+                    "squeeze": c.abilities.squeeze, "stick": c.abilities.stick,
+                    "heavy": c.abilities.heavy,
+                },
+                "squeezed": c.squeezed, "clinging": c.clinging, "heavy": c.heavy,
             })),
             "floor": {
                 "pose": pose_json(&floor.pose),
@@ -1502,8 +1587,27 @@ impl SimulationTools<'_> {
             .set_control_input(ControlInput {
                 move_x: input.move_x,
                 jump: input.jump,
+                squeeze: input.squeeze,
+                heavy: input.heavy,
             })
             .map_err(|e| physics_error(&e))
+    }
+
+    fn set_abilities(&mut self, input: AbilitiesInput) -> Result<Value, ToolError> {
+        if self.sim.controller_state().is_none() {
+            return Err(ToolError::new(
+                "no_controller",
+                "scenario has no controller",
+            ));
+        }
+        self.sim
+            .set_abilities(Abilities {
+                squeeze: input.squeeze,
+                stick: input.stick,
+                heavy: input.heavy,
+            })
+            .map_err(|e| physics_error(&e))?;
+        Ok(self.state(false))
     }
 
     fn step_script(
@@ -1719,6 +1823,12 @@ fn controller_json(c: &ControllerSpec) -> Value {
         "coyote_steps": c.coyote_steps, "jump_buffer_steps": c.jump_buffer_steps,
         "jump_release_scale": c.jump_release_scale,
         "ground_normal_min_y": c.ground_normal_min_y,
+        "squeeze_height_scale": c.squeeze_height_scale,
+        "squeeze_width_scale": c.squeeze_width_scale,
+        "wall_normal_min_x": c.wall_normal_min_x,
+        "wall_slide_speed": c.wall_slide_speed,
+        "wall_jump_speed_x": c.wall_jump_speed_x,
+        "heavy_mass_scale": c.heavy_mass_scale,
     })
 }
 
