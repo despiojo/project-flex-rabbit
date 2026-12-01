@@ -1293,7 +1293,7 @@ fn player_control_moves_jumps_on_edges_and_replays_exactly() {
     let reset = call(&mut server, "sim_reset", json!({}))["structuredContent"].clone();
     assert_eq!(
         reset["controller"]["input"],
-        json!({ "move_x": 0.0, "jump": false })
+        json!({ "move_x": 0.0, "jump": false, "squeeze": false, "heavy": false })
     );
     assert_eq!(reset["controller"]["jumps"], 0);
     assert_eq!(
@@ -1315,6 +1315,85 @@ fn controller_options_round_trip_through_mcp() {
     assert_eq!(controller["coyote_steps"], 6);
     assert_eq!(controller["jump_buffer_steps"], 5);
     assert_eq!(controller["jump_release_scale"], 0.5);
+}
+
+#[test]
+fn abilities_are_granted_applied_recorded_and_kept_by_reset() {
+    let mut server = Server::new();
+    assert_eq!(
+        call(&mut server, "sim_set_abilities", json!({ "squeeze": true }))["structuredContent"]["error"]
+            ["code"],
+        "no_controller"
+    );
+    let mut scenario = player_scenario();
+    scenario["controller"]["heavy_mass_scale"] = json!(6);
+    scenario["controller"]["squeeze_height_scale"] = json!(0.4);
+    let created = call(&mut server, "sim_create", scenario);
+    assert_eq!(created["isError"], false, "{created}");
+    let spec = &created["structuredContent"]["controller"]["spec"];
+    assert_eq!(spec["heavy_mass_scale"], 6.0);
+    assert_eq!(spec["wall_jump_speed_x"], 4.0);
+    assert_eq!(
+        call(&mut server, "sim_set_abilities", json!({ "fly": true }))["structuredContent"]["error"]
+            ["code"],
+        "invalid_arguments"
+    );
+
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    let granted = call(
+        &mut server,
+        "sim_set_abilities",
+        json!({ "squeeze": true, "heavy": true }),
+    );
+    assert_eq!(granted["isError"], false, "{granted}");
+    assert_eq!(
+        granted["structuredContent"]["controller"]["abilities"],
+        json!({ "squeeze": true, "stick": false, "heavy": true })
+    );
+    call(&mut server, "sim_step", json!({ "steps": 30 }));
+    call(
+        &mut server,
+        "sim_control",
+        json!({ "move_x": 0, "jump": false, "squeeze": true, "heavy": true }),
+    );
+    let state = call(&mut server, "sim_step", json!({ "steps": 2 }))["structuredContent"].clone();
+    let controller = &state["controller"];
+    assert_eq!(controller["squeezed"], true, "{state}");
+    assert_eq!(controller["heavy"], true);
+    assert_eq!(controller["clinging"], false);
+    let full = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    assert_eq!(full["boxes"][0]["half_extents"][1], f64::from(0.5_f32 * 0.4));
+    let recording =
+        call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
+    assert!(
+        recording["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "sim_set_abilities")
+    );
+    let replay = call(&mut server, "sim_replay", json!({ "recording": recording }));
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(replay["structuredContent"]["final_state"], full);
+
+    let reset = call(&mut server, "sim_reset", json!({}))["structuredContent"].clone();
+    assert_eq!(
+        reset["controller"]["abilities"],
+        json!({ "squeeze": true, "stick": false, "heavy": true })
+    );
+    assert_eq!(reset["controller"]["squeezed"], false);
+    let listed =
+        flex_agent::handle_request(json!({ "id": 1, "method": "tools/list" }), false, |_, _| {
+            panic!("not a command")
+        })
+        .unwrap();
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "sim_set_abilities")
+    );
 }
 
 #[test]

@@ -1697,6 +1697,7 @@ mod tests {
         scene.set_player_input(ControlInput {
             move_x: 1.0,
             jump: false,
+            ..ControlInput::default()
         });
         scene.resume_clock(start);
         scene
@@ -1718,6 +1719,7 @@ mod tests {
         scene.set_player_input(ControlInput {
             move_x: 1.0,
             jump: false,
+            ..ControlInput::default()
         });
         scene.advance(now + Duration::from_secs(10)).unwrap();
         assert_eq!(scene.simulation.diagnostics().steps, 0);
@@ -1733,6 +1735,7 @@ mod tests {
         scene.set_player_input(ControlInput {
             move_x: -1.0,
             jump: false,
+            ..ControlInput::default()
         });
         scene
             .apply_agent("sim_step", serde_json::json!({"steps": 2}), now)
@@ -1824,6 +1827,7 @@ mod tests {
                     0.0
                 },
                 jump: [48, 115, 180].contains(&step),
+                ..ControlInput::default()
             });
             scene.single_step().unwrap();
         }
@@ -1831,6 +1835,7 @@ mod tests {
         scene.set_player_input(ControlInput {
             move_x: -1.0,
             jump: false,
+            ..ControlInput::default()
         });
         for _ in 0..30 {
             scene.single_step().unwrap();
@@ -1841,6 +1846,7 @@ mod tests {
         scene.set_player_input(ControlInput {
             move_x: -1.0,
             jump: false,
+            ..ControlInput::default()
         });
         for _ in 0..100 {
             scene.single_step().unwrap();
@@ -1891,6 +1897,7 @@ mod tests {
             let input = ControlInput {
                 move_x: 1.0,
                 jump: false,
+                ..ControlInput::default()
             };
             reference.set_player_input(input);
             batched.set_player_input(input);

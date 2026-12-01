@@ -186,6 +186,13 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   por paso fijo. Con los valores por defecto, el salto solo requiere el flanco
   de pulsación estando apoyado; los contadores opt-in habilitan coyote time y
   buffer de salto, y soltarlo reduce la velocidad ascendente según la escala.
+  Ajustes de habilidades: `squeeze_height_scale` 0.5 (0.2–1),
+  `squeeze_width_scale` 1.3 (1–2), `wall_normal_min_x` 0.7 (0–1),
+  `wall_slide_speed` 1 m/s y `wall_jump_speed_x` 4 m/s (≥ 0) y
+  `heavy_mass_scale` 4 (1–20). `start_abilities` (predeterminado `[]`) es una
+  lista sin repetir de `squeeze`, `stick` y `heavy` que `Scene::build`
+  concede al cargar la escena sola. Ver
+  [habilidades del jugador](#habilidades-del-jugador-2026-12-01).
 - `gameplay` es opcional, requiere un jugador válido y contiene `goal`
   (`center`, `half_extents` positivos) y `kill_y` finito. Todos los vectores
   tienen tres componentes y los números deben ser representables en f32.
@@ -330,6 +337,49 @@ medidos siguen siendo 174, 292 y 196 (headless y grabación live). Ese día
 volvieron a pasar las pruebas de `crates\physics` y `crates\scene`; no se
 repitieron las de `crates\agent`, la raíz ni clippy. Cierra TASK-019 a partir
 de ese informe.
+
+### Habilidades del jugador (2026-12-01)
+
+Fase 1 del [segundo plan del prototipo](../../plan/feature-game-prototype-2.md).
+`flex_physics::Abilities {squeeze, stick, heavy}` se concede con
+`Simulation::set_abilities` (o `player.start_abilities`, o la herramienta MCP
+`sim_set_abilities`); el controlador la aplica al inicio de cada paso fijo,
+así que se reproduce exactamente desde un guion de entradas. `reset` conserva
+las habilidades concedidas y devuelve al jugador a su tamaño y masa iniciales.
+
+- **Aplastarse (`squeeze`)**: mientras se mantiene `ControlInput::squeeze`,
+  el colisionador cuboide pasa a `alto × squeeze_height_scale` y
+  `ancho × squeeze_width_scale`, con la cara inferior a la misma altura y la
+  velocidad intacta. Al soltar, solo recupera el tamaño si una caja de
+  prueba del tamaño completo (cada semieje reducido 0,02 m) no solapa ningún
+  otro colisionador; si no, sigue aplastado y reintenta en cada paso. No se
+  aplica a jugadores con malla convexa.
+- **Pegarse (`stick`)**: en el aire, si hay un contacto con normal
+  `|x| ≥ wall_normal_min_x` a ≤ 0,02 m y `move_x` empuja hacia esa pared, la
+  velocidad vertical se limita a `-wall_slide_speed` antes de integrar. Un
+  flanco de salto (o un salto en buffer) mientras se está pegado da
+  `wall_jump_speed_x` alejándose de la pared y `jump_speed` hacia arriba,
+  cuenta como salto y no habilita el coyote time.
+- **Peso (`heavy`)**: mientras se mantiene `ControlInput::heavy`, la masa del
+  colisionador es `masa × heavy_mass_scale`; se restaura al soltar.
+
+Sin habilidades, o concedidas sin su entrada, el recorrido de regresión de
+300 pasos da el mismo hash bit a bit (`0x2b2c18b815bdb0ea`). Medidas de
+`cargo test --manifest-path crates\physics\Cargo.toml --test abilities --
+--nocapture` (jugador 1 × 1 × 1 m, 1 kg, valores por defecto, 60 Hz):
+
+| Ensayo | Sin habilidad | Con habilidad |
+|--------|---------------|---------------|
+| Hueco de 0,6 m de alto, avanzar 181 pasos | se detiene en x = 1,500 m | aplastado, llega a x = 14,583 m |
+| Empujar una caja de 4 kg 120 pasos | caja en x = 7,698 m | `heavy`: caja en x = 10,156 m |
+| Caja de 4 kg a 8 m/s contra el jugador quieto, 60 pasos | jugador en x = 1,669 m | `heavy`: jugador en x = 0,336 m |
+| Caer junto a una pared empujando hacia ella, 50 pasos | v_y = −1,925 m/s y acelerando | pegado 30 pasos; v_y mínima −1,039 m/s |
+
+Límite medido: sin `stick`, empujar contra una pared ya frena la caída por
+fricción de contacto (−1,925 m/s tras 50 pasos), aunque no la limita ni
+permite el salto de pared. La aplicación todavía no asigna teclas a
+`squeeze` y `heavy` ni concede habilidades por recogida (fase 2); no se han
+probado en live.
 
 ### Nivel jugable: medidas headless — 2026-11-29
 

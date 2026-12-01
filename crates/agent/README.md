@@ -174,7 +174,8 @@ predeterminado y live anuncian `false`. Recursos y prompts anuncian
 | `sim_load_scene` | Valida una escena `flex-scene` v1 (`scene`) o un ejemplo incorporado (`example`) y sustituye la simulación por su `Scenario` y sus uniones, también en live. |
 | `sim_reset` | Reconstruye el escenario (o la escena cargada, con sus uniones) y elimina cajas añadidas y fallos. |
 | `sim_step` | Avanza N pasos fijos (máx. 36.000) y devuelve penetración máxima, \|Z\| máximo, velocidad máxima y diagnósticos. |
-| `sim_control` | Fija la entrada horizontal y salto del jugador, sin avanzar física (headless y live). |
+| `sim_control` | Fija la entrada horizontal, salto, aplastarse (`squeeze`) y peso (`heavy`) del jugador, sin avanzar física (headless y live). |
+| `sim_set_abilities` | Sustituye las habilidades concedidas al jugador (`squeeze`, `stick`, `heavy`), sin avanzar física (headless y live). |
 | `sim_state` | Diagnósticos, suelo, plataformas, controlador y estado de cada caja. |
 | `sim_add_box` | Añade una caja dinámica restringida al plano XY (máx. 1.000 cajas). |
 | `sim_configure` | Cambia gravedad, paso fijo o iteraciones; valida todo antes de aplicar. |
@@ -200,8 +201,8 @@ Los fallos de herramienta devuelven `isError: true` y
 `structuredContent.error.code`: `invalid_arguments`, `invalid_configuration`,
 `unknown_box`, `limit_exceeded`, `recording_invalidated`, `invalid_state`,
 `invalid_scene` o `unknown_example` (`sim_evaluate` añade
-`unsupported_objective`). `sim_control` y los scripts de evaluación sin
-controlador devuelven `no_controller`.
+`unsupported_objective`). `sim_control`, `sim_set_abilities` y los scripts
+de evaluación sin controlador devuelven `no_controller`.
 Si `sim_step` falla, el error incluye en `data` las métricas hasta el paso
 fallido. Los errores de protocolo usan códigos JSON-RPC (-32700, -32600,
 -32601, -32602).
@@ -254,9 +255,20 @@ una ventana de coyote tras dejar el apoyo y recordar la pulsación antes de
 aterrizar. En el flanco de liberación, `jump_release_scale` multiplica la
 velocidad ascendente positiva.
 
+`sim_control` admite además `squeeze` y `heavy` (mantenidos, `false` por
+defecto); solo actúan si la habilidad correspondiente está concedida.
+`sim_set_abilities` recibe `{squeeze, stick, heavy}` (booleanos, `false` por
+defecto) y sustituye el conjunto completo; `sim_reset` lo conserva, y se graba
+y reproduce como los demás comandos de mutación. El controlador admite los
+ajustes `squeeze_height_scale` (0.5, 0.2–1), `squeeze_width_scale` (1.3, 1–2),
+`wall_normal_min_x` (0.7, 0–1), `wall_slide_speed` (1 m/s, ≥ 0),
+`wall_jump_speed_x` (4 m/s, ≥ 0) y `heavy_mass_scale` (4, 1–20). La mecánica
+y sus medidas están en [`crates/scene/README.md`](../scene/README.md#habilidades-del-jugador-2026-12-01).
+
 `sim_state`, los comandos que devuelven estado y el informe de `sim_step`
 incluyen `platforms: [{id, pose, half_extents, collider}]` y
-`controller: {spec, input: {move_x, jump}, grounded, jumps}` (o `null`).
+`controller: {spec, input: {move_x, jump, squeeze, heavy}, grounded, jumps,
+abilities: {squeeze, stick, heavy}, squeezed, clinging, heavy}` (o `null`).
 `include_boxes: false` solo omite las cajas, no estas dos propiedades.
 `grounded` describe los contactos del último paso, no una predicción.
 Los índices de plataformas son independientes de los de cajas; ambos

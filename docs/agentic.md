@@ -97,9 +97,13 @@ el centro del jugador y no barre el trayecto entre pasos.
   progresión por habilidades (aplastarse, pegarse, pesado) con un blob
   reactivo solo de render alrededor del núcleo rígido, recogida barrida,
   cámara que sigue al jugador en horizontal, una campaña de tres niveles y un
-  experimento aislado de blob con muelles. El plan prevé que `sim_load_scene`
-  acepte los campos nuevos con el mismo parser y una herramienta
-  `sim_set_abilities`; MCP no evalúa el gameplay.
+  experimento aislado de blob con muelles. MCP no evalúa el gameplay.
+  Fase 1 hecha (2026-12-01): habilidades `squeeze`, `stick` y `heavy` en el
+  controlador físico, `player.start_abilities` y ajustes en escenas, y en MCP
+  `sim_set_abilities`, `squeeze`/`heavy` en `sim_control` y en los guiones de
+  evaluación, y el estado `abilities`/`squeezed`/`clinging`/`heavy`. Medidas en
+  [`crates/scene/README.md`](../crates/scene/README.md#habilidades-del-jugador-2026-12-01);
+  aún sin teclas ni prueba live.
 
 ## Principios
 

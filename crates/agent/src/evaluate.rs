@@ -67,6 +67,10 @@ pub(super) struct ScriptInput {
     pub step: u32,
     move_x: f32,
     jump: bool,
+    #[serde(default)]
+    squeeze: bool,
+    #[serde(default)]
+    heavy: bool,
 }
 
 impl ScriptInput {
@@ -74,6 +78,8 @@ impl ScriptInput {
         ControlToolInput {
             move_x: self.move_x,
             jump: self.jump,
+            squeeze: self.squeeze,
+            heavy: self.heavy,
         }
     }
 }

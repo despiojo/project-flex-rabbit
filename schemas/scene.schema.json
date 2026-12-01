@@ -64,7 +64,21 @@
         "coyote_steps": { "type": "integer", "minimum": 0, "maximum": 30, "default": 0, "description": "Extra fixed steps in which a jump can still fire after leaving support." },
         "jump_buffer_steps": { "type": "integer", "minimum": 0, "maximum": 30, "default": 0, "description": "Fixed steps for which a jump press is remembered before landing." },
         "jump_release_scale": { "type": "number", "minimum": 0, "maximum": 1, "default": 1, "description": "Multiplier applied to upward velocity when jump is released." },
-        "ground_normal_min_y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 }
+        "ground_normal_min_y": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 },
+        "squeeze_height_scale": { "type": "number", "minimum": 0.2, "maximum": 1, "default": 0.5, "description": "Collider height multiplier while squeezed." },
+        "squeeze_width_scale": { "type": "number", "minimum": 1, "maximum": 2, "default": 1.3, "description": "Collider width (X) multiplier while squeezed." },
+        "wall_normal_min_x": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7, "description": "Minimum |X| of a contact normal to count as a wall for stick." },
+        "wall_slide_speed": { "type": "number", "minimum": 0, "default": 1, "description": "Maximum downward speed in m/s while clinging to a wall." },
+        "wall_jump_speed_x": { "type": "number", "minimum": 0, "default": 4, "description": "Horizontal speed in m/s away from the wall given by a wall jump." },
+        "heavy_mass_scale": { "type": "number", "minimum": 1, "maximum": 20, "default": 4, "description": "Mass multiplier while heavy is held." },
+        "start_abilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 3,
+          "items": { "enum": ["squeeze", "stick", "heavy"] },
+          "default": [],
+          "description": "Abilities granted when this scene is loaded on its own."
+        }
       }
     },
     "gameplay": {

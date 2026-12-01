@@ -1,6 +1,6 @@
 use flex_physics::{
-    Articulation, AxisLocks, BoxId, BoxSpec, ControlInput, ControllerSpec, JointBody, JointKind,
-    JointSpec, PlatformSpec, Scenario,
+    Abilities, Articulation, AxisLocks, BoxId, BoxSpec, ControlInput, ControllerSpec, JointBody,
+    JointKind, JointSpec, PlatformSpec, Scenario,
 };
 use flex_scene::{ErrorCode, MAX_SCENE_BYTES, Outcome, SCHEMA, parse};
 use serde_json::{Value, json};
@@ -547,7 +547,11 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
     let mut doc = doc;
     doc["player"] = json!({"body": "a", "max_speed": 3, "acceleration": 20,
         "air_acceleration": 8, "jump_speed": 4, "coyote_steps": 6,
-        "jump_buffer_steps": 5, "jump_release_scale": 0.5, "ground_normal_min_y": 0.5});
+        "jump_buffer_steps": 5, "jump_release_scale": 0.5, "ground_normal_min_y": 0.5,
+        "squeeze_height_scale": 0.4, "squeeze_width_scale": 1.5, "wall_normal_min_x": 0.8,
+        "wall_slide_speed": 0.5, "wall_jump_speed_x": 3, "heavy_mass_scale": 6,
+        "start_abilities": ["stick", "squeeze"]});
+    assert!(schema_accepts(&doc));
     let s = parse(doc.to_string().as_bytes()).unwrap();
     assert_eq!(
         s.scenario().controller,
@@ -561,9 +565,66 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
             jump_buffer_steps: 5,
             jump_release_scale: 0.5,
             ground_normal_min_y: 0.5,
+            squeeze_height_scale: 0.4,
+            squeeze_width_scale: 1.5,
+            wall_normal_min_x: 0.8,
+            wall_slide_speed: 0.5,
+            wall_jump_speed_x: 3.0,
+            heavy_mass_scale: 6.0,
         })
     );
-    assert_eq!(s.build().unwrap().platform_states().len(), 2);
+    let expected = Abilities {
+        squeeze: true,
+        stick: true,
+        heavy: false,
+    };
+    assert_eq!(s.start_abilities(), expected);
+    let mut sim = s.build().unwrap();
+    assert_eq!(sim.platform_states().len(), 2);
+    assert_eq!(sim.abilities(), Some(expected));
+    sim.advance_steps(3).unwrap();
+    sim.reset();
+    assert_eq!(sim.abilities(), Some(expected));
+}
+
+#[test]
+fn player_ability_fields_report_precise_paths() {
+    let base = json!({
+        "format": "flex-scene", "version": 1,
+        "bodies": [{"id": "a"}],
+        "player": {"body": "a"}
+    });
+    for (field, value) in [
+        ("squeeze_height_scale", json!(0.1)),
+        ("squeeze_width_scale", json!(2.5)),
+        ("wall_normal_min_x", json!(1.5)),
+        ("wall_slide_speed", json!(-1)),
+        ("wall_jump_speed_x", json!(-0.5)),
+        ("heavy_mass_scale", json!(0.5)),
+    ] {
+        let mut doc = base.clone();
+        doc["player"][field] = value;
+        assert!(!schema_accepts(&doc), "schema accepted {field}");
+        let errors = parse(doc.to_string().as_bytes()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == ErrorCode::InvalidValue && e.path == format!("/player/{field}")),
+            "{field}: {errors:?}"
+        );
+    }
+    let mut doc = base.clone();
+    doc["player"]["start_abilities"] = json!(["heavy", "heavy"]);
+    assert!(!schema_accepts(&doc));
+    let errors = parse(doc.to_string().as_bytes()).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.path == "/player/start_abilities/1"),
+        "{errors:?}"
+    );
+    let mut doc = base;
+    doc["player"]["start_abilities"] = json!(["fly"]);
+    assert!(!schema_accepts(&doc));
+    assert!(parse(doc.to_string().as_bytes()).is_err());
 }
 
 #[test]
@@ -724,6 +785,7 @@ fn prototype_level_script_wins_idle_plays_and_walking_falls() {
             .set_control_input(ControlInput {
                 move_x: -1.0,
                 jump: false,
+                ..ControlInput::default()
             })
             .unwrap();
         walking.advance_steps(1).unwrap();
@@ -744,6 +806,7 @@ fn prototype_level_script_wins_idle_plays_and_walking_falls() {
                 0.0
             },
             jump: [48, 115, 180].contains(&step),
+            ..ControlInput::default()
         })
         .unwrap();
         sim.advance_steps(1).unwrap();

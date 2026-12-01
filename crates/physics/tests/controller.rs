@@ -34,6 +34,7 @@ fn default_controller_route_baseline() {
             jump: (20..24).contains(&step)
                 || (80..84).contains(&step)
                 || (200..202).contains(&step),
+            ..ControlInput::default()
         };
         sim.set_control_input(input).unwrap();
         sim.advance_steps(1).unwrap();
@@ -71,6 +72,7 @@ fn walk_off_ledge(sim: &mut Simulation) {
     sim.set_control_input(ControlInput {
         move_x: 1.0,
         jump: false,
+        ..ControlInput::default()
     })
     .unwrap();
     for _ in 0..60 {
@@ -183,6 +185,7 @@ fn grounded_player_reaches_max_speed_without_tumbling() {
     sim.set_control_input(ControlInput {
         move_x: 1.0,
         jump: false,
+        ..ControlInput::default()
     })
     .unwrap();
     sim.advance_steps(60).unwrap();
@@ -207,6 +210,7 @@ fn jump_fires_once_per_press_and_only_from_ground() {
     let press = ControlInput {
         move_x: 0.0,
         jump: true,
+        ..ControlInput::default()
     };
     sim.set_control_input(press).unwrap();
     let mut apex: f32 = 0.0;
@@ -241,6 +245,7 @@ fn releasing_and_pressing_immediately_after_jump_does_not_double_jump() {
     let press = ControlInput {
         move_x: 0.0,
         jump: true,
+        ..ControlInput::default()
     };
     sim.set_control_input(press).unwrap();
     sim.advance_steps(1).unwrap();
@@ -259,6 +264,7 @@ fn controller_runs_per_fixed_step_not_per_frame_and_respects_pause() {
     let input = ControlInput {
         move_x: 1.0,
         jump: false,
+        ..ControlInput::default()
     };
     stepped.set_control_input(input).unwrap();
     framed.set_control_input(input).unwrap();
@@ -297,6 +303,7 @@ fn platforms_support_the_player_and_reset_restores_neutral_input() {
     sim.set_control_input(ControlInput {
         move_x: 0.5,
         jump: true,
+        ..ControlInput::default()
     })
     .unwrap();
     sim.advance_steps(2).unwrap();
@@ -342,6 +349,7 @@ fn player_pushes_dynamic_boxes() {
     sim.set_control_input(ControlInput {
         move_x: 1.0,
         jump: false,
+        ..ControlInput::default()
     })
     .unwrap();
     sim.advance_steps(120).unwrap();
@@ -393,6 +401,7 @@ fn non_finite_move_is_rejected_without_changing_input() {
         sim.set_control_input(ControlInput {
             move_x: f32::NAN,
             jump: false,
+            ..ControlInput::default()
         }),
         Err(PhysicsError::InvalidConfiguration)
     );
@@ -400,6 +409,7 @@ fn non_finite_move_is_rejected_without_changing_input() {
     sim.set_control_input(ControlInput {
         move_x: 7.0,
         jump: false,
+        ..ControlInput::default()
     })
     .unwrap();
     assert_eq!(sim.controller_state().unwrap().input.move_x, 1.0);

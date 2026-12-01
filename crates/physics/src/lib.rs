@@ -238,6 +238,18 @@ pub struct ControllerSpec {
     pub jump_release_scale: f32,
     /// Minimum Y component of a support contact normal to count as ground.
     pub ground_normal_min_y: f32,
+    /// Collider height multiplier while squeezed, in `0.2..=1.0`.
+    pub squeeze_height_scale: f32,
+    /// Collider width (X) multiplier while squeezed, in `1.0..=2.0`.
+    pub squeeze_width_scale: f32,
+    /// Minimum |X| of a contact normal to count as a wall for `stick`.
+    pub wall_normal_min_x: f32,
+    /// Maximum downward speed (m/s) while clinging to a wall.
+    pub wall_slide_speed: f32,
+    /// Horizontal speed (m/s) away from the wall given by a wall jump.
+    pub wall_jump_speed_x: f32,
+    /// Mass multiplier while `heavy` is active, in `1.0..=20.0`.
+    pub heavy_mass_scale: f32,
 }
 
 impl Default for ControllerSpec {
@@ -252,6 +264,12 @@ impl Default for ControllerSpec {
             jump_buffer_steps: 0,
             jump_release_scale: 1.0,
             ground_normal_min_y: 0.7,
+            squeeze_height_scale: 0.5,
+            squeeze_width_scale: 1.3,
+            wall_normal_min_x: 0.7,
+            wall_slide_speed: 1.0,
+            wall_jump_speed_x: 4.0,
+            heavy_mass_scale: 4.0,
         }
     }
 }
@@ -263,6 +281,23 @@ pub struct ControlInput {
     pub move_x: f32,
     /// Held state; a jump fires on the press edge only.
     pub jump: bool,
+    /// Held state; shrinks the player while the `squeeze` ability is granted.
+    pub squeeze: bool,
+    /// Held state; multiplies the player's mass while `heavy` is granted.
+    pub heavy: bool,
+}
+
+/// Abilities granted to the controlled player. They change physics only
+/// through the controller, at the start of each fixed step, and survive
+/// `reset` like other explicit settings. All are off by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Abilities {
+    /// Holding `ControlInput::squeeze` shrinks the collider to pass low gaps.
+    pub squeeze: bool,
+    /// Pushing into a wall while airborne clings to it; jump pushes off.
+    pub stick: bool,
+    /// Holding `ControlInput::heavy` multiplies the player's mass.
+    pub heavy: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -271,8 +306,15 @@ pub struct ControllerState {
     pub input: ControlInput,
     /// Ground support observed in the contacts of the last fixed step.
     pub grounded: bool,
-    /// Jumps fired since construction or the last reset.
+    /// Jumps fired since construction or the last reset (wall jumps included).
     pub jumps: u64,
+    pub abilities: Abilities,
+    /// The collider currently has its squeezed size.
+    pub squeezed: bool,
+    /// The player clung to a wall in the last fixed step.
+    pub clinging: bool,
+    /// The heavy mass is currently applied.
+    pub heavy: bool,
 }
 
 /// Maximum contact separation (m) still accepted as ground support; filters
@@ -531,7 +573,15 @@ struct ControllerRuntime {
     jumped_since_grounded: bool,
     grounded: bool,
     jumps: u64,
+    abilities: Abilities,
+    squeezed: bool,
+    clinging: bool,
+    heavy: bool,
 }
+
+/// Separation (m) removed from each half-extent of the clearance probe used
+/// before un-squeezing, so resting contacts do not block expansion.
+const SQUEEZE_CLEARANCE_MARGIN: f32 = GROUND_CONTACT_TOLERANCE;
 
 pub struct Simulation {
     scenario: Scenario,
@@ -631,6 +681,13 @@ fn valid_controller(c: &ControllerSpec, boxes: usize) -> bool {
         && (0.0..=1.0).contains(&c.jump_release_scale)
         && c.ground_normal_min_y.is_finite()
         && (0.0..=1.0).contains(&c.ground_normal_min_y)
+        && (0.2..=1.0).contains(&c.squeeze_height_scale)
+        && (1.0..=2.0).contains(&c.squeeze_width_scale)
+        && (0.0..=1.0).contains(&c.wall_normal_min_x)
+        && [c.wall_slide_speed, c.wall_jump_speed_x]
+            .iter()
+            .all(|x| x.is_finite() && *x >= 0.0)
+        && (1.0..=20.0).contains(&c.heavy_mass_scale)
 }
 
 impl Simulation {
@@ -747,6 +804,10 @@ impl Simulation {
                 jumped_since_grounded: false,
                 grounded: false,
                 jumps: 0,
+                abilities: Abilities::default(),
+                squeezed: false,
+                clinging: false,
+                heavy: false,
             });
         }
         Ok(sim)
@@ -793,7 +854,30 @@ impl Simulation {
             input: c.input,
             grounded: c.grounded,
             jumps: c.jumps,
+            abilities: c.abilities,
+            squeezed: c.squeezed,
+            clinging: c.clinging,
+            heavy: c.heavy,
         })
+    }
+
+    /// Grants or revokes player abilities. They take effect at the next fixed
+    /// step and are kept by `reset`. Without a controller returns
+    /// `InvalidConfiguration`.
+    pub fn set_abilities(&mut self, abilities: Abilities) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        self.controller
+            .as_mut()
+            .ok_or(PhysicsError::InvalidConfiguration)?
+            .abilities = abilities;
+        Ok(())
+    }
+
+    /// Abilities currently granted, or `None` without a controller.
+    pub fn abilities(&self) -> Option<Abilities> {
+        self.controller.as_ref().map(|c| c.abilities)
     }
 
     /// Stores the input applied at every subsequent fixed step. Without a
@@ -831,13 +915,104 @@ impl Simulation {
         })
     }
 
+    /// X component, pointing toward the player, of a touching wall contact
+    /// normal with `|x| >= wall_normal_min_x`, or `None`.
+    fn wall_normal_x(&self, spec: &ControllerSpec) -> Option<f32> {
+        let collider = self.boxes[spec.body.0].collider;
+        self.world.contact_pairs_with(collider).find_map(|pair| {
+            let sign = if pair.collider1 == collider {
+                -1.0
+            } else {
+                1.0
+            };
+            pair.manifolds().iter().find_map(|m| {
+                let x = sign * m.data.normal.x;
+                (x.abs() >= spec.wall_normal_min_x
+                    && m.contacts()
+                        .iter()
+                        .any(|c| c.dist <= GROUND_CONTACT_TOLERANCE))
+                .then_some(x)
+            })
+        })
+    }
+
+    /// Swaps the player's cuboid between full and squeezed size, keeping its
+    /// bottom face at the same height and its velocity unchanged. Expanding
+    /// only happens when the full-size box fits; returns the resulting state.
+    fn update_squeeze(&mut self, spec: &ControllerSpec, want: bool, squeezed: bool) -> bool {
+        let index = spec.body.0;
+        if want == squeezed || self.boxes[index].mesh.is_some() {
+            return squeezed;
+        }
+        let full = self.scenario.boxes[index].half_extents;
+        let small = [
+            full[0] * spec.squeeze_width_scale,
+            full[1] * spec.squeeze_height_scale,
+            full[2],
+        ];
+        let (target, dy) = if want {
+            (small, small[1] - full[1])
+        } else {
+            (full, full[1] - small[1])
+        };
+        let entry = &self.boxes[index];
+        let mut position = *self.world.bodies[entry.body].position();
+        position.translation.y += dy;
+        if !want {
+            let probe = Cuboid::new(Vector::new(
+                (full[0] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
+                (full[1] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
+                (full[2] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
+            ));
+            let filter = QueryFilter::default().exclude_rigid_body(entry.body);
+            if self
+                .world
+                .intersect_shape(position, &probe, filter)
+                .next()
+                .is_some()
+            {
+                return true;
+            }
+        }
+        let (body, collider) = (entry.body, entry.collider);
+        self.world.colliders[collider]
+            .set_shape(SharedShape::cuboid(target[0], target[1], target[2]));
+        self.world.bodies[body].set_position(position, true);
+        self.boxes[index].half_extents = target;
+        self.contacts_valid = false;
+        want
+    }
+
     fn apply_controller(&mut self) {
         let Some(c) = self.controller.as_ref() else {
             return;
         };
         let spec = c.spec;
+        let (abilities, input, was_squeezed, was_heavy) =
+            (c.abilities, c.input, c.squeezed, c.heavy);
+        let squeezed = self.update_squeeze(&spec, abilities.squeeze && input.squeeze, was_squeezed);
+        let heavy = abilities.heavy && input.heavy;
+        if heavy != was_heavy {
+            let base = self.scenario.boxes[spec.body.0].mass;
+            let mass = if heavy {
+                base * spec.heavy_mass_scale
+            } else {
+                base
+            };
+            let entry = &self.boxes[spec.body.0];
+            self.world.colliders[entry.collider].set_mass(mass);
+            self.world.bodies[entry.body].wake_up(true);
+        }
         let grounded = self.contacts_valid && self.is_grounded(&spec);
+        let wall_x = (abilities.stick && !grounded && self.contacts_valid)
+            .then(|| self.wall_normal_x(&spec))
+            .flatten()
+            // The wall lies opposite its normal; cling only when pushing into it.
+            .filter(|x| input.move_x * -x.signum() > 0.0);
         let c = self.controller.as_mut().expect("checked above");
+        c.squeezed = squeezed;
+        c.heavy = heavy;
+        c.clinging = wall_x.is_some();
         c.grounded = grounded;
         let jump_pressed = c.input.jump && !c.jump_was_held;
         let jump_released = !c.input.jump && c.jump_was_held;
@@ -854,13 +1029,14 @@ impl Simulation {
         let jump = c.buffered_jump > 0
             && !c.jumped_since_grounded
             && (grounded || c.steps_since_grounded <= spec.coyote_steps);
-        if jump {
+        let wall_jump = !jump && c.buffered_jump > 0 && wall_x.is_some();
+        if jump || wall_jump {
             c.buffered_jump = 0;
             c.jumped_since_grounded = true;
         } else {
             c.buffered_jump = c.buffered_jump.saturating_sub(1);
         }
-        if jump {
+        if jump || wall_jump {
             c.jumps += 1;
         }
         let input = c.input;
@@ -879,6 +1055,14 @@ impl Simulation {
             v.y = v.y.max(spec.jump_speed);
         } else if jump_released && v.y > 0.0 && spec.jump_release_scale != 1.0 {
             v.y *= spec.jump_release_scale;
+        }
+        if let Some(x) = wall_x {
+            if wall_jump {
+                v.x = x.signum() * spec.wall_jump_speed_x;
+                v.y = v.y.max(spec.jump_speed);
+            } else {
+                v.y = v.y.max(-spec.wall_slide_speed);
+            }
         }
         if v != body.linvel() {
             body.set_linvel(v, true);
@@ -1115,8 +1299,12 @@ impl Simulation {
         let paused = self.paused;
         let instance = self.instance;
         let epoch = self.epoch + 1;
+        let abilities = self.abilities();
         *self = Self::with_articulation(self.scenario.clone(), self.articulation.clone())
             .expect("validated articulation");
+        if let (Some(c), Some(abilities)) = (self.controller.as_mut(), abilities) {
+            c.abilities = abilities;
+        }
         self.paused = paused;
         self.instance = instance;
         self.epoch = epoch;
