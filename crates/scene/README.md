@@ -196,6 +196,9 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
 - `gameplay` es opcional, requiere un jugador válido y contiene `goal`
   (`center`, `half_extents` positivos) y `kill_y` finito. Todos los vectores
   tienen tres componentes y los números deben ser representables en f32.
+  `detection` acepta `center` (predeterminado, conserva la evaluación actual)
+  o `swept_bounds`; este último está disponible para consultas de triggers,
+  pero aún no cambia la evaluación del resultado del nivel.
 - Mallas (compatible hacia atrás): una caja puede usar `"shape": {"type":
   "mesh", ...}` y colisiona con la envolvente convexa de sus triángulos
   (no hay descomposición convexa); `meshes` es un array opcional de mallas
@@ -253,6 +256,17 @@ La aplicación evalúa estas reglas tras cada paso físico y conserva el primer
 resultado hasta reiniciar. Como se muestrea el centro y no se barre el
 recorrido entre pasos, una meta suficientemente estrecha puede pasarse por alto.
 Las escenas anteriores siguen sin jugador, gameplay ni plataformas.
+
+### Detección barrida (TASK-007)
+
+`Gameplay::detection` expone `Detection::Center` (predeterminado) o
+`Detection::SweptBounds`. `swept_entry(prev, curr, player_half, trigger)`
+calcula con slabs la primera fracción del segmento del centro que intersecta
+el `Goal` expandido por las semiextensiones actuales del jugador. La fracción
+está en `[0, 1]`; un solapamiento inicial devuelve `Some(0.0)` y tocar el
+borde cuenta como intersección. Esta función no avanza ni muta la física.
+En TASK-007, la evaluación integrada del gameplay continúa siendo por centro;
+la observación barrida de metas y pickups se añadirá en TASK-008/009.
 
 ### Campaña v1 (TASK-010–014)
 
