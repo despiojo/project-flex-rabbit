@@ -170,6 +170,14 @@ pub enum Outcome {
     Lost,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Detection {
+    #[default]
+    Center,
+    SweptBounds,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Goal {
@@ -184,6 +192,59 @@ pub struct Gameplay {
     player: BoxId,
     pub goal: Goal,
     pub kill_y: f32,
+    pub detection: Detection,
+}
+
+/// Returns the first fraction of a center segment that overlaps an expanded trigger.
+///
+/// The trigger is expanded by the player's half-extents on each axis. Touching
+/// the boundary counts as overlap; invalid or non-finite bounds return `None`.
+pub fn swept_entry(
+    prev: [f32; 3],
+    curr: [f32; 3],
+    player_half: [f32; 3],
+    trigger: Goal,
+) -> Option<f32> {
+    if prev
+        .iter()
+        .chain(curr.iter())
+        .chain(player_half.iter())
+        .chain(trigger.center.iter())
+        .chain(trigger.half_extents.iter())
+        .any(|value| !value.is_finite())
+        || player_half.iter().any(|half| *half < 0.0)
+        || trigger.half_extents.iter().any(|half| *half < 0.0)
+    {
+        return None;
+    }
+
+    let mut entry = f64::NEG_INFINITY;
+    let mut exit = f64::INFINITY;
+    for axis in 0..3 {
+        let start = f64::from(prev[axis]) - f64::from(trigger.center[axis]);
+        let delta = f64::from(curr[axis]) - f64::from(prev[axis]);
+        let half = f64::from(player_half[axis]) + f64::from(trigger.half_extents[axis]);
+        if delta == 0.0 {
+            if start.abs() > half {
+                return None;
+            }
+            continue;
+        }
+
+        let first = (-half - start) / delta;
+        let last = (half - start) / delta;
+        entry = entry.max(first.min(last));
+        exit = exit.min(first.max(last));
+        if entry > exit {
+            return None;
+        }
+    }
+
+    if exit < 0.0 || entry > 1.0 {
+        None
+    } else {
+        Some(entry.max(0.0) as f32)
+    }
 }
 
 /// Render-only illumination. Direction points from the light toward the scene.
@@ -480,6 +541,8 @@ struct GameplayDef {
     goal: Goal,
     #[serde(deserialize_with = "lossy")]
     kill_y: f32,
+    #[serde(default)]
+    detection: Detection,
 }
 
 #[derive(Deserialize)]
@@ -1458,6 +1521,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             player: controller.body,
             goal: gameplay.goal,
             kill_y: gameplay.kill_y,
+            detection: gameplay.detection,
         })
     });
 

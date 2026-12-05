@@ -95,7 +95,13 @@
             "half_extents": { "$ref": "#/$defs/positiveVec3" }
           }
         },
-        "kill_y": { "type": "number" }
+        "kill_y": { "type": "number" },
+        "detection": {
+          "type": "string",
+          "enum": ["center", "swept_bounds"],
+          "default": "center",
+          "description": "How gameplay triggers are detected; swept_bounds tests the player's current bounds along its segment between observations."
+        }
       }
     },
     "joints": {

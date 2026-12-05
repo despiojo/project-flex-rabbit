@@ -103,7 +103,11 @@ el centro del jugador y no barre el trayecto entre pasos.
   `sim_set_abilities`, `squeeze`/`heavy` en `sim_control` y en los guiones de
   evaluación, y el estado `abilities`/`squeezed`/`clinging`/`heavy`. Medidas en
   [`crates/scene/README.md`](../crates/scene/README.md#habilidades-del-jugador-2026-12-01);
-  aún sin teclas ni prueba live.
+  aún sin teclas ni prueba live. TASK-007 (2026-12-05) añade
+  `gameplay.detection` (`center` por defecto o `swept_bounds`) y la consulta
+  geométrica `swept_entry`; todavía no evalúa pickups ni resultados entre
+  pasos. Las pruebas de TASK-007 no se ejecutaron: esta sesión corre en Linux
+  y no puede usar la toolchain obligatoria Windows MSVC. Pendientes: TASK-008–025.
 
 ## Principios
 

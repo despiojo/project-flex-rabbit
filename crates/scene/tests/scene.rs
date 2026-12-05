@@ -2,7 +2,9 @@ use flex_physics::{
     Abilities, Articulation, AxisLocks, BoxId, BoxSpec, ControlInput, ControllerSpec, JointBody,
     JointKind, JointSpec, PlatformSpec, Scenario,
 };
-use flex_scene::{ErrorCode, MAX_SCENE_BYTES, Outcome, SCHEMA, parse};
+use flex_scene::{
+    Detection, ErrorCode, Goal, MAX_SCENE_BYTES, Outcome, SCHEMA, parse, swept_entry,
+};
 use serde_json::{Value, json};
 
 const DEFAULT: &str = include_str!("../../../schemas/examples/default.scene.json");
@@ -762,6 +764,69 @@ fn gameplay_is_pure_and_uses_center_boundaries_with_loss_precedence() {
         assert_eq!(sim.box_state(s.player().unwrap()).unwrap(), before);
         assert_eq!(s.gameplay().unwrap().evaluate(&sim), outcome);
     }
+}
+
+#[test]
+fn swept_entry_handles_stationary_pass_grazing_and_zero_length_segments() {
+    let trigger = Goal {
+        center: [0.0; 3],
+        half_extents: [0.05; 3],
+    };
+    let player_half = [0.1; 3];
+
+    assert_eq!(
+        swept_entry([0.0; 3], [0.0; 3], player_half, trigger),
+        Some(0.0)
+    );
+    assert_eq!(swept_entry([1.0; 3], [1.0; 3], player_half, trigger), None);
+
+    // A 30 m/s player moves 0.5 m in a 60 Hz step and crosses the trigger.
+    let entry = swept_entry([-0.25, 0.0, 0.0], [0.25, 0.0, 0.0], player_half, trigger)
+        .expect("crossing should be detected");
+    assert!((entry - 0.2).abs() <= f32::EPSILON);
+
+    assert_eq!(
+        swept_entry([-1.0, 0.15, 0.0], [1.0, 0.15, 0.0], player_half, trigger),
+        Some(0.425)
+    );
+    assert_eq!(
+        swept_entry(
+            [-1.0, 0.1501, 0.0],
+            [1.0, 0.1501, 0.0],
+            player_half,
+            trigger
+        ),
+        None
+    );
+}
+
+#[test]
+fn gameplay_detection_is_opt_in_and_schema_limited() {
+    let base = json!({
+        "bodies": [{"id": "a"}],
+        "player": {"body": "a"},
+        "gameplay": {
+            "goal": {"center": [0, 0, 0], "half_extents": [1, 1, 1]},
+            "kill_y": -3
+        }
+    });
+    assert!(schema_accepts(&base));
+    let scene = parse(base.to_string().as_bytes()).unwrap();
+    assert_eq!(scene.gameplay().unwrap().detection, Detection::Center);
+
+    let mut swept = base.clone();
+    swept["gameplay"]["detection"] = json!("swept_bounds");
+    assert!(schema_accepts(&swept));
+    assert_eq!(
+        parse(swept.to_string().as_bytes())
+            .unwrap()
+            .gameplay()
+            .unwrap()
+            .detection,
+        Detection::SweptBounds
+    );
+    swept["gameplay"]["detection"] = json!("unknown");
+    assert!(!schema_accepts(&swept));
 }
 
 #[test]
