@@ -802,14 +802,14 @@ fn swept_entry_handles_stationary_pass_grazing_and_zero_length_segments() {
 
 #[test]
 fn gameplay_detection_is_opt_in_and_schema_limited() {
-    let base = json!({
+    let base = scene(json!({
         "bodies": [{"id": "a"}],
         "player": {"body": "a"},
         "gameplay": {
             "goal": {"center": [0, 0, 0], "half_extents": [1, 1, 1]},
             "kill_y": -3
         }
-    });
+    }));
     assert!(schema_accepts(&base));
     let scene = parse(base.to_string().as_bytes()).unwrap();
     assert_eq!(scene.gameplay().unwrap().detection, Detection::Center);
