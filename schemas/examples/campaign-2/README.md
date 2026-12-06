@@ -68,11 +68,53 @@ Controles negativos, todos sin victoria tras 1200 pasos:
 En cada paso de todas las ejecuciones, la simulación no informa de fallos y
 todas las poses, velocidades y aceleraciones comprobadas son finitas.
 
+## Capturas live (2026-12-06)
+
+Replay controlado por el pipe de agente, no juego con teclado: se cargó cada
+escena con `sim_load_scene` y se aplicaron los tramos exactos de `ROUTES` con
+`sim_control` + `sim_step` en bloques de ≤60 pasos, grabando con
+`frame_record` (`every_steps` 2, dt 1/60). Visor debug `60476b1`, escenas y
+rutas `c2325ef`; Windows 11, RTX 4090, Vulkan (NVIDIA 621.47). `ffprobe`
+confirma los APNG y su número de fotogramas.
+
+| Nivel | Fichero | Pasos | Fotogramas | Resultado |
+|-------|---------|-------|------------|-----------|
+| 1 | [level-1-route](../../../docs/album/2026-12-06-campaign-2-level-1-route.png) | 0–360 | 181, 640×360 | estado del paso 359 igual al test, 0 saltos |
+| 2 | [level-2-route](../../../docs/album/2026-12-06-campaign-2-level-2-route.png) | 0–430 | 216 | igual a headless, 3 saltos; fotogramas revisados |
+| 3 | [level-3-route-03](../../../docs/album/2026-12-06-campaign-2-level-3-route-03.png) | 0–640 | 321, 640×360, 10,7 s | paso 639: jugador en `[29.217626571655273, 4.449976444244385, 0]`, 5 saltos, igual al test; revisados los fotogramas 40, 160 y 310 (empuje, subida por la caja y tramo final) |
+| 1–3 | [ability-campaign](../../../docs/album/2026-12-06-ability-campaign.png) | las tres rutas | 718 (181 + 216 + 321), 640×360, 30 fps, 23,9333 s, 991.325 bytes | APNG único de TASK-024: montaje sin pérdida de los tres ficheros anteriores, en orden |
+
+El APNG único se generó con ffmpeg a partir de los tres anteriores
+(`setpts=PTS-STARTPTS` en cada entrada, `concat=n=3:v=1:a=0`,
+`-fps_mode passthrough -plays 0 -f apng`). `ffprobe` confirma el APNG, y
+`framemd5` sobre los fotogramas decodificados a RGBA confirma que los 718
+coinciden en orden con las fuentes, sin pérdidas ni duplicados. SHA-256:
+`948FBCEB69E90202E93D59AB993FF2314915619F94FA31CA1C5F80661252F95B`. Es un
+montaje de tres replays independientes, no una grabación continua con cambios
+de nivel. Se conservan las tres fuentes y los intentos anteriores.
+
+En el nivel 3 se reaplicó el control antes de cada bloque y se comprobó que
+el contador de pasos crecía siempre y que `fault` era nulo. Intentos
+anteriores del nivel 3, que no son capturas válidas:
+
+- El primero terminó en x = 28.8873348236084 con 4 saltos; se conserva fuera del álbum
+  en `target\failed-captures\2026-12-06-campaign-2-level-3-route.png`.
+- En el segundo, la simulación volvió del paso 318 al 1 y la aplicación se
+  cerró sin fichero final. No se ha demostrado el origen del reinicio ni del
+  cierre.
+
+Entre esos intentos y el válido se corrigió el cliente temporal del
+coordinador, al que le faltaba el ACK `[1]` tras leer cada respuesta (causaba
+timeouts IPC). No está demostrado que ese defecto causara el reinicio o la
+divergencia.
+
 Límites:
 
-- Es una prueba headless: no se ha jugado con teclado ni se ha comprobado en
-  Vulkan (TASK-023). La rama visual (2cc81ab) tiene una captura parcial del
-  nivel 1, pero falta el álbum de la campaña completa (TASK-024).
+- No se ha jugado con teclado (TASK-023): las capturas live son replays
+  guionizados de cada nivel por separado, no la campaña interactiva completa.
+- El APNG único de TASK-024 es un montaje de tres replays independientes: no
+  muestra transiciones live entre niveles ni el arrastre de habilidades de la
+  campaña.
 - Las rutas tienen holgura de pasos sin medir; con otro ritmo de pulsaciones
   pueden fallar.
 - Una versión anterior del nivel 3, con rampa de 30° y fricción 1,0, no se

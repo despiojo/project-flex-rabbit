@@ -126,9 +126,13 @@ el centro del jugador y no barre el trayecto entre pasos.
   Windows el 2026-12-06: pasan las 42 pruebas de `crates\scene`,
   `flex-scene validate` y `validate-campaign`. Las victorias llegan en los pasos
   359, 430 y 639, y ni `idle` ni los controles sin habilidad ganan
-  ([resultados](../schemas/examples/campaign-2/README.md)). Faltan la prueba
-  live con teclado y la comprobación visual; la captura parcial del nivel 1 no
-  sustituye al álbum de la campaña completa, que falta. Pendientes: TASK-020–025.
+  ([resultados](../schemas/examples/campaign-2/README.md)). El mismo día se
+  grabaron en live, por el pipe, replays guionizados de cada nivel con las rutas
+  exactas del test (tres APNG en el álbum; estados iguales a headless en los
+  pasos 359, 430 y 639), montados sin pérdida en el APNG único de TASK-024
+  (`2026-12-06-ability-campaign.png`; montaje de tres ejecuciones, sin
+  transiciones live entre niveles). Falta la prueba live con teclado (TASK-023).
+  Pendientes: TASK-020–023 y TASK-025.
 
 ## Principios
 
