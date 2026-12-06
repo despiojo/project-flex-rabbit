@@ -117,7 +117,11 @@ el centro del jugador y no barre el trayecto entre pasos.
   81 pruebas en Windows el 2026-12-06: seis pruebas de deformación y una de
   independencia respecto a la física. El impulso de aterrizaje se aplica
   después de integrar el resorte; la lista enviada a GPU tiene 960 vértices.
-  Falta aceptación visual y captura del álbum. Pendientes: TASK-018–025.
+  Captura live parcial en el álbum
+  ([blob-route](album/2026-12-06-task-012-014-blob-route.png), binario
+  `60476b1`, nivel 1 candidato de la campaña 2): avanzar, saltar y aplastarse
+  sin `fault` ni deriva Z. Faltan pesado, pegarse a la pared, control por
+  teclado y la aceptación visual completa. Pendientes: TASK-018–025.
 
 ## Principios
 
