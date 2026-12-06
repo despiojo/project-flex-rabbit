@@ -111,9 +111,8 @@ el centro del jugador y no barre el trayecto entre pasos.
   crate aislado [`crates/blob-experiment`](../crates/blob-experiment/README.md)
   con blob de muelles (8 y 12 bolas, 40 y 120 N/m); run-02 validado con 16/16
   ensayos acotados y traza `flex-trace` del ganador (8 bolas, 120 N/m, 6/6).
-  Recomendación: necesita más trabajo; se conserva A. Falta la captura del
-  replay en el álbum. Pendientes: TASK-008–019, la captura de TASK-022 y
-  TASK-023–025.
+  Recomendación: necesita más trabajo; se conserva A. Replay capturado en el
+  [álbum](album/README.md). Pendientes: TASK-008–019 y TASK-023–025.
 
 ## Principios
 

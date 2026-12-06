@@ -220,3 +220,23 @@ del bucle controlado, en el CSV.
 cumple los seis comportamientos medidos, pero los limites anteriores impiden
 autorizar que sustituya el nucleo rigido de A. Siguiente paso posible:
 explicar el salto perdido, anadir autocolision y repetir en otra maquina.
+
+## Registro 2026-12-06: captura del replay
+
+Captura real del coordinador, en turno exclusivo con Vulkan:
+[`docs/album/2026-12-06-task-022-blob-spring-cluster.png`](../../docs/album/2026-12-06-task-022-blob-spring-cluster.png).
+Es una **reproduccion de la traza headless** de run-02 (8 bolas, 120 N/m,
+ensayo de hueco con squeeze), no una simulacion live.
+
+- Visor: binario `60476b1` con
+  `--scene schemas\examples\trace-replay.scene.json --trace target\blob-2026-12-06-run-02.trace.json`;
+  traza generada por el codigo de `a2042e4`.
+- `frame_record` con `every_steps` 4 y `max_side` 640; pasos 0–3600 con
+  60 × `sim_step(60)`.
+- APNG de 7.407.405 bytes, 901 fotogramas, 640×360 y 60,07 s, confirmado con
+  `ffprobe`. Revisados los fotogramas 20 y 85: bolas y muelles antes y
+  despues del tunel.
+- GPU NVIDIA RTX 4090, driver 32.0.16.2147, Windows 10.0.26300.
+
+La captura no cambia los resultados ni la recomendacion del registro de
+run-02: **necesita mas trabajo; conservar A**.
