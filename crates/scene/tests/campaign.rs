@@ -1,5 +1,5 @@
 use flex_physics::ControlInput;
-use flex_scene::{CAMPAIGN_SCHEMA, ErrorCode, Outcome, load_campaign, parse};
+use flex_scene::{CAMPAIGN_SCHEMA, ErrorCode, GameplayState, Outcome, load_campaign, parse};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -152,6 +152,7 @@ fn run_route(scene_path: &Path, segments: &[(usize, f32, bool)]) -> RouteResult 
     let scene = parse(&fs::read(scene_path).unwrap()).unwrap();
     let gameplay = scene.gameplay().unwrap();
     let mut sim = scene.build().unwrap();
+    let mut progress = GameplayState::new(gameplay, &sim);
     let player_id = scene.player().unwrap();
     let step_box_id = scene.box_id("step_box");
     let player_collider = sim.box_state(player_id).unwrap().collider_handle;
@@ -185,7 +186,9 @@ fn run_route(scene_path: &Path, segments: &[(usize, f32, bool)]) -> RouteResult 
                         && contact.collider1 == step_box_collider)
             });
         }
-        if gameplay.evaluate(&sim) == Outcome::Won {
+        assert!(progress.observe(gameplay, &sim).is_empty());
+        assert_eq!(sim.abilities().unwrap(), flex_physics::Abilities::default());
+        if progress.outcome() == Outcome::Won {
             won_step = Some(step + 1);
             break;
         }
@@ -239,11 +242,14 @@ fn campaign_levels_win_by_script_idle_never_wins_and_states_stay_finite() {
 
     for (index, path) in campaign.levels.iter().enumerate() {
         let result = run_route(path, routes[index]);
-        assert!(
-            result.won_step.is_some(),
-            "level {} did not win: {result:?}",
+        let (win_step, jumps) = [(174, 2), (292, 2), (196, 1)][index];
+        assert_eq!(
+            result.won_step,
+            Some(win_step),
+            "level {}: {result:?}",
             index + 1
         );
+        assert_eq!(result.jumps, jumps, "level {}: {result:?}", index + 1);
         println!(
             "level {}: won_step={:?}, jumps={}, final=({}, {})",
             index + 1,

@@ -197,8 +197,10 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   (`center`, `half_extents` positivos) y `kill_y` finito. Todos los vectores
   tienen tres componentes y los números deben ser representables en f32.
   `detection` acepta `center` (predeterminado, conserva la evaluación actual)
-  o `swept_bounds`; este último está disponible para consultas de triggers,
-  pero aún no cambia la evaluación del resultado del nivel.
+  o `swept_bounds`. `pickups` (predeterminado `[]`) admite hasta 16 objetos
+  `{id, ability, center, half_extents}`. Cada `id` debe ser único en la
+  escena; `ability` admite `squeeze`, `stick` o `heavy`, y las
+  semiextensiones deben ser positivas.
 - Mallas (compatible hacia atrás): una caja puede usar `"shape": {"type":
   "mesh", ...}` y colisiona con la envolvente convexa de sus triángulos
   (no hay descomposición convexa); `meshes` es un array opcional de mallas
@@ -243,7 +245,8 @@ Ejemplo de iluminación opt-in:
 
 `Scene::player() -> Option<BoxId>` resuelve el jugador;
 `Scene::gameplay() -> Option<&Gameplay>` devuelve las reglas opcionales.
-`Gameplay` expone `goal: Goal` (con `center` y `half_extents`) y `kill_y`.
+`Gameplay` expone `goal: Goal` (con `center` y `half_extents`), `kill_y`,
+`detection` y `pickups`.
 `Gameplay::evaluate(&Simulation) -> Outcome` solo lee el centro físico
 actual: devuelve `Lost` si Y < `kill_y`, `Won` si el centro está dentro
 del AABB de la meta (fronteras incluidas en X/Y/Z), o `Playing` en otro
@@ -252,9 +255,11 @@ No se comprueba el volumen de la caja ni se conserva un estado terminal:
 el host decide cuándo detener el nivel o reiniciarlo. Debe usarse con una
 simulación que contenga el jugador de la escena, normalmente creada por
 `Scene::build`; una caja ausente produce un fallo explícito (`panic`).
-La aplicación evalúa estas reglas tras cada paso físico y conserva el primer
-resultado hasta reiniciar. Como se muestrea el centro y no se barre el
-recorrido entre pasos, una meta suficientemente estrecha puede pasarse por alto.
+`GameplayState::observe` se llama tras cada paso físico: marca las recogidas
+una sola vez y devuelve las habilidades para que el host las conceda con
+`Simulation::set_abilities` antes del siguiente paso. Las recogidas del paso
+se resuelven antes de fijar el primer resultado terminal; los pasos posteriores
+no recogen nada. Reiniciar limpia las marcas de recogida.
 Las escenas anteriores siguen sin jugador, gameplay ni plataformas.
 
 ### Detección barrida (TASK-007)
@@ -267,8 +272,10 @@ está en `[0, 1]`; un solapamiento inicial devuelve `Some(0.0)` y tocar el
 borde cuenta como intersección. En un eje sin desplazamiento se admite un
 ulp de `f32` (relativo) para que el contacto exacto no dependa del redondeo
 de las entradas. Esta función no avanza ni muta la física.
-En TASK-007, la evaluación integrada del gameplay continúa siendo por centro;
-la observación barrida de metas y pickups se añadirá en TASK-008/009.
+En `swept_bounds`, `GameplayState` aplica esa consulta a metas y recogidas desde
+el centro de la observación anterior. Si se cruza la meta y el plano `kill_y`
+en el mismo paso, gana el primer cruce; si coinciden, gana la derrota.
+`center` conserva el chequeo por centro y la precedencia de derrota originales.
 
 ### Campaña v1 (TASK-010–014)
 
@@ -405,10 +412,10 @@ Límites medidos:
 - Las habilidades no forman parte del escenario. Al empezar una grabación
   MCP con habilidades concedidas, la grabación incluye un `sim_set_abilities`
   inicial para que el replay sea idéntico.
-- En la aplicación, R recarga el documento de escena y vuelve a
-  `start_abilities`; el `sim_reset` de MCP conserva las habilidades
-  concedidas. La aplicación todavía no asigna teclas a `squeeze` y `heavy` ni
-  concede habilidades por recogida (fase 2); no se han probado en live.
+- En la aplicación, R y el `sim_reset` live restauran `start_abilities` en una
+  escena independiente, o las habilidades con las que se entró al nivel en
+  campaña. El MCP headless conserva las habilidades concedidas al reiniciar y
+  no evalúa el gameplay ni las recogidas.
 
 ### Nivel jugable: medidas headless — 2026-11-29
 

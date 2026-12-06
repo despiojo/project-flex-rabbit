@@ -87,6 +87,7 @@ pub const MAX_BODIES: usize = 1_000;
 pub const MAX_JOINTS: usize = 1_000;
 pub const MAX_PLATFORMS: usize = 1_000;
 pub const MAX_MESHES: usize = 1_000;
+const MAX_PICKUPS: usize = 16;
 /// Distinct model files a scene may reference.
 pub const MAX_MODELS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 128;
@@ -187,12 +188,26 @@ pub struct Goal {
     pub half_extents: [f32; 3],
 }
 
+impl Goal {
+    fn contains(self, center: [f32; 3]) -> bool {
+        (0..3).all(|i| (center[i] - self.center[i]).abs() <= self.half_extents[i])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pickup {
+    pub id: String,
+    pub ability: AbilityName,
+    pub bounds: Goal,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gameplay {
     player: BoxId,
     pub goal: Goal,
     pub kill_y: f32,
     pub detection: Detection,
+    pub pickups: Vec<Pickup>,
 }
 
 /// Returns the first fraction of a center segment that overlaps an expanded trigger.
@@ -205,6 +220,15 @@ pub fn swept_entry(
     player_half: [f32; 3],
     trigger: Goal,
 ) -> Option<f32> {
+    swept_entry_fraction(prev, curr, player_half, trigger).map(|entry| entry as f32)
+}
+
+fn swept_entry_fraction(
+    prev: [f32; 3],
+    curr: [f32; 3],
+    player_half: [f32; 3],
+    trigger: Goal,
+) -> Option<f64> {
     if prev
         .iter()
         .chain(curr.iter())
@@ -245,7 +269,7 @@ pub fn swept_entry(
     if exit < 0.0 || entry > 1.0 {
         None
     } else {
-        Some(entry.max(0.0) as f32)
+        Some(entry.max(0.0))
     }
 }
 
@@ -289,15 +313,114 @@ impl Gameplay {
             .expect("gameplay requires the scene's player body")
             .pose
             .translation;
-        if center[1] < self.kill_y {
-            Outcome::Lost
-        } else if (0..3)
-            .all(|i| (center[i] - self.goal.center[i]).abs() <= self.goal.half_extents[i])
-        {
-            Outcome::Won
-        } else {
-            Outcome::Playing
+        center_outcome(center, self.goal, self.kill_y)
+    }
+}
+
+fn center_outcome(center: [f32; 3], goal: Goal, kill_y: f32) -> Outcome {
+    if center[1] < kill_y {
+        Outcome::Lost
+    } else if goal.contains(center) {
+        Outcome::Won
+    } else {
+        Outcome::Playing
+    }
+}
+
+/// Progress for one loaded gameplay scene. Construct and observe it with the
+/// simulation built for that scene. Collection flags follow declaration order.
+pub struct GameplayState {
+    outcome: Outcome,
+    collected: Vec<bool>,
+    last_center: [f32; 3],
+    player: BoxId,
+    center_spawn_rules: Option<(Goal, f32)>,
+}
+
+impl GameplayState {
+    pub fn new(gameplay: &Gameplay, simulation: &Simulation) -> Self {
+        let mut state = Self {
+            outcome: Outcome::Playing,
+            collected: vec![false; gameplay.pickups.len()],
+            last_center: [0.0; 3],
+            player: gameplay.player,
+            center_spawn_rules: (gameplay.detection == Detection::Center)
+                .then_some((gameplay.goal, gameplay.kill_y)),
+        };
+        state.reset(simulation);
+        state
+    }
+
+    /// Observe one completed physics step without mutating the simulation.
+    /// The host grants the returned abilities before advancing again.
+    pub fn observe(&mut self, gameplay: &Gameplay, simulation: &Simulation) -> Vec<AbilityName> {
+        if self.outcome != Outcome::Playing {
+            return Vec::new();
         }
+        let player = simulation
+            .box_state(self.player)
+            .expect("gameplay requires the scene's player body");
+        let curr = player.pose.translation;
+        let prev = std::mem::replace(&mut self.last_center, curr);
+        let sweep = |bounds| swept_entry_fraction(prev, curr, player.half_extents, bounds);
+        let mut granted = Vec::new();
+        for (pickup, collected) in gameplay.pickups.iter().zip(&mut self.collected) {
+            if !*collected
+                && match gameplay.detection {
+                    Detection::Center => pickup.bounds.contains(curr),
+                    Detection::SweptBounds => sweep(pickup.bounds).is_some(),
+                }
+            {
+                *collected = true;
+                granted.push(pickup.ability);
+            }
+        }
+        self.outcome = match gameplay.detection {
+            Detection::Center => center_outcome(curr, gameplay.goal, gameplay.kill_y),
+            Detection::SweptBounds => {
+                let goal = sweep(gameplay.goal);
+                let kill = if prev[1] <= gameplay.kill_y {
+                    Some(0.0)
+                } else if curr[1] <= gameplay.kill_y {
+                    Some(
+                        (f64::from(prev[1]) - f64::from(gameplay.kill_y))
+                            / (f64::from(prev[1]) - f64::from(curr[1])),
+                    )
+                } else {
+                    None
+                };
+                match (goal, kill) {
+                    (Some(goal), Some(kill)) if goal < kill => Outcome::Won,
+                    (_, Some(_)) => Outcome::Lost,
+                    (Some(_), None) => Outcome::Won,
+                    (None, None) => Outcome::Playing,
+                }
+            }
+        };
+        granted
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
+    }
+
+    pub fn collected(&self) -> &[bool] {
+        &self.collected
+    }
+
+    pub fn reset(&mut self, simulation: &Simulation) {
+        self.collected.fill(false);
+        self.last_center = simulation
+            .box_state(self.player)
+            .expect("gameplay requires the scene's player body")
+            .pose
+            .translation;
+        // Center mode preserves the immediate load/reset outcome of existing scenes.
+        self.outcome = self
+            .center_spawn_rules
+            .map_or(Outcome::Playing, |(goal, kill_y)| {
+                center_outcome(self.last_center, goal, kill_y)
+            });
     }
 }
 
@@ -476,7 +599,7 @@ struct PlayerDef {
     start_abilities: Vec<AbilityName>,
 }
 
-/// Ability names accepted by `player.start_abilities`.
+/// Ability names accepted by `player.start_abilities` and gameplay pickups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AbilityName {
@@ -545,6 +668,13 @@ struct GameplayDef {
     kill_y: f32,
     #[serde(default)]
     detection: Detection,
+    // Parse the pickup fields during validation so errors include their JSON pointers.
+    #[serde(default = "empty_pickups")]
+    pickups: Value,
+}
+
+fn empty_pickups() -> Value {
+    Value::Array(Vec::new())
 }
 
 #[derive(Deserialize)]
@@ -1519,11 +1649,91 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             "/gameplay",
             "gameplay requires a valid player",
         );
+        let mut pickups = Vec::new();
+        match gameplay.pickups.as_array() {
+            None => e.push(
+                ErrorCode::InvalidJson,
+                "/gameplay/pickups",
+                "must be an array",
+            ),
+            Some(entries) if entries.len() > MAX_PICKUPS => e.push(
+                ErrorCode::LimitExceeded,
+                "/gameplay/pickups",
+                format!("at most {MAX_PICKUPS} pickups"),
+            ),
+            Some(entries) => {
+                for (i, entry) in entries.iter().enumerate() {
+                    let p = |field: &str| format!("/gameplay/pickups/{i}/{field}");
+                    let Some(fields) = entry.as_object() else {
+                        e.push(
+                            ErrorCode::InvalidJson,
+                            format!("/gameplay/pickups/{i}"),
+                            "pickup must be an object",
+                        );
+                        continue;
+                    };
+                    for field in fields.keys() {
+                        if !matches!(field.as_str(), "id" | "ability" | "center" | "half_extents") {
+                            e.push(
+                                ErrorCode::InvalidJson,
+                                p(&field.replace('~', "~0").replace('/', "~1")),
+                                "unknown pickup field",
+                            );
+                        }
+                    }
+                    let id = entry["id"].as_str().map(str::to_owned);
+                    declare(&mut e, &id, p("id"), true);
+                    let ability = entry["ability"].as_str().and_then(|name| {
+                        AbilityName::ALL
+                            .into_iter()
+                            .find(|ability| ability.as_str() == name)
+                    });
+                    e.check(
+                        ability.is_some(),
+                        p("ability"),
+                        "expected squeeze, stick or heavy",
+                    );
+                    let center = lossy3(&entry["center"]).map_err(|_| {
+                        e.push(
+                            ErrorCode::InvalidJson,
+                            p("center"),
+                            "expected three numbers",
+                        );
+                    });
+                    let half_extents = lossy3(&entry["half_extents"]).map_err(|_| {
+                        e.push(
+                            ErrorCode::InvalidJson,
+                            p("half_extents"),
+                            "expected three numbers",
+                        );
+                    });
+                    if let Ok(center) = center {
+                        e.finite(&center, &p("center"));
+                    }
+                    if let Ok(half_extents) = half_extents {
+                        e.positive3(&half_extents, p("half_extents"));
+                    }
+                    if let (Some(id), Some(ability), Ok(center), Ok(half_extents)) =
+                        (id, ability, center, half_extents)
+                    {
+                        pickups.push(Pickup {
+                            id,
+                            ability,
+                            bounds: Goal {
+                                center,
+                                half_extents,
+                            },
+                        });
+                    }
+                }
+            }
+        }
         controller.map(|controller| Gameplay {
             player: controller.body,
             goal: gameplay.goal,
             kill_y: gameplay.kill_y,
             detection: gameplay.detection,
+            pickups,
         })
     });
 

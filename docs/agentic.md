@@ -108,7 +108,10 @@ el centro del jugador y no barre el trayecto entre pasos.
   geométrica `swept_entry`; todavía no evalúa pickups ni resultados entre
   pasos. Validado en Windows el 2026-12-06 (TEST-002, 32 pruebas de
   `crates\scene`) tras corregir la tolerancia de borde en ejes inmóviles y el
-  documento de la prueba de esquema. Pendientes: TASK-008–025.
+  documento de la prueba de esquema. TASK-008–011 (pickups, observación por paso,
+  habilidades acumuladas en campaña, teclas aplastarse/pesado y título) pasan en
+  Windows el 2026-12-06 (physics 60, scene 36, agent 75, raíz 70 pruebas); falta
+  aceptación live con teclado. Pendientes: TASK-012–025.
 
 ## Principios
 

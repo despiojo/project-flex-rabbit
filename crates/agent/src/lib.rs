@@ -1475,11 +1475,7 @@ impl SimulationTools<'_> {
     fn call(&mut self, name: &str, arguments: Value) -> Result<Value, ToolError> {
         match name {
             "sim_create" => self.create(parse(arguments)?),
-            "sim_reset" => {
-                parse::<Empty>(arguments)?;
-                self.sim.reset();
-                Ok(self.state(false))
-            }
+            "sim_reset" => self.reset(arguments, None),
             "sim_step" => self.step(parse(arguments)?),
             "sim_control" => self.control(parse(arguments)?),
             "sim_set_abilities" => self.set_abilities(parse(arguments)?),
@@ -1503,6 +1499,19 @@ impl SimulationTools<'_> {
             .box_ids()
             .nth(index)
             .ok_or_else(|| physics_error(&PhysicsError::UnknownBox))
+    }
+
+    fn reset(
+        &mut self,
+        arguments: Value,
+        abilities: Option<Abilities>,
+    ) -> Result<Value, ToolError> {
+        parse::<Empty>(arguments)?;
+        self.sim.reset();
+        if let Some(abilities) = abilities {
+            self.sim.set_abilities(abilities)?;
+        }
+        Ok(self.state(false))
     }
 
     fn state(&self, include_boxes: bool) -> Value {
@@ -1615,7 +1624,7 @@ impl SimulationTools<'_> {
         input: StepInput,
         script: &[evaluate::ScriptInput],
     ) -> Result<Value, ToolError> {
-        self.step_script_with_hook(input, script, None)
+        self.step_script_with_hooks(input, script, None, |_| Ok(()))
     }
 
     fn step_script_with_plugins(
@@ -1630,17 +1639,18 @@ impl SimulationTools<'_> {
         let mut events = PluginEvents::default();
         let mut result = {
             let mut hook = |sim: &mut Simulation| events.pre_step(host, sim, MAX_BOXES);
-            self.step_script_with_hook(input, script, Some(&mut hook))
+            self.step_script_with_hooks(input, script, Some(&mut hook), |_| Ok(()))
         };
         events.attach(&mut result);
         result
     }
 
-    fn step_script_with_hook(
+    fn step_script_with_hooks(
         &mut self,
         input: StepInput,
         script: &[evaluate::ScriptInput],
         mut before_step: Option<&mut dyn FnMut(&mut Simulation) -> Result<(), ToolError>>,
+        mut after_step: impl FnMut(&mut Simulation) -> Result<(), ToolError>,
     ) -> Result<Value, ToolError> {
         if !(1..=MAX_STEPS_PER_CALL).contains(&input.steps) {
             return Err(ToolError::new(
@@ -1692,6 +1702,10 @@ impl SimulationTools<'_> {
                     max_abs_z = max_abs_z.max(s.pose.translation[2].abs());
                     max_speed = max_speed.max(norm(s.linear_velocity));
                 }
+            }
+            if let Err(error) = after_step(self.sim) {
+                failure = Some(error);
+                break;
             }
         }
         let state = self.state(false);
@@ -1906,10 +1920,36 @@ fn live_step_input(sim: &Simulation, arguments: Value) -> Result<StepInput, Tool
 pub fn call_live_step_with_hook(
     sim: &mut Simulation,
     arguments: Value,
+    before_step: impl FnMut(&mut Simulation) -> Result<(), ToolError>,
+) -> Result<Value, ToolError> {
+    call_live_step_with_hooks(sim, arguments, before_step, |_| Ok(()))
+}
+
+/// Like `call_live_step_with_hook`, but also accepts explicit host commands
+/// after each successful step, including the final one before reporting state.
+pub fn call_live_step_with_hooks(
+    sim: &mut Simulation,
+    arguments: Value,
     mut before_step: impl FnMut(&mut Simulation) -> Result<(), ToolError>,
+    after_step: impl FnMut(&mut Simulation) -> Result<(), ToolError>,
 ) -> Result<Value, ToolError> {
     let input = live_step_input(sim, arguments)?;
-    SimulationTools { sim }.step_script_with_hook(input, &[], Some(&mut before_step))
+    SimulationTools { sim }.step_script_with_hooks(input, &[], Some(&mut before_step), after_step)
+}
+
+/// The application restores the level-entry abilities when resetting a level.
+pub fn call_live_reset_with_abilities(
+    sim: &mut Simulation,
+    arguments: Value,
+    abilities: Abilities,
+) -> Result<Value, ToolError> {
+    if sim.abilities().is_none() {
+        return Err(ToolError::new(
+            "no_controller",
+            "scenario has no controller",
+        ));
+    }
+    SimulationTools { sim }.reset(arguments, Some(abilities))
 }
 
 /// Revalidates a command against the authoritative world at the host's safe boundary.

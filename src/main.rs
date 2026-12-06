@@ -46,6 +46,8 @@ use std::{
 };
 
 use campaign::CampaignRun;
+use flex_physics::Abilities;
+use flex_scene::AbilityName;
 use flex_tools::Command;
 use flex_tools::integration::ToolsOverlay;
 use pacing::{PacingProbe, State as PacingState};
@@ -64,8 +66,12 @@ const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const DEFAULT_TITLE: &str = "Project Flex Rabbit — Vulkan baseline";
 
-fn gameplay_title(campaign: Option<&CampaignRun>, outcome: Option<flex_scene::Outcome>) -> String {
-    if let Some(campaign) = campaign {
+fn gameplay_title(
+    campaign: Option<&CampaignRun>,
+    outcome: Option<flex_scene::Outcome>,
+    abilities: Abilities,
+) -> String {
+    let mut title = if let Some(campaign) = campaign {
         let outcome = outcome.unwrap_or(campaign.outcome());
         let status = match outcome {
             flex_scene::Outcome::Playing => "Alcanza la meta verde",
@@ -97,7 +103,22 @@ fn gameplay_title(campaign: Option<&CampaignRun>, outcome: Option<flex_scene::Ou
             Some(flex_scene::Outcome::Lost) => "Project Flex Rabbit — Caíste | R: reiniciar",
         }
         .to_owned()
+    };
+    let hints = [
+        (AbilityName::Squeeze, "Aplastarse: Abajo/C"),
+        (
+            AbilityName::Stick,
+            "Adherirse: hacia la pared; Espacio para saltar",
+        ),
+        (AbilityName::Heavy, "Peso: Mayús izq./X"),
+    ];
+    for (ability, hint) in hints {
+        if ability.is_in(abilities) {
+            title.push_str(" | ");
+            title.push_str(hint);
+        }
     }
+    title
 }
 
 pub enum AppEvent {
@@ -147,18 +168,23 @@ impl App {
         let Some(scene) = self.scene.as_mut() else {
             return Ok(());
         };
-        let was_playing = scene.gameplay_outcome() == Some(flex_scene::Outcome::Playing);
         let steps = scene.advance(now)?;
-        let outcome = scene.gameplay_outcome();
-        if let Some(campaign) = &mut self.campaign {
-            if was_playing {
-                campaign.add_steps(steps);
-            }
-            if let Some(outcome) = outcome {
-                campaign.on_outcome(outcome);
+        Self::sync_campaign_progress(self.campaign.as_mut(), scene, steps);
+        Ok(())
+    }
+
+    fn sync_campaign_progress(
+        campaign: Option<&mut CampaignRun>,
+        scene: &PhysicalScene,
+        steps: u32,
+    ) {
+        if let (Some(campaign), Some(outcome)) = (campaign, scene.gameplay_outcome()) {
+            campaign.add_steps(steps);
+            campaign.on_outcome(outcome);
+            if let Some(abilities) = scene.abilities() {
+                campaign.sync_abilities(abilities);
             }
         }
-        Ok(())
     }
 
     fn pacing_state(&self) -> PacingState {
@@ -702,6 +728,10 @@ impl App {
             self.scene
                 .as_ref()
                 .and_then(PhysicalScene::gameplay_outcome),
+            self.scene
+                .as_ref()
+                .and_then(PhysicalScene::abilities)
+                .unwrap_or_default(),
         );
         if title != self.window_title
             && let Some(window) = &self.window
@@ -824,6 +854,7 @@ impl App {
             }
             for command in frame.batch.commands {
                 changed = true;
+                let stepping = matches!(&command, Command::Step);
                 let scenario_change = matches!(
                     &command,
                     Command::Reset(_)
@@ -841,8 +872,13 @@ impl App {
                         if scene.has_fault() {
                             return self.fail(event_loop, format!("Física inválida: {error}"));
                         }
-                    } else if scenario_change && let Some(probe) = &mut self.pacing {
-                        probe.scenario_changed(Instant::now());
+                    } else {
+                        if stepping {
+                            Self::sync_campaign_progress(self.campaign.as_mut(), scene, 1);
+                        }
+                        if scenario_change && let Some(probe) = &mut self.pacing {
+                            probe.scenario_changed(Instant::now());
+                        }
                     }
                 }
                 self.collect_physics_samples();
@@ -908,6 +944,7 @@ impl App {
                     if let Some(campaign) = &mut self.campaign {
                         campaign.restart_level();
                     }
+                    Self::sync_campaign_progress(self.campaign.as_mut(), scene, 0);
                     scenario_changed = true;
                     eprintln!("Escenario reiniciado; pausa={}", scene.is_paused());
                 }
@@ -922,7 +959,13 @@ impl App {
                     }
                     let path = campaign.current_level().to_path_buf();
                     let (source, parsed) = scene_file::SceneFile::open(path, now);
-                    if scene.load_file_result(source.path(), parsed, now) {
+                    if scene.load_file_with_abilities(
+                        source.path(),
+                        parsed,
+                        now,
+                        Some(campaign.abilities()),
+                    ) {
+                        Self::sync_campaign_progress(Some(campaign), scene, 0);
                         scenario_changed = true;
                         Ok(())
                     } else {
@@ -937,7 +980,9 @@ impl App {
                     scene.set_notice("Pause la física antes de avanzar un paso");
                     Ok(())
                 } else {
-                    scene.single_step()
+                    scene.single_step().map(|()| {
+                        Self::sync_campaign_progress(self.campaign.as_mut(), scene, 1);
+                    })
                 }
             }
             'n' => match scene.add_box() {
@@ -1051,6 +1096,11 @@ impl ApplicationHandler<AppEvent> for App {
                         if name == flex_agent::media::RECORD_TOOL {
                             return self.record(arguments);
                         }
+                        let before_step = self
+                            .scene
+                            .as_ref()
+                            .filter(|_| name == "sim_step")
+                            .map(|scene| scene.physics_clock().0);
                         let recorded = if name == "sim_step" {
                             self.recorded_step(arguments.clone())
                         } else {
@@ -1064,6 +1114,19 @@ impl ApplicationHandler<AppEvent> for App {
                         })?;
                         let result = recorded
                             .unwrap_or_else(|| scene.apply_agent(name, arguments, Instant::now()));
+                        if let Some(before) = before_step {
+                            let steps = scene.physics_clock().0.saturating_sub(before) as u32;
+                            Self::sync_campaign_progress(self.campaign.as_mut(), scene, steps);
+                        } else if result.is_ok() {
+                            if name == "sim_reset"
+                                && let Some(campaign) = &mut self.campaign
+                            {
+                                campaign.restart_level();
+                            }
+                            if matches!(name, "sim_reset" | "sim_set_abilities") {
+                                Self::sync_campaign_progress(self.campaign.as_mut(), scene, 0);
+                            }
+                        }
                         if let Err(error) = &result {
                             scene.set_notice(format!(
                                 "Comando agente rechazado: {}: {}",
@@ -1322,14 +1385,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-        let run = CampaignRun::new(campaign);
+        let mut run = CampaignRun::new(campaign);
         let level_path = run.current_level().to_path_buf();
         let (source, parsed) = scene_file::SceneFile::open(level_path, Instant::now());
-        let loaded = scene
-            .as_mut()
-            .is_some_and(|scene| scene.load_file_result(source.path(), parsed, Instant::now()));
+        let loaded = scene.as_mut().is_some_and(|scene| {
+            scene.load_file_with_abilities(
+                source.path(),
+                parsed,
+                Instant::now(),
+                Some(run.abilities()),
+            )
+        });
         if !loaded {
             return Err("No se pudo cargar el nivel inicial de la campaña".into());
+        }
+        if let Some(scene) = &scene {
+            App::sync_campaign_progress(Some(&mut run), scene, 0);
         }
         campaign_run = Some(run);
         None
@@ -1456,17 +1527,18 @@ mod campaign_title_tests {
 
     #[test]
     fn non_campaign_titles_remain_unchanged() {
-        assert_eq!(gameplay_title(None, None), DEFAULT_TITLE);
+        let abilities = Abilities::default();
+        assert_eq!(gameplay_title(None, None, abilities), DEFAULT_TITLE);
         assert_eq!(
-            gameplay_title(None, Some(flex_scene::Outcome::Playing)),
+            gameplay_title(None, Some(flex_scene::Outcome::Playing), abilities),
             "Project Flex Rabbit — Alcanza la meta verde | R: reiniciar"
         );
         assert_eq!(
-            gameplay_title(None, Some(flex_scene::Outcome::Won)),
+            gameplay_title(None, Some(flex_scene::Outcome::Won), abilities),
             "Project Flex Rabbit — ¡Meta alcanzada! | R: reiniciar"
         );
         assert_eq!(
-            gameplay_title(None, Some(flex_scene::Outcome::Lost)),
+            gameplay_title(None, Some(flex_scene::Outcome::Lost), abilities),
             "Project Flex Rabbit — Caíste | R: reiniciar"
         );
     }
@@ -1478,20 +1550,47 @@ mod campaign_title_tests {
         run.on_outcome(flex_scene::Outcome::Lost);
         run.on_outcome(flex_scene::Outcome::Playing);
         assert_eq!(
-            gameplay_title(Some(&run), Some(flex_scene::Outcome::Playing)),
+            gameplay_title(
+                Some(&run),
+                Some(flex_scene::Outcome::Playing),
+                run.abilities()
+            ),
             "Project Flex Rabbit — Nivel 1/2 | Alcanza la meta verde | 1.5 s | Caídas: 1 | R: reiniciar"
         );
         run.on_outcome(flex_scene::Outcome::Won);
         assert!(
-            gameplay_title(Some(&run), Some(flex_scene::Outcome::Won))
+            gameplay_title(Some(&run), Some(flex_scene::Outcome::Won), run.abilities())
                 .ends_with(" | R: reiniciar | Enter: siguiente")
         );
         assert!(run.advance());
         run.on_outcome(flex_scene::Outcome::Won);
         assert_eq!(
-            gameplay_title(Some(&run), Some(flex_scene::Outcome::Won)),
+            gameplay_title(Some(&run), Some(flex_scene::Outcome::Won), run.abilities()),
             "Project Flex Rabbit — Nivel 2/2 | ¡Campaña completada! | 0.0 s | Caídas: 1 | R: reiniciar"
         );
+    }
+
+    #[test]
+    fn title_shows_keys_only_for_granted_abilities() {
+        let hints = [
+            (AbilityName::Squeeze, "Aplastarse: Abajo/C"),
+            (
+                AbilityName::Stick,
+                "Adherirse: hacia la pared; Espacio para saltar",
+            ),
+            (AbilityName::Heavy, "Peso: Mayús izq./X"),
+        ];
+        let run = run();
+        for (granted, _) in hints {
+            let mut held = Abilities::default();
+            granted.grant(&mut held);
+            for campaign in [None, Some(&run)] {
+                let title = gameplay_title(campaign, Some(flex_scene::Outcome::Playing), held);
+                for (ability, hint) in hints {
+                    assert_eq!(title.contains(hint), granted == ability, "{title}");
+                }
+            }
+        }
     }
 }
 

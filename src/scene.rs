@@ -6,9 +6,11 @@ use std::{
 };
 
 use flex_physics::{
-    AxisLocks, BoxId, BoxProperties, BoxSpec, ControlInput, PhysicsError, Scenario, Simulation,
+    Abilities, AxisLocks, BoxId, BoxProperties, BoxSpec, ControlInput, PhysicsError, Scenario,
+    Simulation,
 };
 use flex_plugin_api::{Plugin, PluginHost};
+use flex_scene::{AbilityName, Gameplay, GameplayState, Goal, Outcome};
 use flex_tools::{
     BodyLocks, Command, DebugDraw, EngineSnapshot, Metrics, Parameters, SelectedBody,
 };
@@ -43,7 +45,8 @@ pub struct PhysicalScene {
     rendering_seconds: Option<f64>,
     active_scene_example: Option<String>,
     active_scene_document: Option<flex_scene::Scene>,
-    gameplay_outcome: Option<flex_scene::Outcome>,
+    gameplay_state: Option<GameplayState>,
+    level_start_abilities: Option<Abilities>,
     scene_error_report: Option<String>,
     declarative_floor: bool,
     /// Opt-in `--trace` replay drawn on top of the world; never touches physics.
@@ -90,7 +93,8 @@ impl PhysicalScene {
             rendering_seconds: None,
             active_scene_example: None,
             active_scene_document: None,
-            gameplay_outcome: None,
+            gameplay_state: None,
+            level_start_abilities: None,
             scene_error_report: None,
             declarative_floor: false,
             trace: None,
@@ -195,22 +199,32 @@ impl PhysicalScene {
         self.active_scene_document.as_ref()?.lighting()
     }
 
-    pub fn gameplay_outcome(&self) -> Option<flex_scene::Outcome> {
-        self.active_scene_document.as_ref()?.gameplay()?;
-        self.gameplay_outcome
+    pub fn gameplay_outcome(&self) -> Option<Outcome> {
+        self.gameplay_state.as_ref().map(GameplayState::outcome)
     }
 
-    fn update_gameplay(&mut self) {
-        if self.gameplay_outcome != Some(flex_scene::Outcome::Playing) {
-            return;
+    pub fn abilities(&self) -> Option<Abilities> {
+        self.simulation.abilities()
+    }
+
+    fn observe_gameplay(
+        gameplay: Option<&Gameplay>,
+        state: &mut Option<GameplayState>,
+        simulation: &mut Simulation,
+    ) -> Result<(), PhysicsError> {
+        if let (Some(gameplay), Some(state)) = (gameplay, state) {
+            let grants = state.observe(gameplay, simulation);
+            if !grants.is_empty() {
+                let mut abilities = simulation
+                    .abilities()
+                    .ok_or(PhysicsError::InvalidConfiguration)?;
+                for ability in grants {
+                    ability.grant(&mut abilities);
+                }
+                simulation.set_abilities(abilities)?;
+            }
         }
-        if let Some(gameplay) = self
-            .active_scene_document
-            .as_ref()
-            .and_then(flex_scene::Scene::gameplay)
-        {
-            self.gameplay_outcome = Some(gameplay.evaluate(&self.simulation));
-        }
+        Ok(())
     }
 
     pub fn resume_clock(&mut self, now: Instant) {
@@ -234,47 +248,30 @@ impl PhysicalScene {
         let gameplay = self
             .active_scene_document
             .as_ref()
-            .and_then(flex_scene::Scene::gameplay)
-            .filter(|_| self.gameplay_outcome == Some(flex_scene::Outcome::Playing));
-        let mut outcome = None;
+            .and_then(flex_scene::Scene::gameplay);
+        let state = &mut self.gameplay_state;
         let mut events = flex_agent::PluginEvents::default();
-        let result = {
-            let mut observe = |simulation: &Simulation| {
-                if outcome.is_none()
-                    && let Some(gameplay) = gameplay
-                {
-                    let observed = gameplay.evaluate(simulation);
-                    if observed != flex_scene::Outcome::Playing {
-                        outcome = Some(observed);
-                    }
+        let plugins = &mut self.plugins;
+        let ids = &mut self.ids;
+        let next_id = &mut self.next_id;
+        let parameters = &mut self.parameters;
+        let result = self.simulation.advance_frame_with_step_commands(
+            elapsed,
+            |sim| match plugins {
+                Some(host) => {
+                    Self::plugin_pre_step(sim, host, ids, next_id, parameters, &mut events)
                 }
-            };
-            if let Some(host) = &mut self.plugins {
-                let ids = &mut self.ids;
-                let next_id = &mut self.next_id;
-                let parameters = &mut self.parameters;
-                self.simulation
-                    .advance_frame_with_hooks(
-                        elapsed,
-                        |sim| {
-                            Self::plugin_pre_step(sim, host, ids, next_id, parameters, &mut events)
-                        },
-                        &mut observe,
-                    )
-                    .map_err(|error: flex_agent::ToolError| {
-                        format!("{}: {}", error.code, error.message)
-                    })
-            } else {
-                self.simulation
-                    .advance_frame_observed(elapsed, &mut observe)
-                    .map_err(|error| format!("{error:?}"))
-            }
-        };
-        if let Some(outcome) = outcome {
-            self.gameplay_outcome = Some(outcome);
-        }
+                None => Ok(()),
+            },
+            |sim| Self::observe_gameplay(gameplay, state, sim).map_err(flex_agent::ToolError::from),
+        );
         self.report_plugin_events(&events);
-        let result = result.map_err(|error| format!("Fallo al avanzar la física: {error}"))?;
+        let result = result.map_err(|error| {
+            format!(
+                "Fallo al avanzar la física: {}: {}",
+                error.code, error.message
+            )
+        })?;
         let elapsed_cpu = started.map(|started| started.elapsed().as_secs_f64());
         self.physics_step_seconds = elapsed_cpu
             .filter(|_| result.steps > 0)
@@ -303,11 +300,12 @@ impl PhysicalScene {
 
     pub fn reset(&mut self, now: Instant) -> Result<(), String> {
         if let Some(document) = self.active_scene_document.clone() {
-            self.load_document(
+            self.load_document_with_abilities(
                 document,
                 self.recorded.name.clone(),
                 self.active_scene_example.clone(),
                 now,
+                self.level_start_abilities,
             )
             .map_err(|error| error.to_string())
         } else {
@@ -340,6 +338,17 @@ impl PhysicalScene {
         example: Option<String>,
         now: Instant,
     ) -> Result<(), flex_scene::SceneError> {
+        self.load_document_with_abilities(scene, label, example, now, None)
+    }
+
+    fn load_document_with_abilities(
+        &mut self,
+        scene: flex_scene::Scene,
+        label: String,
+        example: Option<String>,
+        now: Instant,
+        abilities: Option<Abilities>,
+    ) -> Result<(), flex_scene::SceneError> {
         if scene.scenario().boxes.len() > MAX_BOXES {
             return Err(flex_scene::SceneError {
                 code: flex_scene::ErrorCode::LimitExceeded,
@@ -348,6 +357,19 @@ impl PhysicalScene {
             });
         }
         let mut simulation = scene.build()?;
+        if let Some(abilities) = abilities
+            && simulation.abilities() != Some(abilities)
+        {
+            simulation
+                .set_abilities(abilities)
+                .map_err(|error| flex_scene::SceneError {
+                    code: flex_scene::ErrorCode::PhysicsRejected,
+                    path: "/player".into(),
+                    message: format!(
+                        "No se pudieron conceder las habilidades iniciales: {error:?}"
+                    ),
+                })?;
+        }
         let parameters = Parameters {
             gravity: simulation.gravity(),
             timestep_seconds: simulation.timestep_seconds() as f32,
@@ -372,6 +394,10 @@ impl PhysicalScene {
             .map(|(index, body)| (self.next_id + index as u64, body))
             .collect();
         simulation.set_paused(self.is_paused());
+        self.level_start_abilities = simulation.abilities();
+        self.gameplay_state = scene
+            .gameplay()
+            .map(|gameplay| GameplayState::new(gameplay, &simulation));
         self.simulation = simulation;
         self.player_input = ControlInput::default();
         self.ids = ids;
@@ -383,9 +409,6 @@ impl PhysicalScene {
         };
         self.parameters = parameters;
         self.active_scene_example = example;
-        self.gameplay_outcome = scene
-            .gameplay()
-            .map(|gameplay| gameplay.evaluate(&self.simulation));
         self.active_scene_document = Some(scene);
         self.scene_error_report = None;
         self.declarative_floor = true;
@@ -406,12 +429,22 @@ impl PhysicalScene {
         parsed: Result<flex_scene::Scene, crate::scene_file::ErrorReport>,
         now: Instant,
     ) -> bool {
+        self.load_file_with_abilities(path, parsed, now, None)
+    }
+
+    pub fn load_file_with_abilities(
+        &mut self,
+        path: &Path,
+        parsed: Result<flex_scene::Scene, crate::scene_file::ErrorReport>,
+        now: Instant,
+        abilities: Option<Abilities>,
+    ) -> bool {
         let result = parsed.and_then(|document| {
             let label = document
                 .name()
                 .map(str::to_owned)
                 .unwrap_or_else(|| path.display().to_string());
-            self.load_document(document, label, None, now)
+            self.load_document_with_abilities(document, label, None, now, abilities)
                 .map_err(|error| crate::scene_file::ErrorReport::scene(path, vec![error]))
         });
         match result {
@@ -452,7 +485,14 @@ impl PhysicalScene {
         self.simulation
             .single_step()
             .map_err(|error| format!("Fallo al ejecutar un paso físico: {error:?}"))?;
-        self.update_gameplay();
+        Self::observe_gameplay(
+            self.active_scene_document
+                .as_ref()
+                .and_then(flex_scene::Scene::gameplay),
+            &mut self.gameplay_state,
+            &mut self.simulation,
+        )
+        .map_err(|error| format!("Fallo al aplicar las habilidades: {error:?}"))?;
         if let Some(started) = started {
             self.measurement_samples.push(PhysicsSample {
                 completed_at: Instant::now(),
@@ -671,22 +711,40 @@ impl PhysicalScene {
         let steps_before = self.simulation.diagnostics().steps;
         let mut events = flex_agent::PluginEvents::default();
         let plugin_step = name == "sim_step" && self.plugins.is_some();
-        let mut result = if let Some(host) = self.plugins.as_mut().filter(|_| name == "sim_step") {
+        let mut result = if name == "sim_step" {
+            let gameplay = self
+                .active_scene_document
+                .as_ref()
+                .and_then(flex_scene::Scene::gameplay);
+            let state = &mut self.gameplay_state;
+            let plugins = &mut self.plugins;
             let ids = &mut self.ids;
             let next_id = &mut self.next_id;
             let parameters = &mut self.parameters;
-            flex_agent::call_live_step_with_hook(&mut self.simulation, arguments, |sim| {
-                Self::plugin_pre_step(sim, host, ids, next_id, parameters, &mut events)
-            })
+            flex_agent::call_live_step_with_hooks(
+                &mut self.simulation,
+                arguments,
+                |sim| match plugins {
+                    Some(host) => {
+                        Self::plugin_pre_step(sim, host, ids, next_id, parameters, &mut events)
+                    }
+                    None => Ok(()),
+                },
+                |sim| {
+                    Self::observe_gameplay(gameplay, state, sim)
+                        .map_err(flex_agent::ToolError::from)
+                },
+            )
+        } else if name == "sim_reset"
+            && let Some(abilities) = self.level_start_abilities
+        {
+            flex_agent::call_live_reset_with_abilities(&mut self.simulation, arguments, abilities)
         } else {
             flex_agent::call_live_tool(&mut self.simulation, name, arguments)
         };
         if plugin_step {
             events.attach(&mut result);
             self.report_plugin_events(&events);
-        }
-        if result.is_ok() && name == "sim_step" {
-            self.update_gameplay();
         }
         if let Some(started) = started {
             self.measurement_samples.push(PhysicsSample {
@@ -721,16 +779,10 @@ impl PhysicalScene {
             }
             if replacing {
                 if name == "sim_create" {
-                    self.active_scene_example = None;
-                    self.active_scene_document = None;
-                    self.gameplay_outcome = None;
+                    self.clear_document();
                     self.declarative_floor = false;
-                } else {
-                    self.gameplay_outcome = self
-                        .active_scene_document
-                        .as_ref()
-                        .and_then(flex_scene::Scene::gameplay)
-                        .map(|gameplay| gameplay.evaluate(&self.simulation));
+                } else if let Some(state) = &mut self.gameplay_state {
+                    state.reset(&self.simulation);
                 }
                 let scenario = self.simulation.scenario();
                 self.parameters.friction = scenario.floor_friction;
@@ -793,15 +845,13 @@ impl PhysicalScene {
             Command::RecordScenario(scenario) => {
                 validate_scenario(&scenario)?;
                 self.recorded = scenario;
-                self.active_scene_example = None;
-                self.active_scene_document = None;
+                self.clear_document();
             }
             Command::SaveScenario(scenario) => {
                 save_scenario(&self.recordings_dir, &scenario)?;
                 self.set_notice(format!("Escenario guardado: {}", scenario.name));
                 self.recorded = scenario;
-                self.active_scene_example = None;
-                self.active_scene_document = None;
+                self.clear_document();
             }
             Command::LoadScenario(name) => {
                 let scenario = load_scenario(&self.recordings_dir, &name)?;
@@ -811,6 +861,13 @@ impl PhysicalScene {
             Command::Reset(scenario) => self.reset_to(scenario, now)?,
         }
         Ok(())
+    }
+
+    fn clear_document(&mut self) {
+        self.active_scene_example = None;
+        self.active_scene_document = None;
+        self.gameplay_state = None;
+        self.level_start_abilities = None;
     }
 
     fn reset_to(&mut self, scenario: flex_tools::Scenario, now: Instant) -> Result<(), String> {
@@ -854,8 +911,7 @@ impl PhysicalScene {
         self.ids = ids;
         self.parameters = scenario.parameters.clone();
         self.recorded = scenario;
-        self.active_scene_example = None;
-        self.active_scene_document = None;
+        self.clear_document();
         self.declarative_floor = false;
         self.alpha = 0.0;
         self.resume_clock(now);
@@ -867,27 +923,22 @@ impl PhysicalScene {
         if let Some(trace) = &self.trace {
             lines.extend_from_slice(trace.lines(self.trace_steps()));
         }
-        if let Some(gameplay) = self
-            .active_scene_document
-            .as_ref()
-            .and_then(flex_scene::Scene::gameplay)
-        {
-            let [x, y, z] = gameplay.goal.center;
-            let [hx, hy, hz] = gameplay.goal.half_extents;
-            let z = z + hz + 0.01;
-            let corners = [
-                Vec3::new(x - hx, y - hy, z),
-                Vec3::new(x + hx, y - hy, z),
-                Vec3::new(x + hx, y + hy, z),
-                Vec3::new(x - hx, y + hy, z),
-            ];
-            for i in 0..4 {
-                line(
-                    &mut lines,
-                    corners[i],
-                    corners[(i + 1) % 4],
-                    [0.2, 1.0, 0.3, 1.0],
-                );
+        if let (Some(gameplay), Some(state)) = (
+            self.active_scene_document
+                .as_ref()
+                .and_then(flex_scene::Scene::gameplay),
+            &self.gameplay_state,
+        ) {
+            trigger_outline(&mut lines, gameplay.goal, [0.2, 1.0, 0.3, 1.0]);
+            for (pickup, &collected) in gameplay.pickups.iter().zip(state.collected()) {
+                if !collected {
+                    let color = match pickup.ability {
+                        AbilityName::Squeeze => [1.0, 0.65, 0.2, 1.0],
+                        AbilityName::Stick => [0.2, 0.8, 1.0, 1.0],
+                        AbilityName::Heavy => [0.75, 0.4, 1.0, 1.0],
+                    };
+                    trigger_outline(&mut lines, pickup.bounds, color);
+                }
             }
         }
         if !self.debug.colliders
@@ -1234,6 +1285,21 @@ fn to_physics_locks(locks: BodyLocks) -> AxisLocks {
     AxisLocks {
         translation: locks.translation,
         rotation: locks.rotation,
+    }
+}
+
+fn trigger_outline(lines: &mut Vec<DebugLine>, bounds: Goal, color: [f32; 4]) {
+    let [x, y, z] = bounds.center;
+    let [hx, hy, hz] = bounds.half_extents;
+    let z = z + hz + 0.01;
+    let corners = [
+        Vec3::new(x - hx, y - hy, z),
+        Vec3::new(x + hx, y - hy, z),
+        Vec3::new(x + hx, y + hy, z),
+        Vec3::new(x - hx, y + hy, z),
+    ];
+    for i in 0..4 {
+        line(lines, corners[i], corners[(i + 1) % 4], color);
     }
 }
 
@@ -1961,6 +2027,125 @@ mod tests {
                 .unwrap();
             assert_eq!(batched.gameplay_outcome(), Some(flex_scene::Outcome::Won));
         }
+    }
+
+    #[test]
+    fn pickups_and_outcome_match_single_frame_and_live_steps() {
+        let now = Instant::now();
+        let document = json!({
+            "format": "flex-scene", "version": 1,
+            "world": {"gravity": [0, 0, 0]},
+            "bodies": [{
+                "id": "player", "center": [0, 3, 0], "linear_velocity": [30, 0, 0],
+                "shape": {"type": "box", "half_extents": [0.03125, 0.03125, 0.03125]}
+            }],
+            "player": {"body": "player", "air_acceleration": 0, "start_abilities": ["squeeze"]},
+            "gameplay": {
+                "detection": "swept_bounds", "kill_y": -1,
+                "goal": {"center": [0.75, 3, 0], "half_extents": [0.03125, 0.03125, 0.03125]},
+                "pickups": [
+                    {"id": "mass", "ability": "heavy", "center": [0.25, 3, 0], "half_extents": [0.03125, 0.03125, 0.03125]},
+                    {"id": "wall", "ability": "stick", "center": [0.875, 3, 0], "half_extents": [0.03125, 0.03125, 0.03125]},
+                    {"id": "late", "ability": "heavy", "center": [1.25, 3, 0], "half_extents": [0.03125, 0.03125, 0.03125]}
+                ]
+            }
+        });
+        let document = flex_scene::parse(document.to_string().as_bytes()).unwrap();
+        let make_scene = |paused| {
+            let mut scene = PhysicalScene::new().unwrap();
+            scene
+                .load_document(document.clone(), "test".into(), None, now)
+                .unwrap();
+            scene.set_paused(paused, now);
+            scene.set_player_input(ControlInput {
+                heavy: true,
+                ..ControlInput::default()
+            });
+            assert_eq!(scene.debug_lines().unwrap().len(), 16);
+            scene
+        };
+        let mut singles = make_scene(true);
+        singles.single_step().unwrap();
+        assert!(singles.abilities().unwrap().heavy);
+        assert!(!singles.simulation.controller_state().unwrap().heavy);
+        singles.single_step().unwrap();
+        assert!(singles.simulation.controller_state().unwrap().heavy);
+        assert_eq!(singles.gameplay_outcome(), Some(Outcome::Won));
+        singles.single_step().unwrap();
+
+        let mut frame = make_scene(false);
+        assert_eq!(
+            frame
+                .advance(now + std::time::Duration::from_millis(55))
+                .unwrap(),
+            3
+        );
+        let mut pipe = make_scene(true);
+        let report = pipe
+            .apply_agent("sim_step", json!({"steps": 2}), now)
+            .unwrap();
+        assert_eq!(report["steps_completed"], 2);
+        assert_eq!(report["controller"]["heavy"], true);
+        assert_eq!(report["controller"]["abilities"]["stick"], true);
+        pipe.apply_agent("sim_step", json!({"steps": 1}), now)
+            .unwrap();
+
+        let initial = Abilities {
+            squeeze: true,
+            ..Abilities::default()
+        };
+        for scene in [&singles, &frame, &pipe] {
+            assert_eq!(scene.gameplay_outcome(), Some(Outcome::Won));
+            assert_eq!(
+                scene.gameplay_state.as_ref().unwrap().collected(),
+                &[true, true, false]
+            );
+            assert_eq!(
+                scene.abilities(),
+                Some(Abilities {
+                    squeeze: true,
+                    stick: true,
+                    heavy: true
+                })
+            );
+            assert!(scene.simulation.controller_state().unwrap().heavy);
+            assert_eq!(scene.debug_lines().unwrap().len(), 8);
+        }
+
+        singles.reset(now).unwrap();
+        let reset = pipe.apply_agent("sim_reset", json!({}), now).unwrap();
+        assert_eq!(
+            reset["controller"]["abilities"],
+            json!({"squeeze": true, "stick": false, "heavy": false})
+        );
+        for scene in [&singles, &pipe] {
+            assert_eq!(scene.abilities(), Some(initial));
+            assert_eq!(scene.gameplay_outcome(), Some(Outcome::Playing));
+            assert_eq!(
+                scene.gameplay_state.as_ref().unwrap().collected(),
+                &[false; 3]
+            );
+            assert_eq!(scene.debug_lines().unwrap().len(), 16);
+        }
+
+        let mut campaign_scene = make_scene(true);
+        let carried = Abilities {
+            stick: true,
+            ..Abilities::default()
+        };
+        campaign_scene
+            .load_document_with_abilities(document, "campaign".into(), None, now, Some(carried))
+            .unwrap();
+        campaign_scene.single_step().unwrap();
+        assert_eq!(
+            campaign_scene.abilities(),
+            Some(Abilities {
+                heavy: true,
+                ..carried
+            })
+        );
+        campaign_scene.reset(now).unwrap();
+        assert_eq!(campaign_scene.abilities(), Some(carried));
     }
 
     #[test]

@@ -162,11 +162,15 @@ La meta se marca con un contorno verde; el resultado aparece en el título de
 la ventana. R reinicia el nivel. La victoria o la caída quedan registradas
 hasta reiniciar, aunque la física sigue avanzando. La meta y la caída se
 comprueban tras cada paso físico, no solo al terminar el lote de un frame.
-La comprobación usa el centro del jugador y no barre su recorrido entre pasos,
-por lo que una región suficientemente estrecha aún podría atravesarse sin
-detectarse. En control live, `sim_reset` conserva la
-escena declarativa; la última entrada del teclado o de `sim_control` queda
-activa hasta que otra la sustituya o se reinicie la simulación.
+Por defecto se comprueba el centro del jugador; una escena puede usar
+`gameplay.detection: "swept_bounds"` para detectar metas y recogidas aunque
+se atraviesen en un solo paso. Las recogidas tienen un contorno de color
+y conceden habilidades. El título muestra las que tienes y sus controles:
+Abajo/C para aplastarse, Mayús izquierda/X para aumentar el peso, y pulsar
+hacia la pared para adherirse (Espacio para saltar desde ella).
+En control live, `sim_reset` conserva la escena declarativa y restaura las
+habilidades del inicio del nivel. La última entrada del teclado o de
+`sim_control` queda activa hasta que se sustituya o se reinicie la simulación.
 
 Para iniciar la campaña opt-in (tres niveles, sin cambiar el arranque
 predeterminado):
@@ -175,10 +179,11 @@ predeterminado):
 cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --campaign schemas\examples\campaign\campaign.json
 ```
 
-En campaña, R reinicia el nivel y conserva el contador de caídas; Enter avanza
-solo tras una victoria. Enter en el último nivel reinicia la campaña y sus
-caídas. El título muestra nivel, estado, tiempo simulado y caídas. La campaña
-headless se valida con `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+En campaña, R reinicia el nivel, restaura las habilidades con las que se entró
+y conserva el contador de caídas. Enter avanza solo tras una victoria y
+mantiene las habilidades; en el último nivel, reinicia la campaña y borra
+las habilidades y caídas. El título muestra nivel, estado, tiempo simulado
+y caídas. La campaña headless se valida con `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
 --manifest-path crates\scene\Cargo.toml --test campaign`; rutas y límites
 medidos están en [`crates/scene/README.md`](crates/scene/README.md).
 
