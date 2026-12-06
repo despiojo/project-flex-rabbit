@@ -1,5 +1,43 @@
 # flex-scene
 
+## Captura live parcial del blob (2026-12-06)
+
+Binario de `60476b1` en Windows 10.0.26300 con una RTX 4090 (driver
+32.0.16.2147). Escena: nivel 1 candidato de la campaña 2, tomado del
+worktree `miniature` y aún no versionado (TASK-018 sigue pendiente).
+
+- Control: `frame_record` con `every_steps` 2 y `max_side` 640, pasos 0–372;
+  `move_x` 1 en todos los pasos, `jump` en los pasos 60–71 y `squeeze` desde
+  el paso 132.
+- Resultado: APNG de 187 fotogramas a 640×360 y 1.707.103 bytes, confirmado
+  con `ffprobe`. Guardado en
+  [`docs/album/2026-12-06-task-012-014-blob-route.png`](../../docs/album/2026-12-06-task-012-014-blob-route.png).
+  En el fotograma inicial y en el 100 se ve el blob ovalado y aplastado.
+- Estado físico: sin `fault`; Z máxima 0; un salto; `squeeze` concedido.
+  Máximos reportados por los tramos de `sim_step`: penetración
+  1,7076730728e-5 m y velocidad 6,530883789 m/s. Son máximos por tramo, no
+  una serie completa por paso.
+- Límites: la captura no ejercita pesado ni pegarse a la pared, no usa el
+  teclado y no completa la campaña 2. La aceptación visual completa
+  (TASK-023) sigue pendiente. No se midió rendimiento GPU.
+
+## Apariencia blob (2026-12-06)
+
+`player.appearance` acepta `box` (por defecto) o `blob`. Cambia solo el
+render del jugador; conserva el collider, el inspector y la simulación.
+La malla tiene 162 vértices compartidos y 320 triángulos (960 vértices en
+la lista GPU), con deformación por paso físico e interpolación por frame.
+
+Validación Windows sobre `a32ed9c` más los cambios locales de esta fase:
+`cargo +1.99.1-x86_64-pc-windows-msvc test --locked -j 1 --manifest-path
+crates\scene\Cargo.toml` pasa 39 pruebas, y el mismo comando sin
+`--manifest-path` pasa 81 pruebas de raíz; seis pruebas live quedan ignoradas.
+El ensayo de impacto a 30 m/s verifica compresión, finitud, límites y retorno
+al reposo. El impulso de aterrizaje se aplica después de integrar el resorte
+para evitar su amortiguación prematura. No se midió rendimiento GPU ni se
+comprobó el aspecto en una ventana; la captura del álbum queda pendiente
+(después se hizo una captura parcial; ver la sección anterior).
+
 > TASK-036–038, 2026-11-30: 29 pruebas ok y raíz 58 ok; las 6 pruebas Vulkan ignoradas pasan.
 > Comparación live manual en Vulkan (binario debug, 1280×720, paso 0 en pausa
 > tras `sim_reset`) de `polyhaven.scene.json` con y sin `lighting`: 16.686

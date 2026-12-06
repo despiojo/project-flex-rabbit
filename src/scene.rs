@@ -17,11 +17,27 @@ use flex_tools::{
 use glam::{Quat, Vec3};
 
 use crate::{
+    blob::{BlobInput, BlobVisual},
     pacing::PhysicsSample,
     render::{BoxPose, DebugLine},
 };
 
 const MAX_BOXES: usize = 64;
+
+fn blob_input(simulation: &Simulation) -> Option<BlobInput> {
+    let controller = simulation.controller_state()?;
+    let body = simulation.box_state(controller.spec.body).ok()?;
+    Some(BlobInput::from_physics(&body, &controller))
+}
+
+/// Reads the player after one fixed step; physics is only borrowed immutably.
+fn step_blob(blob: &mut Option<BlobVisual>, simulation: &Simulation) {
+    if let Some(blob) = blob
+        && let Some(input) = blob_input(simulation)
+    {
+        blob.step(&input, simulation.timestep_seconds() as f32);
+    }
+}
 
 /// Bridges the monotonic wall clock and physics without letting rendering mutate physics.
 pub struct PhysicalScene {
@@ -52,6 +68,8 @@ pub struct PhysicalScene {
     load_generation: u64,
     /// Opt-in `--trace` replay drawn on top of the world; never touches physics.
     trace: Option<crate::trace::Trace>,
+    /// Render-only player look for `appearance: "blob"`, stepped after each fixed step.
+    blob: Option<BlobVisual>,
 }
 
 impl PhysicalScene {
@@ -100,6 +118,7 @@ impl PhysicalScene {
             declarative_floor: false,
             load_generation: 0,
             trace: None,
+            blob: None,
         })
     }
 
@@ -126,6 +145,14 @@ impl PhysicalScene {
 
     fn trace_steps(&self) -> u64 {
         self.simulation.diagnostics().steps
+    }
+
+    /// A blob at rest around the player when the active scene asks for it.
+    fn fresh_blob(&self) -> Option<BlobVisual> {
+        self.active_scene_document
+            .as_ref()
+            .filter(|scene| scene.appearance() == flex_scene::Appearance::Blob)?;
+        blob_input(&self.simulation).map(|input| BlobVisual::new(&input))
     }
 
     /// Starts trusted, statically linked plugins against the current world.
@@ -270,6 +297,7 @@ impl PhysicalScene {
             .and_then(flex_scene::Scene::gameplay);
         let state = &mut self.gameplay_state;
         let mut events = flex_agent::PluginEvents::default();
+        let blob = &mut self.blob;
         let plugins = &mut self.plugins;
         let ids = &mut self.ids;
         let next_id = &mut self.next_id;
@@ -282,7 +310,10 @@ impl PhysicalScene {
                 }
                 None => Ok(()),
             },
-            |sim| Self::observe_gameplay(gameplay, state, sim).map_err(flex_agent::ToolError::from),
+            |sim| {
+                step_blob(blob, sim);
+                Self::observe_gameplay(gameplay, state, sim).map_err(flex_agent::ToolError::from)
+            },
         );
         self.report_plugin_events(&events);
         let result = result.map_err(|error| {
@@ -429,6 +460,7 @@ impl PhysicalScene {
         self.parameters = parameters;
         self.active_scene_example = example;
         self.active_scene_document = Some(scene);
+        self.blob = self.fresh_blob();
         self.scene_error_report = None;
         self.declarative_floor = true;
         self.alpha = 1.0;
@@ -505,6 +537,7 @@ impl PhysicalScene {
         self.simulation
             .single_step()
             .map_err(|error| format!("Fallo al ejecutar un paso físico: {error:?}"))?;
+        step_blob(&mut self.blob, &self.simulation);
         Self::observe_gameplay(
             self.active_scene_document
                 .as_ref()
@@ -737,6 +770,7 @@ impl PhysicalScene {
                 .as_ref()
                 .and_then(flex_scene::Scene::gameplay);
             let state = &mut self.gameplay_state;
+            let blob = &mut self.blob;
             let plugins = &mut self.plugins;
             let ids = &mut self.ids;
             let next_id = &mut self.next_id;
@@ -751,6 +785,7 @@ impl PhysicalScene {
                     None => Ok(()),
                 },
                 |sim| {
+                    step_blob(blob, sim);
                     Self::observe_gameplay(gameplay, state, sim)
                         .map_err(flex_agent::ToolError::from)
                 },
@@ -815,6 +850,7 @@ impl PhysicalScene {
                 self.parameters.body_locks = to_tools_locks(AxisLocks::default());
                 self.recorded.seed = scenario.seed;
                 self.recorded.parameters = self.parameters.clone();
+                self.blob = self.fresh_blob();
             }
         }
         if !matches!(name, "sim_state" | "sim_contacts") && (result.is_ok() || self.has_fault()) {
@@ -932,6 +968,7 @@ impl PhysicalScene {
         self.parameters = scenario.parameters.clone();
         self.recorded = scenario;
         self.clear_document();
+        self.blob = None;
         self.declarative_floor = false;
         self.alpha = 0.0;
         self.load_generation = self.load_generation.wrapping_add(1);
@@ -1057,6 +1094,11 @@ impl PhysicalScene {
             .simulation
             .controller_state()
             .map(|state| state.spec.body);
+        let blob = self.blob.as_ref().filter(|_| {
+            self.active_scene_document
+                .as_ref()
+                .is_some_and(|scene| scene.appearance() == flex_scene::Appearance::Blob)
+        });
         let mut poses =
             self.simulation
                 .box_ids()
@@ -1076,16 +1118,22 @@ impl PhysicalScene {
                     let mesh = self.simulation.box_mesh(id).map_err(|error| {
                         format!("No se pudo leer la malla de una caja: {error:?}")
                     })?;
+                    let blob = blob.filter(|_| player == Some(id));
                     Ok(BoxPose {
                         position: pose.translation,
                         rotation: pose.rotation,
                         half_extents: state.half_extents,
-                        color: (player == Some(id)).then_some(crate::render::PLAYER_COLOR),
+                        color: (player == Some(id)).then(|| {
+                            blob.map_or(crate::render::PLAYER_COLOR, |blob| {
+                                blob.color(crate::render::PLAYER_COLOR, self.alpha)
+                            })
+                        }),
                         mesh,
                         render_mesh: self
                             .active_scene_document
                             .as_ref()
                             .and_then(|scene| scene.body_render_mesh_at(index)),
+                        blob: blob.map(|blob| std::sync::Arc::new(blob.surface(self.alpha))),
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -1105,6 +1153,7 @@ impl PhysicalScene {
                     }),
                     mesh: None,
                     render_mesh: None,
+                    blob: None,
                 }),
         );
         poses.extend(
@@ -1124,6 +1173,7 @@ impl PhysicalScene {
                         .and_then(|scene| scene.static_render_meshes().get(index))
                         .cloned()
                         .flatten(),
+                    blob: None,
                 }),
         );
         if let Some(trace) = &self.trace {
@@ -1141,6 +1191,7 @@ impl PhysicalScene {
             color: None,
             mesh: None,
             render_mesh: None,
+            blob: None,
         }
     }
 }
@@ -1945,6 +1996,43 @@ mod tests {
         assert_eq!(scene.gameplay_outcome(), Some(flex_scene::Outcome::Playing));
         assert_eq!(scene.debug_lines().unwrap().len(), 4);
         assert!(scene.uses_declarative_scene());
+    }
+
+    #[test]
+    fn blob_appearance_is_render_only() {
+        let poses_after = |appearance: &str| {
+            let document = json!({
+                "format": "flex-scene",
+                "version": 1,
+                "bodies": [{ "id": "player", "center": [0, 2, 0] }],
+                "player": { "body": "player", "appearance": appearance }
+            });
+            let document = flex_scene::parse(document.to_string().as_bytes()).unwrap();
+            let mut scene = PhysicalScene::new().unwrap();
+            let start = Instant::now();
+            scene
+                .load_document(document, appearance.into(), None, start)
+                .unwrap();
+            scene.set_player_input(ControlInput {
+                move_x: 1.0,
+                ..ControlInput::default()
+            });
+            scene.set_paused(true, start);
+            for _ in 0..120 {
+                scene.single_step().unwrap();
+            }
+            scene.poses().unwrap()
+        };
+        let boxed = poses_after("box");
+        let blob = poses_after("blob");
+        assert!(boxed.iter().all(|pose| pose.blob.is_none()));
+        assert_eq!(blob.iter().filter(|pose| pose.blob.is_some()).count(), 1);
+        assert_eq!(boxed.len(), blob.len());
+        for (boxed, blob) in boxed.iter().zip(&blob) {
+            assert_eq!(boxed.position, blob.position);
+            assert_eq!(boxed.rotation, blob.rotation);
+            assert_eq!(boxed.half_extents, blob.half_extents);
+        }
     }
 
     #[test]

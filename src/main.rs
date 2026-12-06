@@ -1,3 +1,4 @@
+mod blob;
 mod camera;
 mod campaign;
 mod input;
