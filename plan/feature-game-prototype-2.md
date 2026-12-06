@@ -2,7 +2,7 @@
 goal: Ability-based progression with a reactive blob player, plus an isolated spring-cluster blob experiment
 version: 2.0
 date_created: 2026-12-01
-last_updated: 2026-12-01
+last_updated: 2026-12-06
 owner: project-flex-rabbit
 status: 'In progress'
 tags: [feature, gameplay, prototype, progression, abilities, blob, camera, experiment, rust]
@@ -125,9 +125,9 @@ plan.
 
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
-| TASK-020 | Create the isolated crate `crates\blob-experiment` (own workspace and `Cargo.lock`, depending only on `third_party\rapier\crates\rapier3d`, like `crates\deformables`). Build a 2D-plane blob: one core ball plus 8 and 12 rim balls (two variants), rim-to-core and rim-to-neighbor spring joints (Rapier `SpringJoint`), Z translation and all rotations locked as in the engine. Drive it with a horizontal force/velocity target on all bodies, a jump impulse when any rim ball has a support contact, and an optional "squeeze" that lowers spring rest lengths. | | |
-| TASK-021 | Measure for each variant and two spring stiffnesses, over 3,600 steps at 60 Hz: finiteness and quarantine; maximum and mean rim stretch relative to rest; horizontal speed reached and stopping distance; jump apex; passing a gap 0.7× the rest width with and without squeeze; settling on a 0.5 m step edge (does it drape over it); wall-clock time per step. Fail the run on non-finite state. | | |
-| TASK-022 | Export a `flex-trace` of the best variant's run so the existing `--trace PATH` view can replay it, capture it into the album (`docs\album\YYYY-MM-DD-blob-spring-cluster.png`, labelled as a replay), and record results, limits and a recommendation (replace A's core, keep A, or needs more work) in `crates\blob-experiment\README.md`. | | |
+| TASK-020 | Create the isolated crate `crates\blob-experiment` (own workspace and `Cargo.lock`, depending only on `third_party\rapier\crates\rapier3d`, like `crates\deformables`). Build a 2D-plane blob: one core ball plus 8 and 12 rim balls (two variants), rim-to-core and rim-to-neighbor spring joints (Rapier `SpringJoint`), Z translation and all rotations locked as in the engine. Drive it with a horizontal force/velocity target on all bodies, a jump impulse when any rim ball has a support contact, and an optional "squeeze" that lowers spring rest lengths. | Yes (validated: 12 tests, Clippy `-D warnings`, fmt, `--locked`) | 2026-12-06 |
+| TASK-021 | Measure for each variant and two spring stiffnesses, over 3,600 steps at 60 Hz: finiteness and quarantine; maximum and mean rim stretch relative to rest; horizontal speed reached and stopping distance; jump apex; passing a gap 0.7× the rest width with and without squeeze; settling on a 0.5 m step edge (does it drape over it); wall-clock time per step. Fail the run on non-finite state. | Yes (run-02: 16/16 trials bounded, 0 quarantine; CSV in `crates\blob-experiment\results\2026-12-06-run-02.csv`) | 2026-12-06 |
+| TASK-022 | Export a `flex-trace` of the best variant's run so the existing `--trace PATH` view can replay it, capture it into the album (`docs\album\YYYY-MM-DD-blob-spring-cluster.png`, labelled as a replay), and record results, limits and a recommendation (replace A's core, keep A, or needs more work) in `crates\blob-experiment\README.md`. | Yes: trace of the winner (8 rim balls, 120 N/m, 6/6) exported, results/recommendation recorded ("needs more work; keep A"), replay captured in `docs\album\2026-12-06-task-022-blob-spring-cluster.png` | 2026-12-06 |
 
 ### Implementation Phase 7
 

@@ -107,7 +107,12 @@ el centro del jugador y no barre el trayecto entre pasos.
   `gameplay.detection` (`center` por defecto o `swept_bounds`) y la consulta
   geométrica `swept_entry`; todavía no evalúa pickups ni resultados entre
   pasos. Las pruebas de TASK-007 no se ejecutaron: esta sesión corre en Linux
-  y no puede usar la toolchain obligatoria Windows MSVC. Pendientes: TASK-008–025.
+  y no puede usar la toolchain obligatoria Windows MSVC. Fase 6 (2026-12-06):
+  crate aislado [`crates/blob-experiment`](../crates/blob-experiment/README.md)
+  con blob de muelles (8 y 12 bolas, 40 y 120 N/m); run-02 validado con 16/16
+  ensayos acotados y traza `flex-trace` del ganador (8 bolas, 120 N/m, 6/6).
+  Recomendación: necesita más trabajo; se conserva A. Replay capturado en el
+  [álbum](album/README.md). Pendientes: TASK-008–019 y TASK-023–025.
 
 ## Principios
 
