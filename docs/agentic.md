@@ -103,9 +103,9 @@ el centro del jugador y no barre el trayecto entre pasos.
   `sim_set_abilities`, `squeeze`/`heavy` en `sim_control` y en los guiones de
   evaluación, y el estado `abilities`/`squeezed`/`clinging`/`heavy`. Medidas en
   [`crates/scene/README.md`](../crates/scene/README.md#habilidades-del-jugador-2026-12-01);
-  aún sin teclas ni prueba live. TASK-007 (2026-12-05) añade
+  en ese ensayo aún sin teclas ni prueba live. TASK-007 (2026-12-05) añade
   `gameplay.detection` (`center` por defecto o `swept_bounds`) y la consulta
-  geométrica `swept_entry`; todavía no evalúa pickups ni resultados entre
+  geométrica `swept_entry`; esa entrega todavía no evaluaba pickups ni resultados entre
   pasos. Validado en Windows el 2026-12-06 (TEST-002, 32 pruebas de
   `crates\scene`) tras corregir la tolerancia de borde en ejes inmóviles y el
   documento de la prueba de esquema. TASK-008–011 (pickups, observación por paso,
@@ -120,8 +120,10 @@ el centro del jugador y no barre el trayecto entre pasos.
   Captura live parcial en el álbum
   ([blob-route](album/2026-12-06-task-012-014-blob-route.png), binario
   `60476b1`, nivel 1 candidato de la campaña 2): avanzar, saltar y aplastarse
-  sin `fault` ni deriva Z. Faltan pesado, pegarse a la pared, control por
-  teclado y la aceptación visual completa del blob. TASK-018–019 (campaña de
+  sin `fault` ni deriva Z. Ese ensayo no ejercitó pesado ni pegarse a la pared;
+  después se conservaron
+  rutas live de los tres niveles, sin aceptación visual completa ni control
+  por teclado. TASK-018–019 (campaña de
   habilidades en `schemas\examples\campaign-2` y sus rutas headless) hechas en
   Windows el 2026-12-06: pasan las 42 pruebas de `crates\scene`,
   `flex-scene validate` y `validate-campaign`. Las victorias llegan en los pasos
@@ -132,7 +134,22 @@ el centro del jugador y no barre el trayecto entre pasos.
   pasos 359, 430 y 639), montados sin pérdida en el APNG único de TASK-024
   (`2026-12-06-ability-campaign.png`; montaje de tres ejecuciones, sin
   transiciones live entre niveles). Falta la prueba live con teclado (TASK-023).
-  Pendientes: TASK-020–023 y TASK-025.
+  TASK-025 documentada el 2026-12-06 en README raíz y docs de physics, scene
+  y agent, con ajustes, API, controles, medidas y límites. La evidencia
+  posterior de TASK-023 incluye scene 42 pruebas y clippy `-D warnings`,
+  raíz 81 pruebas y seis pruebas live Vulkan. El clippy de raíz informó
+  avisos preexistentes de `chunks_exact` en `src\render.rs` y
+  `tests\live_capture.rs`: no se acredita TEST-007 con `-D warnings` en todos
+  los workspaces. Falta TASK-023/TEST-009: completar los tres niveles con
+  teclado, una derrota deliberada por nivel, intentar cada puerta sin su
+  habilidad, comprobar reset/arrastre y valorar aplastarse/pegarse/pesado,
+  squash de aterrizaje, pared, aspecto pesado y cámara (zona muerta/límites).
+  Las rutas no prueban que ninguna otra ruta pueda evitar las puertas; no
+  se midieron holgura de pulsación ni rendimiento GPU. TASK-020–022 y
+  TEST-008 siguen sin integrar aquí: el experimento independiente de muelles
+  está publicado en [#40](https://github.com/despiojo/project-flex-rabbit/pull/40).
+  No usar esa publicación como evidencia del núcleo del jugador ni marcar
+  el plan global completado.
 
 ## Principios
 

@@ -2,7 +2,7 @@
 goal: Ability-based progression with a reactive blob player, plus an isolated spring-cluster blob experiment
 version: 2.0
 date_created: 2026-12-01
-last_updated: 2026-12-01
+last_updated: 2026-12-06
 owner: project-flex-rabbit
 status: 'In progress'
 tags: [feature, gameplay, prototype, progression, abilities, blob, camera, experiment, rust]
@@ -123,6 +123,11 @@ plan.
 
 - GOAL-006: Isolated spring-cluster blob experiment (Approach B). Independent of Phases 1–5.
 
+The independent experiment is published in [PR #40](https://github.com/despiojo/project-flex-rabbit/pull/40), but is not integrated
+into this ability-campaign baseline. The rows below and TEST-008 remain
+uncompleted here; documentation of Approach A must not imply a spring-based
+player or import the experiment's measurements as engine acceptance.
+
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
 | TASK-020 | Create the isolated crate `crates\blob-experiment` (own workspace and `Cargo.lock`, depending only on `third_party\rapier\crates\rapier3d`, like `crates\deformables`). Build a 2D-plane blob: one core ball plus 8 and 12 rim balls (two variants), rim-to-core and rim-to-neighbor spring joints (Rapier `SpringJoint`), Z translation and all rotations locked as in the engine. Drive it with a horizontal force/velocity target on all bodies, a jump impulse when any rim ball has a support contact, and an optional "squeeze" that lowers spring rest lengths. | | |
@@ -135,9 +140,9 @@ plan.
 
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
-| TASK-023 | Run all affected test suites (TEST-001–TEST-007) and clippy. Play `--campaign schemas\examples\campaign-2\campaign.json` on Vulkan by keyboard: all three levels, at least one deliberate loss per level, and one attempt to pass each gate without its ability. Record win steps, ability feel (squeeze, stick, heavy), blob look (does it read as soft and reactive) and camera behavior, itemizing each check. | | |
+| TASK-023 | Run all affected test suites (TEST-001–TEST-007) and clippy. Play `--campaign schemas\examples\campaign-2\campaign.json` on Vulkan by keyboard: all three levels, at least one deliberate loss per level, and one attempt to pass each gate without its ability. Record win steps, ability feel (squeeze, stick, heavy), blob look (does it read as soft and reactive) and camera behavior, itemizing each check. | Partial: scene 42 tests and clippy `-D warnings`, root 81 tests and six live Vulkan tests passed. Root clippy reported pre-existing `chunks_exact` warnings in `src\render.rs` and `tests\live_capture.rs`; TEST-007 is not established for all modified workspaces. Keyboard acceptance and itemized TEST-009 checks remain pending; scripted per-level replays are not human acceptance | 2026-12-06 |
 | TASK-024 | Capture one APNG of a scripted live run of the three levels over the pipe into `docs\album\YYYY-MM-DD-ability-campaign.png` (date of capture, never overwriting) and add its row to `docs\album\README.md`. | Yes: `docs\album\2026-12-06-ability-campaign.png` (718 frames, 640×360, 30 fps) is a lossless concatenation of three per-level scripted live replays captured over the pipe on 2026-12-06 with the exact `campaign_2.rs` routes (`docs\album\2026-12-06-campaign-2-level-{1,2,3}-route*.png`; states at steps 359/430/639 match headless, 0/3/5 jumps); framemd5 confirms every frame matches its source in order. It is a montage, not one continuous run with live level transitions; the album row says so | 2026-12-06 |
-| TASK-025 | Document in Spanish: abilities and their tuning in `crates\physics` docs and `crates\scene\README.md` (with measured results and limits), `appearance`, pickups, `detection` and `camera` in `crates\scene\README.md`, the new MCP tool and fields in `crates\agent\README.md`, the second campaign and keys in `README.md` (section *Motor*); update `plan\architecture-engine-foundation-1.md` and `docs\agentic.md`. Set this plan's status to `Completed` only when TASK-001–TASK-024 are done. | | |
+| TASK-025 | Document in Spanish: abilities and their tuning in `crates\physics` docs and `crates\scene\README.md` (with measured results and limits), `appearance`, pickups, `detection` and `camera` in `crates\scene\README.md`, the new MCP tool and fields in `crates\agent\README.md`, the second campaign and keys in `README.md` (section *Motor*); update `plan\architecture-engine-foundation-1.md` and `docs\agentic.md`. Set this plan's status to `Completed` only when TASK-001–TASK-024 are done. | Documented: contracts checked against the implementation at `b6f32067d1b72571bfaf5de6b368f88c317f956d`; existing measurements and album limitations retained. Status stays In progress: TASK-023/TEST-009, full TEST-007 and integration of independent TASK-020–022/TEST-008 remain unresolved | 2026-12-06 |
 
 ## 3. Alternatives
 

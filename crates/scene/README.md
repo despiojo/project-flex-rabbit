@@ -4,7 +4,8 @@
 
 Binario de `60476b1` en Windows 10.0.26300 con una RTX 4090 (driver
 32.0.16.2147). Escena: nivel 1 candidato de la campaña 2, tomado del
-worktree `miniature` y aún no versionado (TASK-018 sigue pendiente).
+worktree `miniature` y aún no versionado en ese ensayo. Posteriormente
+TASK-018–019 publicaron la campaña; ver [campaña 2](#campaña-2-habilidades-2026-12-06).
 
 - Control: `frame_record` con `every_steps` 2 y `max_side` 640, pasos 0–372;
   `move_x` 1 en todos los pasos, `jump` en los pasos 60–71 y `squeeze` desde
@@ -34,9 +35,17 @@ crates\scene\Cargo.toml` pasa 39 pruebas, y el mismo comando sin
 `--manifest-path` pasa 81 pruebas de raíz; seis pruebas live quedan ignoradas.
 El ensayo de impacto a 30 m/s verifica compresión, finitud, límites y retorno
 al reposo. El impulso de aterrizaje se aplica después de integrar el resorte
-para evitar su amortiguación prematura. No se midió rendimiento GPU ni se
-comprobó el aspecto en una ventana; la captura del álbum queda pendiente
-(después se hizo una captura parcial; ver la sección anterior).
+para evitar su amortiguación prematura. En ese ensayo no se comprobó el
+aspecto en una ventana; después se conservaron la captura parcial anterior
+y los tres replays live de la campaña 2. No se midió rendimiento GPU.
+
+El estado visual usa squash/stretch amortiguado según velocidad, un impulso
+de aterrizaje, aplanamiento en apoyo o pared y una forma más baja/ancha al
+aplastarse; `heavy` oscurece su aspecto. Se actualiza tras cada paso fijo,
+no según el tiempo de render, e interpola los dos últimos estados como las
+poses físicas. El inspector y los overlays siguen mostrando el collider
+real. Los replays no sustituyen la aceptación de suavidad/reactividad,
+aplanamiento en pared y aspecto pesado con teclado (TASK-023/TEST-009).
 
 > TASK-036–038, 2026-11-30: 29 pruebas ok y raíz 58 ok; las 6 pruebas Vulkan ignoradas pasan.
 > Comparación live manual en Vulkan (binario debug, 1280×720, paso 0 en pausa
@@ -243,6 +252,14 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   requiere un jugador válido), `bounds_x` `[min, max]` finitos con
   `max > min` y `dead_zone_x` en `[0, 4]` (predeterminado 1.5). Sin `camera`
   la cámara lateral sigue fija; `Scene::camera()` la expone.
+  El seguimiento usa X de la pose interpolada por frame y desplaza el foco
+  solo lo que sale de la zona muerta (semiancho en metros). Limita el foco
+  según el semiancho visible y `bounds_x`; si el nivel es más estrecho que
+  la vista, lo centra. Carga, reset y cambio de nivel recolocan el foco.
+  No sigue Y ni cambia física; capturas y sombreado usan el mismo foco, y
+  los metadatos de captura informan `camera.eye` y `camera.target` desplazados.
+  Las pruebas cubren zona muerta, ambos límites, nivel estrecho y recolocación;
+  no equivalen a aceptación de cámara con teclado.
 - Mallas (compatible hacia atrás): una caja puede usar `"shape": {"type":
   "mesh", ...}` y colisiona con la envolvente convexa de sus triángulos
   (no hay descomposición convexa); `meshes` es un array opcional de mallas
@@ -297,11 +314,19 @@ No se comprueba el volumen de la caja ni se conserva un estado terminal:
 el host decide cuándo detener el nivel o reiniciarlo. Debe usarse con una
 simulación que contenga el jugador de la escena, normalmente creada por
 `Scene::build`; una caja ausente produce un fallo explícito (`panic`).
-`GameplayState::observe` se llama tras cada paso físico: marca las recogidas
-una sola vez y devuelve las habilidades para que el host las conceda con
+`GameplayState::new(&Gameplay, &Simulation)` inicia el seguimiento del nivel;
+`observe(&Gameplay, &Simulation) -> Vec<AbilityName>` se llama tras cada paso
+físico: marca las recogidas una sola vez y devuelve las habilidades para que el host las conceda con
 `Simulation::set_abilities` antes del siguiente paso. Las recogidas del paso
 se resuelven antes de fijar el primer resultado terminal; los pasos posteriores
-no recogen nada. Reiniciar limpia las marcas de recogida.
+no recogen nada. `outcome()` lee el resultado y `collected() -> &[bool]`
+lee las marcas en orden de declaración. `reset(&Simulation)` limpia las
+marcas y guarda el centro actual. En `center`, carga/reset evalúan de inmediato
+la posición inicial; en `swept_bounds` empiezan en `Playing` hasta observar.
+Los pickups son regiones de gameplay, no colliders/sensores de Rapier:
+la aplicación dibuja solo los no recogidos, con color según habilidad.
+Los errores de validación señalan `/gameplay/pickups/{i}/...`, los ajustes
+del jugador `/player/...` y la cámara `/camera/...`.
 Las escenas anteriores siguen sin jugador, gameplay ni plataformas.
 
 ### Detección barrida (TASK-007)
@@ -318,6 +343,13 @@ En `swept_bounds`, `GameplayState` aplica esa consulta a metas y recogidas desde
 el centro de la observación anterior. Si se cruza la meta y el plano `kill_y`
 en el mismo paso, gana el primer cruce; si coinciden, gana la derrota.
 `center` conserva el chequeo por centro y la precedencia de derrota originales.
+El plano de derrota usa el centro (Y ≤ `kill_y` en modo barrido), no la base
+del collider. El segmento parte de la última observación guardada, no de
+`BoxState::previous_pose`, que el paso manual sincroniza. Solo aproxima el
+trayecto por una recta con las semiextensiones actuales: no barre la rotación
+ni la deformación real dentro del paso. Las pruebas cubren el cruce a 30 m/s
+de un trigger de 0,1 m, borde, segmento inmóvil, prioridad meta/derrota,
+recogida única/reset y equivalencia entre pasos individuales y lotes.
 
 ### Campaña v1 (TASK-010–014)
 
@@ -334,6 +366,45 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates
 La aplicación inicia esta secuencia solo con `--campaign PATH`; no modifica
 el arranque predeterminado ni la galería. R reinicia el nivel actual y Enter
 avanza después de `Won`; tras ganar el último nivel, Enter vuelve al primero.
+Las habilidades recogidas se conservan al avanzar; R restaura las de entrada
+al nivel y conserva las caídas. Enter tras la última victoria reinicia toda
+la campaña, sin habilidades ni caídas. Cargar un nivel de forma independiente
+concede su `player.start_abilities`; en campaña manda el conjunto acumulado.
+
+### Campaña 2: habilidades (2026-12-06)
+
+`--campaign schemas\examples\campaign-2\campaign.json` carga tres niveles
+opt-in con blob visual, cámara horizontal y `swept_bounds`, sin cambiar la
+primera campaña, el arranque ni la galería. Cada nivel concede una habilidad:
+túnel de `squeeze`, muro y túnel con `stick`, y caja de 4 kg que `heavy`
+empuja por una rampa hasta una repisa para usarla como escalón. Los niveles
+2 y 3 también exigen habilidades anteriores en los controles probados.
+
+| Nivel | Inicio / pickup | Victoria (60 Hz) | Saltos |
+|-------|-----------------|-----------------:|-------:|
+| 1 | ninguno / `squeeze` | paso 359 | 0 |
+| 2 | `squeeze` / `stick` | paso 430 | 3 |
+| 3 | `squeeze`, `stick` / `heavy` | paso 639 | 5 |
+
+Las rutas fijas de `tests\campaign_2.rs` pasan en la suite de 42 pruebas de
+scene del 2026-12-06; la primera campaña conserva 174/292/196 pasos.
+En los tres niveles, `idle` y cada control sin una habilidad necesaria no
+ganan tras 1.200 pasos; estados comprobados finitos y sin fallo en cada paso.
+Esto prueba esas rutas, no la imposibilidad de ganar por cualquier ruta ni
+holgura de pulsaciones. En el nivel 3 la rampa actual tiene 15° y fricción
+0,5; la versión de 30°/1,0 falló incluso con todas las habilidades. No se
+aisló cuál de los dos cambios resolvió el bloqueo.
+
+Los tres replays live por pipe coinciden con headless en los pasos de victoria.
+El [APNG único](../../docs/album/2026-12-06-ability-campaign.png) de TASK-024
+contiene 718 fotogramas (640×360, 30 fps): **montaje sin pérdida de tres
+grabaciones independientes**, no transiciones continuas ni arrastre live de
+habilidades. Se preservan fuentes e intentos anteriores. Procedencia,
+comandos, controles y límites completos en
+[`schemas/examples/campaign-2/README.md`](../../schemas/examples/campaign-2/README.md).
+TASK-023/TEST-009 siguen pendientes: completar los tres niveles con teclado,
+una derrota deliberada por nivel, intentar cada puerta sin su habilidad,
+comprobar reset/arrastre y valorar las tres habilidades, blob y cámara.
 
 ### Campaña: resultados headless (2026-11-30)
 
@@ -416,32 +487,37 @@ las habilidades concedidas y devuelve al jugador a su tamaño y masa iniciales.
   el colisionador cuboide pasa a `alto × squeeze_height_scale` y
   `ancho × squeeze_width_scale`, con la cara inferior a la misma altura y la
   velocidad intacta. Al soltar, solo recupera el tamaño si una caja de
-  prueba del tamaño completo (cada semieje reducido 0,02 m) no solapa ningún
+  prueba del tamaño completo (cada semieje reducido 0,02 m, mínimo 0,02 m) no solapa ningún
   otro colisionador; si no, sigue aplastado y reintenta en cada paso. No se
   aplica a jugadores con malla convexa.
 - **Pegarse (`stick`)**: en el aire, si hay un contacto con normal
   `|x| ≥ wall_normal_min_x` a ≤ 0,02 m y `move_x` empuja hacia esa pared, la
   velocidad vertical se limita a `-wall_slide_speed` antes de integrar. Un
   flanco de salto (o un salto en buffer) mientras se está pegado da
-  `wall_jump_speed_x` alejándose de la pared y `jump_speed` hacia arriba,
-  cuenta como salto y no habilita el coyote time.
+  `wall_jump_speed_x` alejándose de la pared y velocidad Y al menos
+  `jump_speed`, cuenta como salto y no habilita el coyote time. El salto
+  de suelo/coyote tiene prioridad sobre el de pared.
 - **Peso (`heavy`)**: mientras se mantiene `ControlInput::heavy`, la masa del
   colisionador es `masa × heavy_mass_scale`; se restaura al soltar.
 
 Sin habilidades, o concedidas sin su entrada, el recorrido de regresión de
 300 pasos da el mismo hash bit a bit (`0x2b2c18b815bdb0ea`). Medidas de
-`cargo test --manifest-path crates\physics\Cargo.toml --test abilities --
+`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\physics\Cargo.toml --test abilities --
 --nocapture` (jugador 1 × 1 × 1 m, 1 kg, valores por defecto, 60 Hz):
 
 | Ensayo | Sin habilidad | Con habilidad |
 |--------|---------------|---------------|
-| Hueco de 0,6 m de alto, avanzar 181 pasos | se detiene en x = 1,500 m | aplastado, llega a x = 14,583 m |
+| Hueco de 0,6 m de alto, 180 pasos normal / 181 aplastado | se detiene en x = 1,500 m | aplastado, llega a x = 14,583 m |
 | Empujar una caja de 4 kg 120 pasos | caja en x = 7,698 m | `heavy`: caja en x = 10,156 m |
 | Caja de 4 kg a 8 m/s contra el jugador quieto, 60 pasos | jugador en x = 1,669 m | `heavy`: jugador en x = 0,336 m |
 | Caer junto a una pared empujando hacia ella, 50 pasos | v_y = −1,925 m/s y acelerando | pegado 30 pasos; v_y mínima −1,039 m/s |
 
 Límites medidos:
 
+- Ajustes y contrato físico completo en
+  [`crates/physics/README.md`](../physics/README.md#habilidades-y-ajustes-del-jugador).
+  Los valores predeterminados no son tuning aceptado con teclado. El impacto
+  de la caja de 4 kg se midió horizontalmente, no cayendo sobre el jugador.
 - Sin `stick`, empujar contra una pared ya frena la caída por fricción de
   contacto (−1,925 m/s tras 50 pasos), aunque no la limita ni permite el salto
   de pared.

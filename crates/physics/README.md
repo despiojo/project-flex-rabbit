@@ -102,6 +102,75 @@ velocidad estable en suelo es 4,918 m/s, porque la fricción actúa después del
 control (≈ μ·g·dt). La altura del salto coincide con v²/2g ± 0,15 m. No se ha
 medido en rampas, con cajas apiladas encima ni con pasos distintos de 60 Hz.
 
+### Habilidades y ajustes del jugador
+
+`Abilities { squeeze, stick, heavy }` usa `false` por defecto.
+`set_abilities(Abilities)` sustituye el conjunto concedido sin avanzar;
+`abilities() -> Option<Abilities>` lo lee. Sin controlador, el setter devuelve
+`InvalidConfiguration`; con un fallo activo devuelve ese fallo. La mecánica
+se aplica al inicio del siguiente paso fijo. `ControlInput::squeeze` y
+`ControlInput::heavy` son entradas mantenidas, neutras por defecto;
+`stick` usa `move_x` hacia la pared y el flanco de `jump`, sin tecla propia.
+`ControllerState` distingue las habilidades concedidas (`abilities`) de los
+estados activos `squeezed`, `clinging` y `heavy`.
+
+| Campo de `ControllerSpec` | Predeterminado | Rango válido |
+|--------------------------|---------------:|--------------|
+| `squeeze_height_scale` | 0.5 | 0.2–1 |
+| `squeeze_width_scale` | 1.3 | 1–2 |
+| `wall_normal_min_x` | 0.7 | 0–1 |
+| `wall_slide_speed` | 1 m/s | finito, ≥ 0 |
+| `wall_jump_speed_x` | 4 m/s | finito, ≥ 0 |
+| `heavy_mass_scale` | 4 | 1–20 |
+
+Todos los ajustes deben ser finitos; no son valores de tuning aceptados por
+una prueba humana. Aplastarse cambia las semiextensiones X/Y del cuboide,
+conservando Z, la altura de la base y la velocidad. No se aplica a mallas
+convexas. Al soltar o revocar la habilidad, solo se expande si una consulta
+de intersección en la pose destino no encuentra otro collider; el cuboide
+de prueba reduce cada semieje 0,02 m, con mínimo 0,02 m. Si no cabe,
+permanece aplastado y reintenta en cada paso.
+
+Pegarse requiere estar en el aire, empujar hacia un contacto del paso
+anterior con normal hacia el jugador de `|x| ≥ wall_normal_min_x` y separación
+≤ 0,02 m. Limita la caída a `-wall_slide_speed` **antes** de integrar:
+gravedad y contactos aún pueden cambiar la velocidad final. Un flanco de
+salto o salto en buffer permite saltar hacia fuera a `wall_jump_speed_x`,
+con velocidad Y al menos `jump_speed`; cuenta como salto y no reactiva el
+coyote time. El salto de suelo/coyote tiene prioridad. Pesado multiplica la
+masa base del collider al activar la entrada y la restaura al soltar o
+revocar; no sustituye el controlador por uno cinemático.
+
+`Simulation::reset` conserva el conjunto concedido, pero limpia entrada y
+estados activos y restaura geometría y masa base. La aplicación puede aplicar
+después otro conjunto explícito: R y `sim_reset` live restauran las habilidades
+del inicio del nivel. No confundir ese contrato del host con el reset físico.
+
+Medidas conservadas del 2026-12-01 (`tests\abilities.rs`, jugador cuboide
+1 × 1 × 1 m, 1 kg, ajustes predeterminados, 60 Hz):
+
+| Ensayo | Sin efecto de habilidad | Con habilidad activa |
+|--------|-------------------------|----------------------|
+| Hueco de 0,6 m; 180 pasos sin aplastarse / 181 aplastado | x = 1,500 m | x = 14,583 m |
+| Empujar una caja de 4 kg, 120 pasos | caja x = 7,698 m | `heavy`: caja x = 10,156 m |
+| Caja de 4 kg a 8 m/s contra jugador quieto, 60 pasos | jugador x = 1,669 m | `heavy`: jugador x = 0,336 m |
+| Caer empujando hacia una pared, 50 pasos | v_y = −1,925 m/s | 30 pasos pegado; v_y mínima −1,039 m/s |
+
+El recorrido de 300 pasos conserva el hash `0x2b2c18b815bdb0ea` sin
+habilidades o concedidas sin activar sus entradas. La prueba de liberación
+bajo techo conserva el tamaño pequeño hasta que hay espacio. El ensayo de
+impacto de la caja es horizontal, no una caída de una caja sobre el jugador.
+
+Límite medido: el ensanchamiento al aplastarse no comprueba espacio. Junto a
+una pared, el solver separa al jugador 0,150 m (velocidad máxima 0,981 m/s).
+En un pozo de 1,1 m, el jugador aplastado de 1,3 m queda solapado 0,1 m por
+pared, con la base a 0,025 m del suelo, quieto, finito y sin fallo en 120
+pasos. Evitar huecos menores que el ancho aplastado; finitud no significa
+ausencia de penetración. Sin `stick`, la fricción ya frena la caída contra
+la pared. Estas cifras no validan apilamientos, otros timesteps, rendimiento
+GPU ni sensación de control. Contrato de escenas y rutas medidas en
+[`crates/scene/README.md`](../scene/README.md#habilidades-del-jugador-2026-12-01).
+
 ## Articulaciones
 
 `add_joint` crea un *impulse joint* de Rapier entre dos extremos distintos
