@@ -117,7 +117,14 @@ el centro del jugador y no barre el trayecto entre pasos.
   81 pruebas en Windows el 2026-12-06: seis pruebas de deformación y una de
   independencia respecto a la física. El impulso de aterrizaje se aplica
   después de integrar el resorte; la lista enviada a GPU tiene 960 vértices.
-  Falta aceptación visual y captura del álbum. Pendientes: TASK-018–025.
+  Falta aceptación visual y captura del álbum. TASK-018–019 (campaña de
+  habilidades en `schemas\examples\campaign-2` y sus rutas headless) hechas en
+  Windows el 2026-12-06: pasan las 42 pruebas de `crates\scene`,
+  `flex-scene validate` y `validate-campaign`. Las victorias llegan en los pasos
+  359, 430 y 639, y ni `idle` ni los controles sin habilidad ganan
+  ([resultados](../schemas/examples/campaign-2/README.md)). Faltan la prueba
+  live con teclado y la comprobación visual; hay una captura parcial del nivel 1,
+  pero no el álbum de la campaña completa. Pendientes: TASK-020–025.
 
 ## Principios
 

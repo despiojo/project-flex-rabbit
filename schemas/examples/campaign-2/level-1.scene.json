@@ -1,0 +1,39 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "Squeeze: el tunel bajo",
+  "camera": { "follow": true, "bounds_x": [-1.0, 31.0], "dead_zone_x": 1.5 },
+  "floor": { "half_extents": [0.5, 0.5, 1.0] },
+  "bodies": [
+    {
+      "id": "player",
+      "center": [0.0, 0.5, 0.0],
+      "shape": { "type": "box", "half_extents": [0.3, 0.5, 0.3] },
+      "ccd": true
+    }
+  ],
+  "platforms": [
+    { "id": "road", "center": [15.0, -0.25, 0.0], "half_extents": [16.0, 0.25, 1.0] },
+    { "id": "low_tunnel", "center": [25.5, 3.35, 0.0], "half_extents": [3.5, 2.65, 1.0] }
+  ],
+  "player": {
+    "body": "player",
+    "max_speed": 5.0,
+    "acceleration": 40.0,
+    "air_acceleration": 15.0,
+    "jump_speed": 6.0,
+    "coyote_steps": 6,
+    "jump_buffer_steps": 6,
+    "jump_release_scale": 0.5,
+    "start_abilities": [],
+    "appearance": "blob"
+  },
+  "gameplay": {
+    "detection": "swept_bounds",
+    "pickups": [
+      { "id": "squeeze_pickup", "ability": "squeeze", "center": [2.0, 0.5, 0.0], "half_extents": [0.4, 0.5, 0.6] }
+    ],
+    "goal": { "center": [30.0, 0.5, 0.0], "half_extents": [0.4, 0.5, 0.6] },
+    "kill_y": -3.0
+  }
+}
