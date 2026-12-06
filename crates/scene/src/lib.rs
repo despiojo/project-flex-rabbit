@@ -161,8 +161,18 @@ pub struct Scene {
     lighting: Option<Lighting>,
     camera: Option<Camera>,
     start_abilities: Abilities,
+    appearance: Appearance,
     body_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
     static_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
+}
+
+/// Render-only look of the player (`player.appearance`). Never changes physics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    Box,
+    Blob,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -500,6 +510,10 @@ impl Scene {
     pub fn start_abilities(&self) -> Abilities {
         self.start_abilities
     }
+    /// Render-only player look (`player.appearance`, default `box`).
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
     /// Constructs the authoritative simulation with `start_abilities` granted;
     /// `reset` reproduces this scene and keeps the abilities held at that time.
     pub fn build(&self) -> Result<Simulation, SceneError> {
@@ -626,6 +640,7 @@ struct PlayerDef {
     #[serde(deserialize_with = "lossy")]
     heavy_mass_scale: f32,
     start_abilities: Vec<AbilityName>,
+    appearance: Appearance,
 }
 
 /// Ability names accepted by `player.start_abilities` and gameplay pickups.
@@ -685,6 +700,7 @@ impl Default for PlayerDef {
             wall_jump_speed_x: c.wall_jump_speed_x,
             heavy_mass_scale: c.heavy_mass_scale,
             start_abilities: Vec::new(),
+            appearance: Appearance::default(),
         }
     }
 }
@@ -1670,6 +1686,10 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
     {
         ability.grant(&mut start_abilities);
     }
+    let appearance = file
+        .player
+        .as_ref()
+        .map_or(Appearance::default(), |p| p.appearance);
     let gameplay = file.gameplay.and_then(|gameplay| {
         e.finite(&gameplay.goal.center, "/gameplay/goal/center");
         e.positive3(
@@ -1815,6 +1835,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         lighting: file.lighting,
         camera: file.camera,
         start_abilities,
+        appearance,
         body_render_meshes,
         static_render_meshes,
     })

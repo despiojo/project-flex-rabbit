@@ -1,5 +1,21 @@
 # flex-scene
 
+## Apariencia blob (2026-12-06)
+
+`player.appearance` acepta `box` (por defecto) o `blob`. Cambia solo el
+render del jugador; conserva el collider, el inspector y la simulación.
+La malla tiene 162 vértices compartidos y 320 triángulos (960 vértices en
+la lista GPU), con deformación por paso físico e interpolación por frame.
+
+Validación Windows sobre `a32ed9c` más los cambios locales de esta fase:
+`cargo +1.99.1-x86_64-pc-windows-msvc test --locked -j 1 --manifest-path
+crates\scene\Cargo.toml` pasa 39 pruebas, y el mismo comando sin
+`--manifest-path` pasa 81 pruebas de raíz; seis pruebas live quedan ignoradas.
+El ensayo de impacto a 30 m/s verifica compresión, finitud, límites y retorno
+al reposo. El impulso de aterrizaje se aplica después de integrar el resorte
+para evitar su amortiguación prematura. No se midió rendimiento GPU ni se
+comprobó el aspecto en una ventana; la captura del álbum queda pendiente.
+
 > TASK-036–038, 2026-11-30: 29 pruebas ok y raíz 58 ok; las 6 pruebas Vulkan ignoradas pasan.
 > Comparación live manual en Vulkan (binario debug, 1280×720, paso 0 en pausa
 > tras `sim_reset`) de `polyhaven.scene.json` con y sin `lighting`: 16.686

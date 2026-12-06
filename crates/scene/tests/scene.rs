@@ -3,8 +3,8 @@ use flex_physics::{
     JointKind, JointSpec, PlatformSpec, Scenario,
 };
 use flex_scene::{
-    AbilityName, Detection, ErrorCode, GameplayState, Goal, MAX_SCENE_BYTES, Outcome, SCHEMA,
-    parse, swept_entry,
+    AbilityName, Appearance, Detection, ErrorCode, GameplayState, Goal, MAX_SCENE_BYTES, Outcome,
+    SCHEMA, parse, swept_entry,
 };
 use serde_json::{Value, json};
 
@@ -804,6 +804,29 @@ fn pickup_validation_reports_precise_paths() {
             "{errors:?}"
         );
     }
+}
+
+#[test]
+fn player_appearance_defaults_to_box_and_does_not_change_physics() {
+    let base = json!({
+        "format": "flex-scene", "version": 1,
+        "bodies": [{"id": "a", "center": [0, 1, 0]}],
+        "player": {"body": "a"}
+    });
+    let boxed = parse(base.to_string().as_bytes()).unwrap();
+    assert_eq!(boxed.appearance(), Appearance::Box);
+
+    let mut doc = base.clone();
+    doc["player"]["appearance"] = json!("blob");
+    assert!(schema_accepts(&doc));
+    let blob = parse(doc.to_string().as_bytes()).unwrap();
+    assert_eq!(blob.appearance(), Appearance::Blob);
+    assert_eq!(blob.to_physics(), boxed.to_physics());
+
+    let mut doc = base;
+    doc["player"]["appearance"] = json!("sphere");
+    assert!(!schema_accepts(&doc));
+    assert!(parse(doc.to_string().as_bytes()).is_err());
 }
 
 #[test]

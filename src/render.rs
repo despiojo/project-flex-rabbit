@@ -17,7 +17,8 @@ pub const BOUNCE_PAD_COLOR: [f32; 4] = [1.0, 0.3, 0.08, 1.0];
 
 /// World-space box pose in metres; rotation is a unit quaternion in x/y/z/w order.
 /// With `mesh`, the triangles are drawn in body space at scale 1 and `half_extents`
-/// is informational only.
+/// is informational only. With `blob`, its triangles are drawn instead, translated
+/// to `position` without rotation or scale.
 #[derive(Clone, Debug)]
 pub struct BoxPose {
     pub position: [f32; 3],
@@ -26,6 +27,7 @@ pub struct BoxPose {
     pub color: Option<[f32; 4]>,
     pub mesh: Option<Arc<MeshShape>>,
     pub render_mesh: Option<Arc<flex_model::Mesh>>,
+    pub blob: Option<Arc<crate::blob::BlobSurface>>,
 }
 
 /// A world-space debug segment with a linear RGBA color.
@@ -45,6 +47,7 @@ impl Default for BoxPose {
             color: None,
             mesh: None,
             render_mesh: None,
+            blob: None,
         }
     }
 }
@@ -75,6 +78,8 @@ struct SceneCounts {
     boxes: u32,
     lines: u32,
     meshes: Vec<((usize, usize), u32)>,
+    /// Vertex range in `blob_vertices` and instance of each blob, after the meshes.
+    blobs: Vec<(std::ops::Range<u32>, u32)>,
     lit: bool,
 }
 
@@ -120,6 +125,29 @@ fn mesh_vertices_from_triangles(positions: &[[f32; 3]], triangles: &[[u32; 3]]) 
         }));
     }
     vertices
+}
+
+/// Smooth blob shading with the same light term as `mesh_vertices_from_triangles`.
+fn blob_vertices(surface: &crate::blob::BlobSurface) -> Result<Vec<Vertex>, String> {
+    let light = Vec3::new(0.3, 0.8, 0.5).normalize();
+    surface
+        .vertices
+        .iter()
+        .map(|vertex| {
+            if !vertex
+                .position
+                .iter()
+                .chain(vertex.normal.iter())
+                .all(|v| v.is_finite())
+            {
+                return Err("Vértice de blob no finito".to_owned());
+            }
+            Ok(Vertex {
+                position: vertex.position,
+                shade: 0.45 + 0.55 * Vec3::from_array(vertex.normal).dot(light).abs(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -369,6 +397,8 @@ pub struct Renderer {
     normal_image: Arc<flex_model::Image>,
     lines: wgpu::Buffer,
     line_capacity: usize,
+    blob_vertices: wgpu::Buffer,
+    blob_capacity: usize,
     camera: wgpu::Buffer,
     camera_focus_x: f32,
     camera_layout: wgpu::BindGroupLayout,
@@ -731,6 +761,7 @@ impl Renderer {
         });
         let instances = dynamic_buffer::<Instance>(&device, "scene instances", 2);
         let lines = dynamic_buffer::<LineVertex>(&device, "debug lines", 2);
+        let blob_vertices = dynamic_buffer::<Vertex>(&device, "blob vertices", 2);
         let mut renderer = Self {
             instance,
             adapter,
@@ -764,6 +795,8 @@ impl Renderer {
             }),
             lines,
             line_capacity: 2,
+            blob_vertices,
+            blob_capacity: 2,
             camera,
             camera_focus_x: 0.0,
             camera_layout,
@@ -934,6 +967,9 @@ impl Renderer {
         let mut objects = Vec::with_capacity(poses.len() + 1);
         let mut mesh_objects = Vec::new();
         let mut mesh_draws = Vec::new();
+        let mut blob_objects = Vec::new();
+        let mut blob_data = Vec::new();
+        let mut blob_ranges = Vec::new();
         self.meshes.retain(|_, buffer| {
             buffer.source.strong_count() != 0
                 && buffer
@@ -957,6 +993,7 @@ impl Renderer {
             color: None,
             mesh: None,
             render_mesh: None,
+            blob: None,
         });
         objects.push(Instance::new(
             Mat4::from_scale_rotation_translation(
@@ -994,6 +1031,21 @@ impl Renderer {
                 }),
                 lighting.is_some() && pose.render_mesh.is_some(),
             )?;
+            if let Some(blob) = &pose.blob {
+                let first = blob_data.len();
+                blob_data.extend(blob_vertices(blob)?);
+                let range = u32::try_from(first)
+                    .ok()
+                    .zip(u32::try_from(blob_data.len()).ok())
+                    .ok_or("Blob con demasiados vértices")?;
+                blob_ranges.push(range.0..range.1);
+                blob_objects.push(Instance::new(
+                    Mat4::from_translation(Vec3::from_array(pose.position)),
+                    instance.color,
+                    false,
+                )?);
+                continue;
+            }
             match &pose.mesh {
                 Some(mesh) => {
                     let key = mesh_key(mesh, pose.render_mesh.as_ref());
@@ -1053,6 +1105,18 @@ impl Renderer {
             })
             .collect::<Result<Vec<_>, _>>()?;
         objects.extend(mesh_objects);
+        let blob_base = u32::try_from(objects.len()).map_err(|_| "Demasiados blobs")?;
+        let blobs = blob_ranges.into_iter().zip(blob_base..).collect::<Vec<_>>();
+        objects.extend(blob_objects);
+        if blob_data.len() > self.blob_capacity {
+            self.blob_capacity = blob_data.len().next_power_of_two();
+            self.blob_vertices =
+                dynamic_buffer::<Vertex>(&self.device, "blob vertices", self.blob_capacity);
+        }
+        if !blob_data.is_empty() {
+            self.queue
+                .write_buffer(&self.blob_vertices, 0, bytemuck::cast_slice(&blob_data));
+        }
         let mut line_vertices = Vec::with_capacity(debug_lines.len() * 2);
         for line in debug_lines {
             if !line
@@ -1096,6 +1160,7 @@ impl Renderer {
             boxes: box_count,
             lines: line_count,
             meshes,
+            blobs,
             lit: lighting.is_some(),
         })
     }
@@ -1434,6 +1499,15 @@ impl Renderer {
                 pass.set_bind_group(0, camera, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.draw(0..mesh.vertex_count, instance..instance + 1);
+            }
+        }
+        if !counts.blobs.is_empty() {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, camera, &[]);
+            pass.set_vertex_buffer(0, self.blob_vertices.slice(..));
+            pass.set_vertex_buffer(1, self.instances.slice(..));
+            for (range, instance) in counts.blobs {
+                pass.draw(range, instance..instance + 1);
             }
         }
         if counts.lines != 0 {

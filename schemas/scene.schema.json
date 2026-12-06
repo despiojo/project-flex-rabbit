@@ -95,6 +95,11 @@
           "items": { "enum": ["squeeze", "stick", "heavy"] },
           "default": [],
           "description": "Abilities granted when this scene is loaded on its own."
+        },
+        "appearance": {
+          "enum": ["box", "blob"],
+          "default": "box",
+          "description": "Render-only look of the player: its box, or a soft blob mesh around the collider. Never changes physics."
         }
       }
     },

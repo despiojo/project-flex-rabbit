@@ -113,7 +113,11 @@ el centro del jugador y no barre el trayecto entre pasos.
   Windows el 2026-12-06 (physics 60, scene 36, agent 75, raíz 70 pruebas); falta
   aceptación live con teclado. TASK-015–017 (cámara horizontal opcional con zona
   muerta y límites) pasan scene 38 y raíz 74 pruebas el mismo día; falta la
-  comprobación visual. Pendientes: TASK-012–014, TASK-018–025.
+  comprobación visual. TASK-012–014 (blob visual opt-in) pasan scene 39 y raíz
+  81 pruebas en Windows el 2026-12-06: seis pruebas de deformación y una de
+  independencia respecto a la física. El impulso de aterrizaje se aplica
+  después de integrar el resorte; la lista enviada a GPU tiene 960 vértices.
+  Falta aceptación visual y captura del álbum. Pendientes: TASK-018–025.
 
 ## Principios
 
