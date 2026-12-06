@@ -117,14 +117,18 @@ el centro del jugador y no barre el trayecto entre pasos.
   81 pruebas en Windows el 2026-12-06: seis pruebas de deformación y una de
   independencia respecto a la física. El impulso de aterrizaje se aplica
   después de integrar el resorte; la lista enviada a GPU tiene 960 vértices.
-  Falta aceptación visual y captura del álbum. TASK-018–019 (campaña de
+  Captura live parcial en el álbum
+  ([blob-route](album/2026-12-06-task-012-014-blob-route.png), binario
+  `60476b1`, nivel 1 candidato de la campaña 2): avanzar, saltar y aplastarse
+  sin `fault` ni deriva Z. Faltan pesado, pegarse a la pared, control por
+  teclado y la aceptación visual completa del blob. TASK-018–019 (campaña de
   habilidades en `schemas\examples\campaign-2` y sus rutas headless) hechas en
   Windows el 2026-12-06: pasan las 42 pruebas de `crates\scene`,
   `flex-scene validate` y `validate-campaign`. Las victorias llegan en los pasos
   359, 430 y 639, y ni `idle` ni los controles sin habilidad ganan
   ([resultados](../schemas/examples/campaign-2/README.md)). Faltan la prueba
-  live con teclado y la comprobación visual; hay una captura parcial del nivel 1,
-  pero no el álbum de la campaña completa. Pendientes: TASK-020–025.
+  live con teclado y la comprobación visual; la captura parcial del nivel 1 no
+  sustituye al álbum de la campaña completa, que falta. Pendientes: TASK-020–025.
 
 ## Principios
 
