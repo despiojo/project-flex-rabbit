@@ -8,6 +8,10 @@ pub struct HeldKeys {
     left: bool,
     right: bool,
     space: bool,
+    down: bool,
+    c: bool,
+    shift_left: bool,
+    x: bool,
 }
 
 impl HeldKeys {
@@ -18,6 +22,10 @@ impl HeldKeys {
             PhysicalKey::Code(KeyCode::ArrowLeft) => &mut self.left,
             PhysicalKey::Code(KeyCode::ArrowRight) => &mut self.right,
             PhysicalKey::Code(KeyCode::Space) => &mut self.space,
+            PhysicalKey::Code(KeyCode::ArrowDown) => &mut self.down,
+            PhysicalKey::Code(KeyCode::KeyC) => &mut self.c,
+            PhysicalKey::Code(KeyCode::ShiftLeft) => &mut self.shift_left,
+            PhysicalKey::Code(KeyCode::KeyX) => &mut self.x,
             _ => return false,
         };
         // Releases must reach gameplay even when the inspector consumes them.
@@ -37,7 +45,8 @@ impl HeldKeys {
         ControlInput {
             move_x: i8::from(self.d || self.right) as f32 - i8::from(self.a || self.left) as f32,
             jump: self.space,
-            ..ControlInput::default()
+            squeeze: self.down || self.c,
+            heavy: self.shift_left || self.x,
         }
     }
 }
@@ -75,6 +84,33 @@ mod tests {
         let mut keys = HeldKeys::default();
         keys.update(PhysicalKey::Code(KeyCode::ArrowRight), true, true);
         keys.update(PhysicalKey::Code(KeyCode::Space), true, true);
+        assert_eq!(keys.control_input(), ControlInput::default());
+    }
+
+    #[test]
+    fn ability_aliases_have_independent_held_states_and_leave_s_free() {
+        let mut keys = HeldKeys::default();
+        for (first, second, is_held) in [
+            (
+                KeyCode::ArrowDown,
+                KeyCode::KeyC,
+                (|input: ControlInput| input.squeeze) as fn(ControlInput) -> bool,
+            ),
+            (KeyCode::ShiftLeft, KeyCode::KeyX, |input: ControlInput| {
+                input.heavy
+            }),
+        ] {
+            assert!(!keys.update(PhysicalKey::Code(first), true, true));
+            assert!(!is_held(keys.control_input()));
+            assert!(keys.update(PhysicalKey::Code(first), true, false));
+            assert!(is_held(keys.control_input()));
+            assert!(keys.update(PhysicalKey::Code(second), true, false));
+            assert!(keys.update(PhysicalKey::Code(first), false, true));
+            assert!(is_held(keys.control_input()));
+            assert!(keys.update(PhysicalKey::Code(second), false, true));
+            assert!(!is_held(keys.control_input()));
+        }
+        assert!(!keys.update(PhysicalKey::Code(KeyCode::KeyS), true, false));
         assert_eq!(keys.control_input(), ControlInput::default());
     }
 }

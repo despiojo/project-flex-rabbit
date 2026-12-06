@@ -46,6 +46,25 @@ fn live_step_hook_runs_only_after_validation_and_stops_before_a_failed_step() {
 }
 
 #[test]
+fn live_after_step_error_reports_the_completed_step() {
+    let mut sim = Simulation::new(Scenario::default()).unwrap();
+    sim.set_paused(true);
+    let error = flex_agent::call_live_step_with_hooks(
+        &mut sim,
+        json!({"steps": 3}),
+        |_| Ok(()),
+        |sim| {
+            assert_eq!(sim.diagnostics().steps, 1);
+            Err(flex_agent::ToolError::new("observer_failed", "test"))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "observer_failed");
+    assert_eq!(error.data.unwrap()["steps_completed"], 1);
+    assert_eq!(sim.diagnostics().steps, 1);
+}
+
+#[test]
 fn live_player_control_and_platform_limits_use_the_authoritative_world() {
     let mut sim = Simulation::new(Scenario::default()).unwrap();
     assert_eq!(

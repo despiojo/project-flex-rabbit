@@ -101,6 +101,24 @@
           "enum": ["center", "swept_bounds"],
           "default": "center",
           "description": "How gameplay triggers are detected; swept_bounds tests the player's current bounds along its segment between observations."
+        },
+        "pickups": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "default": [],
+          "description": "Ability triggers with unique scene IDs, collected at most once per level attempt.",
+          "items": {
+            "type": "object",
+            "required": ["id", "ability", "center", "half_extents"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "allOf": [{ "$ref": "#/$defs/id" }, { "not": { "const": "world" } }] },
+              "ability": { "enum": ["squeeze", "stick", "heavy"] },
+              "center": { "$ref": "#/$defs/vec3" },
+              "half_extents": { "$ref": "#/$defs/positiveVec3" }
+            }
+          }
         }
       }
     },

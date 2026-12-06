@@ -3,7 +3,8 @@ use flex_physics::{
     JointKind, JointSpec, PlatformSpec, Scenario,
 };
 use flex_scene::{
-    Detection, ErrorCode, Goal, MAX_SCENE_BYTES, Outcome, SCHEMA, parse, swept_entry,
+    AbilityName, Detection, ErrorCode, GameplayState, Goal, MAX_SCENE_BYTES, Outcome, SCHEMA,
+    parse, swept_entry,
 };
 use serde_json::{Value, json};
 
@@ -627,6 +628,182 @@ fn player_ability_fields_report_precise_paths() {
     doc["player"]["start_abilities"] = json!(["fly"]);
     assert!(!schema_accepts(&doc));
     assert!(parse(doc.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn swept_gameplay_detects_a_thin_goal_missed_by_center() {
+    let mut doc = fast_player_gameplay();
+    for (detection, expected) in [("center", Outcome::Playing), ("swept_bounds", Outcome::Won)] {
+        doc["gameplay"]["detection"] = json!(detection);
+        let scene = parse(doc.to_string().as_bytes()).unwrap();
+        let gameplay = scene.gameplay().unwrap();
+        let mut sim = scene.build().unwrap();
+        let mut state = GameplayState::new(gameplay, &sim);
+        sim.set_paused(true);
+        sim.single_step().unwrap();
+        assert!(
+            sim.box_state(scene.player().unwrap())
+                .unwrap()
+                .pose
+                .translation[0]
+                > 0.3
+        );
+        assert_eq!(gameplay.evaluate(&sim), Outcome::Playing);
+        assert!(state.observe(gameplay, &sim).is_empty());
+        assert_eq!(state.outcome(), expected, "{detection}");
+    }
+}
+
+fn fast_player_gameplay() -> Value {
+    json!({
+        "format": "flex-scene", "version": 1,
+        "world": {"gravity": [0, 0, 0]},
+        "bodies": [{
+            "id": "player", "center": [0, 3, 0], "linear_velocity": [30, 0, 0],
+            "shape": {"type": "box", "half_extents": [0.03125, 0.03125, 0.03125]}
+        }],
+        "player": {"body": "player", "air_acceleration": 0},
+        "gameplay": {
+            "goal": {"center": [0.25, 3, 0], "half_extents": [0.03125, 0.03125, 0.03125]},
+            "kill_y": -1
+        }
+    })
+}
+
+#[test]
+fn swept_gameplay_orders_goal_against_kill_plane_with_loss_on_tie() {
+    let mut doc = fast_player_gameplay();
+    doc["bodies"][0]["linear_velocity"] = json!([0, -30, 0]);
+    doc["gameplay"]["detection"] = json!("swept_bounds");
+    doc["gameplay"]["goal"]["center"] = json!([0, 2.75, 0]);
+    for (kill_y, expected) in [
+        (2.75, Outcome::Won),
+        (2.875, Outcome::Lost),
+        (2.8125, Outcome::Lost),
+    ] {
+        doc["gameplay"]["kill_y"] = json!(kill_y);
+        let scene = parse(doc.to_string().as_bytes()).unwrap();
+        let gameplay = scene.gameplay().unwrap();
+        let mut sim = scene.build().unwrap();
+        let mut state = GameplayState::new(gameplay, &sim);
+        sim.advance_steps(1).unwrap();
+        assert_eq!(gameplay.evaluate(&sim), Outcome::Lost);
+        assert!(state.observe(gameplay, &sim).is_empty());
+        assert_eq!(state.outcome(), expected, "kill_y={kill_y}");
+    }
+
+    doc["bodies"][0]["center"] = json!([0, 2.8125, 0]);
+    doc["bodies"][0]["linear_velocity"] = json!([0, 0, 0]);
+    let scene = parse(doc.to_string().as_bytes()).unwrap();
+    let gameplay = scene.gameplay().unwrap();
+    let mut sim = scene.build().unwrap();
+    let mut state = GameplayState::new(gameplay, &sim);
+    sim.advance_steps(1).unwrap();
+    assert!(state.observe(gameplay, &sim).is_empty());
+    assert_eq!(state.outcome(), Outcome::Lost);
+}
+
+#[test]
+fn pickups_latch_grant_once_and_reset() {
+    let mut doc = fast_player_gameplay();
+    doc["bodies"][0]["linear_velocity"] = json!([0, 0, 0]);
+    doc["gameplay"]["pickups"] = json!([
+        {"id": "mass", "ability": "heavy", "center": [0, 3, 0], "half_extents": [0.1, 0.1, 0.1]}
+    ]);
+    assert!(schema_accepts(&doc));
+    let scene = parse(doc.to_string().as_bytes()).unwrap();
+    let gameplay = scene.gameplay().unwrap();
+    let mut sim = scene.build().unwrap();
+    let mut progress = GameplayState::new(gameplay, &sim);
+    assert_eq!(progress.collected(), &[false]);
+    sim.advance_steps(1).unwrap();
+    assert_eq!(progress.observe(gameplay, &sim), [AbilityName::Heavy]);
+    assert_eq!(progress.collected(), &[true]);
+    assert_eq!(sim.abilities(), Some(Abilities::default()));
+    sim.advance_steps(1).unwrap();
+    assert!(progress.observe(gameplay, &sim).is_empty());
+    sim.reset();
+    progress.reset(&sim);
+    assert_eq!(progress.collected(), &[false]);
+    assert_eq!(progress.outcome(), Outcome::Playing);
+    sim.advance_steps(1).unwrap();
+    assert_eq!(progress.observe(gameplay, &sim), [AbilityName::Heavy]);
+}
+
+#[test]
+fn pickup_validation_reports_precise_paths() {
+    let base = fast_player_gameplay();
+    let pickup =
+        json!({"id": "mass", "ability": "heavy", "center": [0, 3, 0], "half_extents": [1, 1, 1]});
+    for (entries, code, suffix, schema_rejects) in [
+        (json!(null), ErrorCode::InvalidJson, "", true),
+        (
+            json!(vec![pickup.clone(); 17]),
+            ErrorCode::LimitExceeded,
+            "",
+            true,
+        ),
+        (
+            json!([pickup.clone(), pickup.clone()]),
+            ErrorCode::DuplicateId,
+            "/1/id",
+            true,
+        ),
+        (
+            json!([pickup.clone(), {"id": "mass", "ability": "stick", "center": [0, 3, 0], "half_extents": [1, 1, 1]}]),
+            ErrorCode::DuplicateId,
+            "/1/id",
+            false,
+        ),
+        (
+            json!([{"id": "BAD", "ability": "heavy", "center": [0, 3, 0], "half_extents": [1, 1, 1]}]),
+            ErrorCode::InvalidId,
+            "/0/id",
+            true,
+        ),
+        (
+            json!([{"id": "world", "ability": "heavy", "center": [0, 3, 0], "half_extents": [1, 1, 1]}]),
+            ErrorCode::ReservedId,
+            "/0/id",
+            true,
+        ),
+        (
+            json!([{"id": "mass", "ability": "other", "center": [0, 3, 0], "half_extents": [1, 1, 1]}]),
+            ErrorCode::InvalidValue,
+            "/0/ability",
+            true,
+        ),
+        (
+            json!([{"id": "mass", "ability": "heavy", "center": [1e39, 3, 0], "half_extents": [1, 1, 1]}]),
+            ErrorCode::InvalidValue,
+            "/0/center",
+            false,
+        ),
+        (
+            json!([{"id": "mass", "ability": "heavy", "center": [0, 3, 0], "half_extents": [1, 0, 1]}]),
+            ErrorCode::InvalidValue,
+            "/0/half_extents",
+            true,
+        ),
+        (
+            json!([{"id": "mass", "ability": "heavy", "center": [0, 3, 0], "half_extents": [1, 1, 1], "x/y~": 0}]),
+            ErrorCode::InvalidJson,
+            "/0/x~1y~0",
+            true,
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["gameplay"]["pickups"] = entries;
+        if schema_rejects {
+            assert!(!schema_accepts(&doc));
+        }
+        let errors = parse(doc.to_string().as_bytes()).unwrap_err();
+        let path = format!("/gameplay/pickups{suffix}");
+        assert!(
+            errors.iter().any(|e| e.code == code && e.path == path),
+            "{errors:?}"
+        );
+    }
 }
 
 #[test]

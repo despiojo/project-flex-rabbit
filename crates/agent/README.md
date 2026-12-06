@@ -258,8 +258,11 @@ velocidad ascendente positiva.
 `sim_control` admite además `squeeze` y `heavy` (mantenidos, `false` por
 defecto); solo actúan si la habilidad correspondiente está concedida.
 `sim_set_abilities` recibe `{squeeze, stick, heavy}` (booleanos, `false` por
-defecto) y sustituye el conjunto completo; `sim_reset` lo conserva, y se graba
-y reproduce como los demás comandos de mutación. El controlador admite los
+defecto) y sustituye el conjunto completo; se graba y reproduce como los demás
+comandos de mutación. En headless, `sim_reset` conserva ese conjunto y no se
+evalúa el gameplay. En live, la aplicación observa las recogidas tras cada
+paso y `sim_reset` restaura las habilidades que tenía el jugador al cargar la
+escena declarativa. El controlador admite los
 ajustes `squeeze_height_scale` (0.5, 0.2–1), `squeeze_width_scale` (1.3, 1–2),
 `wall_normal_min_x` (0.7, 0–1), `wall_slide_speed` (1 m/s, ≥ 0),
 `wall_jump_speed_x` (4 m/s, ≥ 0) y `heavy_mass_scale` (4, 1–20). La mecánica

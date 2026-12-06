@@ -1731,13 +1731,32 @@ impl Simulation {
     pub fn advance_frame_with_hooks<E, B, A>(
         &mut self,
         elapsed_seconds: f64,
-        mut before_step: B,
+        before_step: B,
         mut observe: A,
     ) -> Result<FrameResult, E>
     where
         E: From<PhysicsError>,
         B: FnMut(&mut Simulation) -> Result<(), E>,
         A: FnMut(&Simulation),
+    {
+        self.advance_frame_with_step_commands(elapsed_seconds, before_step, |sim| {
+            observe(sim);
+            Ok(())
+        })
+    }
+
+    /// Like `advance_frame_with_hooks`, but also allows explicit commands after
+    /// each successful step. The same restrictions apply to both boundaries.
+    pub fn advance_frame_with_step_commands<E, B, A>(
+        &mut self,
+        elapsed_seconds: f64,
+        mut before_step: B,
+        mut after_step: A,
+    ) -> Result<FrameResult, E>
+    where
+        E: From<PhysicsError>,
+        B: FnMut(&mut Simulation) -> Result<(), E>,
+        A: FnMut(&mut Simulation) -> Result<(), E>,
     {
         if !elapsed_seconds.is_finite() || elapsed_seconds < 0.0 {
             return Err(PhysicsError::InvalidElapsed.into());
@@ -1774,8 +1793,9 @@ impl Simulation {
         for _ in 0..count {
             before_step(self)?;
             self.step_internal()?;
-            observe(self);
+            let observed = after_step(self);
             self.accumulator -= dt;
+            observed?;
         }
         self.accumulator = if rounded_boundary { 0.0 } else { total % dt };
         self.discarded += dropped;
@@ -1943,6 +1963,20 @@ mod tests {
         let diagnostics = sim.diagnostics();
         assert_eq!(diagnostics.steps, 1);
         assert!((diagnostics.accumulator_seconds - 2.0 * STEP_SECONDS).abs() < 1e-12);
+    }
+
+    #[test]
+    fn frame_after_step_error_keeps_the_completed_step_and_unconsumed_time() {
+        let mut sim = Simulation::new(Scenario::default()).unwrap();
+        let result = sim.advance_frame_with_step_commands(
+            3.0 * STEP_SECONDS,
+            |_| Ok(()),
+            |_| Err(PhysicsError::InvalidConfiguration),
+        );
+        assert_eq!(result, Err(PhysicsError::InvalidConfiguration));
+        assert_eq!(sim.diagnostics().steps, 1);
+        assert_eq!(sim.advance_frame(0.0).unwrap().steps, 2);
+        assert_eq!(sim.diagnostics().steps, 3);
     }
 
     #[test]
