@@ -159,6 +159,7 @@ pub struct Scene {
     articulation: Articulation,
     gameplay: Option<Gameplay>,
     lighting: Option<Lighting>,
+    camera: Option<Camera>,
     start_abilities: Abilities,
     body_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
     static_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
@@ -301,6 +302,25 @@ pub struct AmbientLight {
     pub intensity: f32,
 }
 
+/// Render-only horizontal camera follow. `follow` requires a player; X bounds
+/// limit the visible area and `dead_zone_x` is the free half-width around the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Camera {
+    pub follow: bool,
+    #[serde(deserialize_with = "lossy2")]
+    pub bounds_x: [f32; 2],
+    #[serde(default = "default_dead_zone_x", deserialize_with = "lossy")]
+    pub dead_zone_x: f32,
+}
+
+pub const DEFAULT_DEAD_ZONE_X: f32 = 1.5;
+pub const MAX_DEAD_ZONE_X: f32 = 4.0;
+
+fn default_dead_zone_x() -> f32 {
+    DEFAULT_DEAD_ZONE_X
+}
+
 impl Gameplay {
     /// Evaluates the current player center without advancing or mutating physics.
     /// Loss takes precedence over a goal overlapping the kill plane.
@@ -434,6 +454,9 @@ impl Scene {
     pub fn lighting(&self) -> Option<&Lighting> {
         self.lighting.as_ref()
     }
+    pub fn camera(&self) -> Option<&Camera> {
+        self.camera.as_ref()
+    }
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -530,10 +553,16 @@ struct SceneFile {
     gameplay: Option<GameplayDef>,
     #[serde(default, deserialize_with = "optional_lighting")]
     lighting: Option<Lighting>,
+    #[serde(default, deserialize_with = "optional_camera")]
+    camera: Option<Camera>,
 }
 
 fn optional_lighting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Lighting>, D::Error> {
     Lighting::deserialize(d).map(Some)
+}
+
+fn optional_camera<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Camera>, D::Error> {
+    Camera::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -817,6 +846,10 @@ fn lossy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
 
 fn lossy_some<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
     f64::deserialize(d).map(|v| Some(v as f32))
+}
+
+fn lossy2<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 2], D::Error> {
+    <[f64; 2]>::deserialize(d).map(|v| v.map(|x| x as f32))
 }
 
 fn lossy3<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 3], D::Error> {
@@ -1736,6 +1769,26 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             pickups,
         })
     });
+    if let Some(camera) = &file.camera {
+        if e.finite(&camera.bounds_x, "/camera/bounds_x") {
+            e.check(
+                camera.bounds_x[1] > camera.bounds_x[0],
+                "/camera/bounds_x",
+                "max must be > min",
+            );
+        }
+        e.within(
+            camera.dead_zone_x,
+            0.0,
+            MAX_DEAD_ZONE_X,
+            "/camera/dead_zone_x".into(),
+        );
+        e.check(
+            !camera.follow || controller.is_some(),
+            "/camera/follow",
+            "follow requires a valid player",
+        );
+    }
 
     if !e.0.is_empty() {
         return Err(e.0);
@@ -1760,6 +1813,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         articulation: Articulation { box_locks, joints },
         gameplay,
         lighting: file.lighting,
+        camera: file.camera,
         start_abilities,
         body_render_meshes,
         static_render_meshes,

@@ -1007,6 +1007,89 @@ fn gameplay_detection_is_opt_in_and_schema_limited() {
 }
 
 #[test]
+fn camera_is_opt_in_defaults_dead_zone_and_keeps_physics() {
+    let base = scene(json!({ "bodies": [{"id": "a"}], "player": {"body": "a"} }));
+    let plain = parse(base.to_string().as_bytes()).unwrap();
+    assert!(plain.camera().is_none());
+
+    let mut followed = base.clone();
+    followed["camera"] = json!({ "follow": true, "bounds_x": [-5, 30] });
+    assert!(schema_accepts(&followed));
+    let followed = parse(followed.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        *followed.camera().unwrap(),
+        flex_scene::Camera {
+            follow: true,
+            bounds_x: [-5.0, 30.0],
+            dead_zone_x: flex_scene::DEFAULT_DEAD_ZONE_X,
+        }
+    );
+    assert_eq!(plain.to_physics(), followed.to_physics());
+
+    let fixed = scene(json!({
+        "camera": { "follow": false, "bounds_x": [0, 1], "dead_zone_x": 4 }
+    }));
+    assert!(schema_accepts(&fixed));
+    assert_eq!(
+        parse(fixed.to_string().as_bytes())
+            .unwrap()
+            .camera()
+            .unwrap()
+            .dead_zone_x,
+        4.0
+    );
+}
+
+#[test]
+fn camera_validation_reports_precise_paths() {
+    let valid = json!({ "follow": true, "bounds_x": [-5, 30], "dead_zone_x": 1.5 });
+    for (pointer, value, path, schema_rejects) in [
+        ("/bounds_x", json!([3, 3]), "/camera/bounds_x", false),
+        ("/bounds_x", json!([4, -4]), "/camera/bounds_x", false),
+        ("/bounds_x", json!([1e39, 2e39]), "/camera/bounds_x", false),
+        ("/dead_zone_x", json!(-0.1), "/camera/dead_zone_x", true),
+        ("/dead_zone_x", json!(4.5), "/camera/dead_zone_x", true),
+    ] {
+        let mut camera = valid.clone();
+        *camera.pointer_mut(pointer).unwrap() = value;
+        let document = scene(json!({
+            "bodies": [{"id": "a"}],
+            "player": {"body": "a"},
+            "camera": camera
+        }));
+        assert!(
+            errors(&document).contains(&(ErrorCode::InvalidValue, path.to_owned())),
+            "{path}"
+        );
+        // JSON Schema cannot compare the two bounds or detect f32 overflow.
+        assert_eq!(!schema_accepts(&document), schema_rejects, "{path}");
+    }
+
+    let without_player = scene(json!({ "bodies": [{"id": "a"}], "camera": valid }));
+    assert_eq!(
+        errors(&without_player),
+        vec![(ErrorCode::InvalidValue, "/camera/follow".to_owned())]
+    );
+    assert!(!schema_accepts(&without_player));
+    let static_view = scene(json!({ "camera": { "follow": false, "bounds_x": [-5, 30] } }));
+    assert!(parse(static_view.to_string().as_bytes()).is_ok());
+
+    for camera in [
+        json!(null),
+        json!({ "bounds_x": [0, 1] }),
+        json!({ "follow": true, "bounds_x": [0, 1], "extra": 1 }),
+    ] {
+        let document = scene(json!({
+            "bodies": [{"id": "a"}],
+            "player": {"body": "a"},
+            "camera": camera
+        }));
+        assert!(!schema_accepts(&document));
+        assert_eq!(errors(&document)[0].0, ErrorCode::InvalidJson);
+    }
+}
+
+#[test]
 fn prototype_level_script_wins_idle_plays_and_walking_falls() {
     let source = flex_scene::EXAMPLES
         .iter()

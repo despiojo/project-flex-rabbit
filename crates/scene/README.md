@@ -201,6 +201,10 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   `{id, ability, center, half_extents}`. Cada `id` debe ser único en la
   escena; `ability` admite `squeeze`, `stick` o `heavy`, y las
   semiextensiones deben ser positivas.
+- `camera` es opcional y solo afecta al render: `follow` (booleano; `true`
+  requiere un jugador válido), `bounds_x` `[min, max]` finitos con
+  `max > min` y `dead_zone_x` en `[0, 4]` (predeterminado 1.5). Sin `camera`
+  la cámara lateral sigue fija; `Scene::camera()` la expone.
 - Mallas (compatible hacia atrás): una caja puede usar `"shape": {"type":
   "mesh", ...}` y colisiona con la envolvente convexa de sus triángulos
   (no hay descomposición convexa); `meshes` es un array opcional de mallas

@@ -1,3 +1,4 @@
+mod camera;
 mod campaign;
 mod input;
 mod pacing;
@@ -154,6 +155,8 @@ struct App {
     #[cfg(windows)]
     recorder: Option<flex_agent::media::Recorder>,
     unsaved_reports: Vec<serde_json::Value>,
+    camera: camera::CameraFollow,
+    camera_generation: Option<u64>,
 }
 
 impl App {
@@ -346,6 +349,35 @@ impl App {
         self.sync_pacing_state(now);
     }
 
+    /// Render-only camera follow; snaps on every load, reset or level change.
+    fn update_camera(&mut self) {
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let target = self.scene.as_ref().and_then(|scene| {
+            scene
+                .camera_follow_target()
+                .map(|target| (target, scene.load_generation()))
+        });
+        match (target, renderer.view_half_width()) {
+            (Some(((camera, player_x), generation)), Some(half_width)) => {
+                if self.camera_generation == Some(generation) {
+                    self.camera
+                        .update(player_x, camera.dead_zone_x, camera.bounds_x, half_width);
+                } else {
+                    self.camera.snap(player_x, camera.bounds_x, half_width);
+                    self.camera_generation = Some(generation);
+                }
+            }
+            (Some(_), None) => return,
+            (None, _) => {
+                self.camera = camera::CameraFollow::default();
+                self.camera_generation = None;
+            }
+        }
+        renderer.set_camera_focus_x(self.camera.focus_x);
+    }
+
     /// Offscreen render of the paused, visible window; `size` maps the window size to
     /// the output size. Returns the read-back, its size and the window size.
     #[cfg(windows)]
@@ -355,6 +387,7 @@ impl App {
         include_depth: bool,
     ) -> Result<(render::CaptureOutput, [u32; 2], [u32; 2]), flex_agent::ToolError> {
         use flex_agent::{ToolError, capture};
+        self.update_camera();
         let unavailable =
             |what: &str| ToolError::new("live_unavailable", format!("{what} is not initialized"));
         let scene = self
@@ -654,6 +687,7 @@ impl App {
         )?;
         let scene = self.scene.as_ref().expect("rendered scene");
         let (steps, simulated_seconds) = scene.physics_clock();
+        let focus_x = self.renderer.as_ref().map_or(0.0, Renderer::camera_focus_x);
         capture::result(&capture::CapturedFrame {
             width,
             height,
@@ -661,8 +695,8 @@ impl App {
             rgba: output.rgba,
             depth: output.depth,
             camera: capture::CameraInfo {
-                eye: render::CAMERA_EYE,
-                target: render::CAMERA_TARGET,
+                eye: render::camera_eye(focus_x),
+                target: render::camera_target(focus_x),
                 half_height_m: render::CAMERA_HALF_HEIGHT,
                 near_m: render::CAMERA_NEAR,
                 far_m: render::CAMERA_FAR,
@@ -763,6 +797,7 @@ impl App {
         } else {
             None
         };
+        self.update_camera();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -1494,6 +1529,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(windows)]
         recorder: None,
         unsaved_reports: Vec::new(),
+        camera: camera::CameraFollow::default(),
+        camera_generation: None,
     };
     let result = event_loop.run_app(&mut app);
     #[cfg(windows)]
