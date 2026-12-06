@@ -121,7 +121,18 @@ el centro del jugador y no barre el trayecto entre pasos.
   ([blob-route](album/2026-12-06-task-012-014-blob-route.png), binario
   `60476b1`, nivel 1 candidato de la campaña 2): avanzar, saltar y aplastarse
   sin `fault` ni deriva Z. Faltan pesado, pegarse a la pared, control por
-  teclado y la aceptación visual completa. Pendientes: TASK-018–025.
+  teclado y la aceptación visual completa del blob. TASK-018–019 (campaña de
+  habilidades en `schemas\examples\campaign-2` y sus rutas headless) hechas en
+  Windows el 2026-12-06: pasan las 42 pruebas de `crates\scene`,
+  `flex-scene validate` y `validate-campaign`. Las victorias llegan en los pasos
+  359, 430 y 639, y ni `idle` ni los controles sin habilidad ganan
+  ([resultados](../schemas/examples/campaign-2/README.md)). El mismo día se
+  grabaron en live, por el pipe, replays guionizados de cada nivel con las rutas
+  exactas del test (tres APNG en el álbum; estados iguales a headless en los
+  pasos 359, 430 y 639), montados sin pérdida en el APNG único de TASK-024
+  (`2026-12-06-ability-campaign.png`; montaje de tres ejecuciones, sin
+  transiciones live entre niveles). Falta la prueba live con teclado (TASK-023).
+  Pendientes: TASK-020–023 y TASK-025.
 
 ## Principios
 
