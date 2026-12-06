@@ -70,8 +70,10 @@ el centro del jugador y no barre el trayecto entre pasos.
   plugins nativos (AG-30) ya funciona opt-in en `flex-mcp` headless y en la
   aplicación gráfica.
 - [ ] Continuar el experimento aislado de fluidos TASK-024: el intercambio
-  manual de impulsos con Rapier se ha medido en 2D, pero el sólido sale del
-  recipiente y no hay integración de producción. Detalles en
+  manual de impulsos con Rapier se ha medido en 2D. Con `--rigid-walls`
+  (2026-12-06), cuatro colliders fijos de Rapier contienen el cuboide
+  (salida máxima 1,2·10⁻⁷ m) y el error de momento corregido es
+  5,7·10⁻⁶ kg·m/s; no hay integración de producción. Detalles en
   [`crates/fluids/README.md`](../crates/fluids/README.md).
 - [ ] Continuar TASK-018/020: un barrido de ganancias del hombro no alcanzó
   el objetivo ni completó la ventana de recuperación en los 27 pares

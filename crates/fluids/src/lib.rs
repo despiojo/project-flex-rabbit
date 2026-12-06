@@ -25,6 +25,9 @@ pub struct Measurement {
     pub max_post_step_overlap_m: f32,
     pub max_particle_wall_escape_m: f32,
     pub body_left_container_at_step: Option<usize>,
+    pub max_body_wall_escape_m: f32,
+    pub particle_wall_impulse_kg_mps: Vec3,
+    pub rigid_wall_impulse_kg_mps: Vec3,
     pub max_speed_mps: f32,
     pub min_density_kg_m2: f32,
     pub max_density_kg_m2: f32,
@@ -38,25 +41,58 @@ pub struct Experiment {
     body: RigidBodyHandle,
     particles: Vec<Particle>,
     coupled: bool,
+    rigid_walls: bool,
     initial_momentum: Vec3,
-    wall_impulse: Vec3,
     measurement: Measurement,
     failed: bool,
 }
 
 impl Experiment {
     pub fn new(coupled: bool) -> Self {
+        Self::with_walls(coupled, false)
+    }
+
+    pub fn with_rigid_walls(coupled: bool) -> Self {
+        Self::with_walls(coupled, true)
+    }
+
+    fn with_walls(coupled: bool, rigid_walls: bool) -> Self {
         let mut world = PhysicsWorld::new();
         world.gravity = Vec3::ZERO;
         world.integration_parameters.dt = DT;
+        let collider = ColliderBuilder::cuboid(HALF.x, HALF.y, HALF.z)
+            .density(2.0 / (8.0 * HALF.x * HALF.y * HALF.z));
+        let collider = if rigid_walls {
+            collider.friction(0.0)
+        } else {
+            collider
+        };
         let (body, _) = world.insert(
             RigidBodyBuilder::dynamic()
                 .enabled_translations(true, true, false)
                 .lock_rotations()
                 .can_sleep(false),
-            ColliderBuilder::cuboid(HALF.x, HALF.y, HALF.z)
-                .density(2.0 / (8.0 * HALF.x * HALF.y * HALF.z)),
+            collider,
         );
+        if rigid_walls {
+            let wall_half_thickness = 0.1;
+            let center = (MIN + MAX) * 0.5;
+            let half_span = (MAX - MIN) * 0.5;
+            for (axis, side) in [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)] {
+                let mut position = center;
+                position[axis] += side * (half_span[axis] + wall_half_thickness);
+                let mut extents =
+                    half_span + Vec3::new(wall_half_thickness, wall_half_thickness, 1.0);
+                extents[axis] = wall_half_thickness;
+                world.insert_collider(
+                    ColliderBuilder::cuboid(extents.x, extents.y, extents.z)
+                        .translation(position)
+                        .friction(0.0)
+                        .restitution(0.0),
+                    None,
+                );
+            }
+        }
         let particles: Vec<_> = (0..36)
             .map(|i| Particle {
                 position: Vec3::new(
@@ -73,8 +109,8 @@ impl Experiment {
             body,
             particles,
             coupled,
+            rigid_walls,
             initial_momentum,
-            wall_impulse: Vec3::ZERO,
             measurement: Measurement {
                 completed_steps: 0,
                 contacts: 0,
@@ -82,6 +118,9 @@ impl Experiment {
                 max_post_step_overlap_m: 0.0,
                 max_particle_wall_escape_m: 0.0,
                 body_left_container_at_step: None,
+                max_body_wall_escape_m: 0.0,
+                particle_wall_impulse_kg_mps: Vec3::ZERO,
+                rigid_wall_impulse_kg_mps: Vec3::ZERO,
                 max_speed_mps: 0.0,
                 min_density_kg_m2: f32::INFINITY,
                 max_density_kg_m2: 0.0,
@@ -156,7 +195,8 @@ impl Experiment {
                     particle.position[axis] = MAX[axis] - RADIUS;
                     particle.velocity[axis] = particle.velocity[axis].min(0.0);
                 }
-                self.wall_impulse += (particle.velocity - before) * MASS;
+                self.measurement.particle_wall_impulse_kg_mps +=
+                    (particle.velocity - before) * MASS;
             }
 
             let rigid = &mut self.world.bodies[self.body];
@@ -195,18 +235,29 @@ impl Experiment {
             }
         }
 
+        let rigid = &self.world.bodies[self.body];
+        let pre_step_body_momentum = rigid.linvel() * rigid.mass();
         self.world.step();
         self.check_state()?;
         let rigid = &self.world.bodies[self.body];
+        let body_momentum = rigid.linvel() * rigid.mass();
+        if self.rigid_walls {
+            // The fixed walls are the only interaction during the Rapier step.
+            self.measurement.rigid_wall_impulse_kg_mps += body_momentum - pre_step_body_momentum;
+        }
         self.measurement.completed_steps += 1;
         let body_position = rigid.translation();
-        if self.measurement.body_left_container_at_step.is_none()
-            && (body_position.x - HALF.x < MIN.x
-                || body_position.x + HALF.x > MAX.x
-                || body_position.y - HALF.y < MIN.y
-                || body_position.y + HALF.y > MAX.y)
-        {
-            self.measurement.body_left_container_at_step = Some(self.measurement.completed_steps);
+        for axis in 0..2 {
+            self.measurement.max_body_wall_escape_m = self
+                .measurement
+                .max_body_wall_escape_m
+                .max(MIN[axis] - (body_position[axis] - HALF[axis]))
+                .max(body_position[axis] + HALF[axis] - MAX[axis]);
+        }
+        if self.measurement.max_body_wall_escape_m > 0.0 {
+            self.measurement
+                .body_left_container_at_step
+                .get_or_insert(self.measurement.completed_steps);
         }
         for particle in &self.particles {
             let offset = particle.position - body_position;
@@ -231,11 +282,15 @@ impl Experiment {
             .iter()
             .map(|p| p.velocity * MASS)
             .sum::<Vec3>()
-            + rigid.linvel() * rigid.mass();
-        self.measurement.max_momentum_error_kg_mps = self
-            .measurement
-            .max_momentum_error_kg_mps
-            .max((momentum - self.initial_momentum - self.wall_impulse).length());
+            + body_momentum;
+        self.measurement.max_momentum_error_kg_mps =
+            self.measurement.max_momentum_error_kg_mps.max(
+                (momentum
+                    - self.initial_momentum
+                    - self.measurement.particle_wall_impulse_kg_mps
+                    - self.measurement.rigid_wall_impulse_kg_mps)
+                    .length(),
+            );
         self.measurement.max_speed_mps = self.particles.iter().map(|p| p.velocity.length()).fold(
             self.measurement.max_speed_mps.max(rigid.linvel().length()),
             f32::max,
@@ -254,6 +309,8 @@ impl Experiment {
             || !rigid.rotation().is_finite()
             || !rigid.mass().is_finite()
             || rigid.mass() <= 0.0
+            || !self.measurement.particle_wall_impulse_kg_mps.is_finite()
+            || !self.measurement.rigid_wall_impulse_kg_mps.is_finite()
             || self
                 .particles
                 .iter()
@@ -349,6 +406,50 @@ mod tests {
         assert_eq!(control.measurement.body_velocity_mps, Vec3::ZERO);
         assert!(coupled.measurement.max_momentum_error_kg_mps < 0.001);
         assert!(control.measurement.max_momentum_error_kg_mps > 0.1);
+    }
+
+    #[test]
+    fn fixed_wall_stops_the_cuboid_without_particle_impulses() {
+        let mut experiment = Experiment::with_rigid_walls(true);
+        experiment.particles.clear();
+        let body = &mut experiment.world.bodies[experiment.body];
+        body.set_translation(Vec3::new(0.0, MIN.y + HALF.y + 0.01, 0.0), true);
+        body.set_linvel(-Vec3::Y, true);
+        let mass = body.mass();
+        experiment.initial_momentum = -Vec3::Y * mass;
+
+        for _ in 0..120 {
+            experiment.step().unwrap();
+        }
+        let result = experiment.measurement();
+        assert!(result.body_velocity_mps.length() < 0.01, "{result:?}");
+        assert_eq!(result.particle_wall_impulse_kg_mps, Vec3::ZERO);
+        assert!((result.rigid_wall_impulse_kg_mps - Vec3::Y * mass).length() < 0.02);
+        assert!(result.max_momentum_error_kg_mps < 0.001, "{result:?}");
+        assert!(result.max_body_wall_escape_m < 0.005, "{result:?}");
+    }
+
+    #[test]
+    fn confined_coupling_preserves_the_wall_corrected_momentum_budget() {
+        let mut coupled = Experiment::with_rigid_walls(true);
+        let mut control = Experiment::with_rigid_walls(false);
+        for step in 1..=2400 {
+            coupled.step().unwrap();
+            control.step().unwrap();
+            if step == 240 {
+                assert!(coupled.measurement().body_velocity_mps.y < -0.01);
+            }
+        }
+        let result = coupled.measurement();
+        assert!(result.contacts > 0, "{result:?}");
+        assert!(result.rigid_wall_impulse_kg_mps.y > 0.1, "{result:?}");
+        assert!(result.max_body_wall_escape_m < 0.005, "{result:?}");
+        assert!(result.max_momentum_error_kg_mps < 0.001, "{result:?}");
+        let result = control.measurement();
+        assert_eq!(result.body_position_m, Vec3::ZERO);
+        assert_eq!(result.body_velocity_mps, Vec3::ZERO);
+        assert_eq!(result.rigid_wall_impulse_kg_mps, Vec3::ZERO);
+        assert!(result.max_momentum_error_kg_mps > 0.1, "{result:?}");
     }
 
     #[test]
