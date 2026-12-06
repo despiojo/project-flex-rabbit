@@ -75,7 +75,12 @@ el centro del jugador y no barre el trayecto entre pasos.
   [`crates/fluids/README.md`](../crates/fluids/README.md).
 - [ ] Continuar TASK-018/020: un barrido de ganancias del hombro no alcanzó
   el objetivo ni completó la ventana de recuperación en los 27 pares
-  ganancia/semilla. Límites y datos en `crates/ragdoll/README.md`.
+  ganancia/semilla. El ensayo emparejado con torso fijo del 2026-12-06
+  tampoco validó alcance: error final activo 0,542471 m frente a 0,542129 m
+  neutro, por encima de 0,05 m y ligeramente peor que el control.
+  Pasaron 17 pruebas y Clippy; no se ajustaron ganancias ni umbrales.
+  Ambas tareas siguen parciales y la evidencia visual del nuevo ensayo
+  queda pendiente. Límites y procedencia en `crates/ragdoll/README.md`.
 - [ ] Continuar TASK-022/023: el control Z reduce la deriva en un impacto
   concreto, pero no la bloquea; un ensayo de fragmentos unidos rompe una
   unión con unos 50 mm de penetración de manifold. Detalles y límites en

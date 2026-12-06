@@ -1,5 +1,5 @@
 use flex_ragdoll_experiment::spatial::{
-    SpatialExperiment, default_scenario, final_position_drift as spatial_drift,
+    SpatialExperiment, default_scenario, final_position_drift as spatial_drift, run_supported_reach,
 };
 use flex_ragdoll_experiment::tuning::{run_shoulder_sweep, shoulder_sweep_trace};
 use flex_ragdoll_experiment::{Experiment, SEED, STEPS, final_position_drift};
@@ -8,6 +8,9 @@ fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "--shoulder-sweep" {
         return run_shoulder_sweep();
+    }
+    if args.len() == 1 && args[0] == "--supported-reach" {
+        return run_supported_reach();
     }
     if args.len() == 2 && args[0] == "--shoulder-sweep-trace" {
         use std::io::Write;
@@ -25,7 +28,7 @@ fn main() -> Result<(), String> {
     }
     if !args.is_empty() {
         return Err(
-            "usage: flex-ragdoll-experiment [--shoulder-sweep | --shoulder-sweep-trace PATH]"
+            "usage: flex-ragdoll-experiment [--supported-reach | --shoulder-sweep | --shoulder-sweep-trace PATH]"
                 .into(),
         );
     }
