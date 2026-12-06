@@ -150,7 +150,8 @@ horizontal y Espacio salta al pulsarlo mientras está apoyado. Las teclas se
 mantienen hasta soltarlas; direcciones opuestas se cancelan y perder el foco
 borra la entrada. P, S, R y N conservan sus funciones de depuración. La entrada
 se aplica por paso físico, también en paso único; no por frame de render.
-El jugador se dibuja amarillo y las plataformas estáticas moradas.
+El jugador por defecto se dibuja amarillo y las plataformas estáticas moradas;
+`player.appearance: "blob"` sustituye solo su representación visual.
 
 Para probar la porción jugable provisional:
 
@@ -186,6 +187,32 @@ las habilidades y caídas. El título muestra nivel, estado, tiempo simulado
 y caídas. La campaña headless se valida con `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
 --manifest-path crates\scene\Cargo.toml --test campaign`; rutas y límites
 medidos están en [`crates/scene/README.md`](crates/scene/README.md).
+
+La segunda campaña es independiente y también opt-in:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --campaign schemas\examples\campaign-2\campaign.json
+```
+
+Sus tres niveles conceden `squeeze`, `stick` y `heavy`, acumuladas en ese
+orden: túnel bajo, muro y túnel, y empuje de una caja de 4 kg hasta una repisa
+para usarla como escalón. Usa blob de render, recogidas barridas y cámara
+horizontal con zona muerta/límites; no incorpora un cuerpo blando a la física.
+A/D o flechas mueven, Espacio salta (también desde la pared), Abajo/C mantiene
+aplastarse y Mayús izquierda/X mantiene pesado. Pegarse requiere empujar
+hacia la pared en el aire, sin tecla propia. R y Enter funcionan como en la
+primera campaña; P pausa y S da un paso físico en pausa.
+
+Las rutas headless ganan en 359/430/639 pasos, con 0/3/5 saltos; `idle` y
+los controles sin habilidad no ganan en 1.200 pasos. El
+[APNG conservado](docs/album/2026-12-06-ability-campaign.png) es un montaje
+sin pérdida de tres replays live guionizados, no una campaña continua con
+transiciones. Falta completar y valorar la campaña con teclado, con derrota
+por nivel y pruebas de puertas sin habilidad (TASK-023); no hay aceptación
+humana ni tuning de sensación validado. Rutas, procedencia y límites en
+[`schemas/examples/campaign-2/README.md`](schemas/examples/campaign-2/README.md).
+El experimento de muelles de la fase independiente está publicado en [#40](https://github.com/despiojo/project-flex-rabbit/pull/40),
+no integrado en esta rama ni usado por el jugador.
 
 Con `--agent-pipe NAME` en la aplicación y en `flex-mcp`, `resources/read`
 expone `measurements://live/pacing` (snapshot F2 y último informe terminado,

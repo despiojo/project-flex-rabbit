@@ -2,7 +2,7 @@
 goal: Define the foundation plan for project-flex-rabbit
 version: 1.0
 date_created: 2026-11-28
-last_updated: 2026-11-30
+last_updated: 2026-12-06
 owner: project-flex-rabbit
 status: 'In progress'
 tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
@@ -14,7 +14,7 @@ tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
 
 This plan tracks the architecture and validation of a Windows-first, custom 3D game engine in Rust. The rigid-body foundation, a provisional playable slice, and Blender mesh import are implemented; the plan remains in progress.
 
-### Current checklist — 2026-11-30
+### Current checklist — 2026-12-06
 
 - [x] Provisional prototype with player, platforms, goal, restart and bounce pad; the updated route reaches the goal headlessly and replays exactly (TASK-027–032).
 - [x] The first phase of the [game prototype plan](feature-game-prototype-1.md) evaluates and latches gameplay outcomes after each fixed step; it still samples the player center rather than sweeping between steps.
@@ -35,7 +35,36 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] `flex://catalog/availability` lists all seven examples; a protocol test checks the published list against resource discovery.
 - [x] Headless CI includes the standalone `crates\model` tests alongside physics, agent, scene and plugin-api. The updated GitHub Actions workflow has not yet run.
 - [ ] Add a preserved visual album capture for the Blender import milestone; the previously observed live frame was not saved as an album artifact.
-- [ ] Execute the [second game prototype plan](feature-game-prototype-2.md): ability-based progression (squeeze, stick, heavy) with a render-only reactive blob around the rigid player core, swept pickup detection, horizontal camera follow, a three-level ability campaign, and an isolated spring-cluster blob experiment. Phase 1 (abilities in the physics controller, scene fields and MCP `sim_set_abilities`) is done and tested headless as of 2026-12-01; TASK-007 implementation adds opt-in swept-bound detection and the pure segment-vs-expanded-trigger query (2026-12-05), validated on Windows with TEST-002 on 2026-12-06. Phase 2 (TASK-008–011: pickups, per-step gameplay observation, campaign ability carry-over, squeeze/heavy keys and HUD) passed headless and root tests on Windows on 2026-12-06; Phase 4 (TASK-015–017: opt-in horizontal camera follow with dead zone and level bounds) passed scene and root tests on the same day. Phase 3 (TASK-012–014: render-only blob, 960 GPU vertices) passed 39 scene and 81 root tests on Windows on 2026-12-06; the landing impulse now follows spring integration to avoid damping it prematurely. A partial live album capture (binary `60476b1`, candidate campaign-2 level 1: move, one jump, squeeze; no fault, zero Z drift) was recorded on 2026-12-06; heavy, wall cling, keyboard play and full visual acceptance remain pending. Phase 5 TASK-018–019 (ability campaign `schemas\examples\campaign-2` and its headless routes) is done: on Windows on 2026-12-06 the 42-test scene suite, `flex-scene validate` and `validate-campaign` passed (wins at steps 359/430/639; idle and missing-ability controls do not win). Live keyboard acceptance (TASK-023) remains pending. TASK-024 is done: scripted live replays of each level (matching headless at steps 359/430/639) were captured on 2026-12-06 and losslessly concatenated into the single album APNG `2026-12-06-ability-campaign.png` (a montage of three runs, not one continuous run with live level transitions).
+- [ ] Complete the [second game prototype plan](feature-game-prototype-2.md):
+  ability-based progression (`squeeze`, `stick`, `heavy`) with a render-only
+  reactive blob, swept pickups, horizontal camera follow and a three-level
+  campaign. Phase 1 passed headless on 2026-12-01; TASK-007 passed TEST-002
+  (32 scene tests) on 2026-12-06. TASK-008–011 passed physics 60, scene 36,
+  agent 75 and root 70 tests; TASK-015–017 passed scene 38 and root 74.
+  TASK-012–014 passed scene 39 and root 81: 960 GPU vertices, landing impulse
+  after spring integration. The partial album capture (`60476b1`, candidate
+  level 1, move/jump/squeeze, no fault, zero Z drift) did not exercise heavy
+  or wall cling. TASK-018–019 passed scene 42 tests and scene/campaign
+  validation on 2026-12-06: wins 359/430/639, 0/3/5 jumps; idle and
+  missing-ability routes do not win in 1,200 steps.
+  TASK-024 preserves three per-level scripted live replays matching headless;
+  their lossless 718-frame `2026-12-06-ability-campaign.png` montage does
+  not show continuous level transitions or live ability carry-over.
+  TASK-025 is documented (2026-12-06): Spanish contracts, tuning and measured
+  limits in physics/scene/agent READMEs and the root Motor section.
+  Later validation reports scene 42 tests and clippy
+  `-D warnings`, root 81 tests and six live Vulkan tests passing. Root clippy
+  reported pre-existing `chunks_exact` warnings in `src\render.rs` and
+  `tests\live_capture.rs`; TEST-007 is not established for every modified
+  workspace. TASK-023/TEST-009 remain open: keyboard completion of all levels,
+  a deliberate loss per level, each gate attempted without its ability,
+  restart/carry-over checks, ability feel, blob landing/wall/squeeze/heavy look
+  and camera dead zone/bounds. Timing tolerance and GPU performance are unmeasured;
+  negative routes do not prove every alternative route is blocked.
+  The independent spring experiment is published in
+  [PR #40](https://github.com/despiojo/project-flex-rabbit/pull/40), not integrated
+  here (TASK-020–022/TEST-008). The prototype and foundation remain in progress;
+  this documentation does not assert human acceptance or production readiness.
 
 ## 1. Requirements & Constraints
 

@@ -262,11 +262,19 @@ defecto) y sustituye el conjunto completo; se graba y reproduce como los demás
 comandos de mutación. En headless, `sim_reset` conserva ese conjunto y no se
 evalúa el gameplay. En live, la aplicación observa las recogidas tras cada
 paso y `sim_reset` restaura las habilidades que tenía el jugador al cargar la
-escena declarativa. El controlador admite los
+escena independiente, o al entrar al nivel en campaña. El controlador admite los
 ajustes `squeeze_height_scale` (0.5, 0.2–1), `squeeze_width_scale` (1.3, 1–2),
 `wall_normal_min_x` (0.7, 0–1), `wall_slide_speed` (1 m/s, ≥ 0),
 `wall_jump_speed_x` (4 m/s, ≥ 0) y `heavy_mass_scale` (4, 1–20). La mecánica
 y sus medidas están en [`crates/scene/README.md`](../scene/README.md#habilidades-del-jugador-2026-12-01).
+
+Por ejemplo, `sim_set_abilities({"squeeze":true,"stick":true})` revoca
+`heavy`; `{}` revoca las tres. No activa las entradas ni avanza un paso.
+Después, `sim_control({"move_x":1,"jump":false,"squeeze":true})` mantiene
+aplastarse y desactiva `heavy` al omitirlo. No existe entrada `stick`:
+se usa `move_x` hacia la pared y `jump`. En los guiones de `sim_evaluate`,
+cada entrada también admite `squeeze`/`heavy`; la evaluación sigue sin
+resolver metas, recogidas ni progresión de campaña.
 
 `sim_state`, los comandos que devuelven estado y el informe de `sim_step`
 incluyen `platforms: [{id, pose, half_extents, collider}]` y
@@ -274,6 +282,12 @@ incluyen `platforms: [{id, pose, half_extents, collider}]` y
 abilities: {squeeze, stick, heavy}, squeezed, clinging, heavy}` (o `null`).
 `include_boxes: false` solo omite las cajas, no estas dos propiedades.
 `grounded` describe los contactos del último paso, no una predicción.
+`abilities` informa el conjunto concedido inmediatamente; `squeezed`,
+`clinging` y `heavy` informan la activación del controlador en el último
+paso, no el resultado futuro de la entrada recién fijada. `squeezed` puede
+seguir siendo `true` tras soltar/revocar si no hay espacio para expandirse.
+`spec` incluye los seis ajustes anteriores. No se añaden a este estado
+headless el resultado de gameplay, las marcas de pickups ni el foco de cámara.
 Los índices de plataformas son independientes de los de cajas; ambos
 siguen el orden del escenario. `sim_reset` restaura plataformas, entrada
 neutral, cero saltos y `grounded: false` hasta avanzar física.
@@ -285,6 +299,12 @@ solo headless: `sim_control` se registra en orden con los pasos, y la base
 `initial_scenario` conserva plataformas y controlador. El esquema sigue
 siendo 1; grabaciones antiguas sin estos campos usan los valores neutros.
 El estado/hash final ahora incluye plataformas y controlador.
+Al iniciar `sim_record` con un conjunto concedido no neutro, se inserta un
+`sim_set_abilities` inicial: las habilidades no pertenecen a `Scenario`.
+Evidencia conservada del 2026-12-06 para TASK-008–011: physics 60, scene 36,
+agent 75 y raíz 70 pruebas; la campaña 2 posterior conserva sus resultados y
+límites en [scene](../scene/README.md#campaña-2-habilidades-2026-12-06).
+Estas pruebas y los replays por pipe no acreditan aceptación humana.
 
 ## Escenas declarativas (`sim_load_scene`, AG-24)
 
