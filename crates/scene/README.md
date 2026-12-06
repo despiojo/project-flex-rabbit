@@ -264,7 +264,9 @@ Las escenas anteriores siguen sin jugador, gameplay ni plataformas.
 calcula con slabs la primera fracción del segmento del centro que intersecta
 el `Goal` expandido por las semiextensiones actuales del jugador. La fracción
 está en `[0, 1]`; un solapamiento inicial devuelve `Some(0.0)` y tocar el
-borde cuenta como intersección. Esta función no avanza ni muta la física.
+borde cuenta como intersección. En un eje sin desplazamiento se admite un
+ulp de `f32` (relativo) para que el contacto exacto no dependa del redondeo
+de las entradas. Esta función no avanza ni muta la física.
 En TASK-007, la evaluación integrada del gameplay continúa siendo por centro;
 la observación barrida de metas y pickups se añadirá en TASK-008/009.
 

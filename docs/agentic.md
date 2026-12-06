@@ -106,8 +106,9 @@ el centro del jugador y no barre el trayecto entre pasos.
   aún sin teclas ni prueba live. TASK-007 (2026-12-05) añade
   `gameplay.detection` (`center` por defecto o `swept_bounds`) y la consulta
   geométrica `swept_entry`; todavía no evalúa pickups ni resultados entre
-  pasos. Las pruebas de TASK-007 no se ejecutaron: esta sesión corre en Linux
-  y no puede usar la toolchain obligatoria Windows MSVC. Pendientes: TASK-008–025.
+  pasos. Validado en Windows el 2026-12-06 (TEST-002, 32 pruebas de
+  `crates\scene`) tras corregir la tolerancia de borde en ejes inmóviles y el
+  documento de la prueba de esquema. Pendientes: TASK-008–025.
 
 ## Principios
 

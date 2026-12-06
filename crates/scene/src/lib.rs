@@ -225,7 +225,9 @@ pub fn swept_entry(
         let delta = f64::from(curr[axis]) - f64::from(prev[axis]);
         let half = f64::from(player_half[axis]) + f64::from(trigger.half_extents[axis]);
         if delta == 0.0 {
-            if start.abs() > half {
+            // f32 inputs: allow one ulp so touching bounds still overlap.
+            let tolerance = f64::from(f32::EPSILON) * start.abs().max(half);
+            if start.abs() > half + tolerance {
                 return None;
             }
             continue;
