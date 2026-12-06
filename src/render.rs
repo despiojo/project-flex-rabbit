@@ -150,12 +150,26 @@ fn padded_row(width: u32) -> u32 {
     (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
-/// Lateral camera parameters used by `camera_matrix`.
+/// Lateral camera parameters used by `camera_matrix`. The X components are
+/// replaced by the camera focus (`camera_eye`/`camera_target`).
 pub const CAMERA_EYE: [f32; 3] = [0.0, 2.0, 8.0];
 pub const CAMERA_TARGET: [f32; 3] = [0.0, 2.0, 0.0];
 pub const CAMERA_HALF_HEIGHT: f32 = 4.0;
 pub const CAMERA_NEAR: f32 = 0.1;
 pub const CAMERA_FAR: f32 = 100.0;
+
+pub fn camera_eye(focus_x: f32) -> [f32; 3] {
+    [focus_x, CAMERA_EYE[1], CAMERA_EYE[2]]
+}
+
+pub fn camera_target(focus_x: f32) -> [f32; 3] {
+    [focus_x, CAMERA_TARGET[1], CAMERA_TARGET[2]]
+}
+
+/// Visible half-width in metres for a surface of this size; `None` when empty.
+pub fn view_half_width(width: u32, height: u32) -> Option<f32> {
+    (width > 0 && height > 0).then(|| CAMERA_HALF_HEIGHT * width as f32 / height as f32)
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -356,6 +370,7 @@ pub struct Renderer {
     lines: wgpu::Buffer,
     line_capacity: usize,
     camera: wgpu::Buffer,
+    camera_focus_x: f32,
     camera_layout: wgpu::BindGroupLayout,
     camera_bind_group: wgpu::BindGroup,
     light: wgpu::Buffer,
@@ -443,7 +458,7 @@ impl Renderer {
         let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera"),
             contents: bytemuck::cast_slice(
-                &camera_matrix(config.width, config.height).to_cols_array(),
+                &camera_matrix(config.width, config.height, 0.0).to_cols_array(),
             ),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -750,6 +765,7 @@ impl Renderer {
             lines,
             line_capacity: 2,
             camera,
+            camera_focus_x: 0.0,
             camera_layout,
             camera_bind_group,
             light,
@@ -780,12 +796,38 @@ impl Renderer {
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
         self.depth = Some(create_depth(&self.device, size));
+        self.write_camera();
+        Ok(())
+    }
+
+    /// Render-only horizontal focus; it never touches physics.
+    pub fn set_camera_focus_x(&mut self, focus_x: f32) {
+        if focus_x.is_finite() && focus_x != self.camera_focus_x {
+            self.camera_focus_x = focus_x;
+            self.write_camera();
+        }
+    }
+
+    pub fn camera_focus_x(&self) -> f32 {
+        self.camera_focus_x
+    }
+
+    pub fn view_half_width(&self) -> Option<f32> {
+        view_half_width(self.size.width, self.size.height)
+    }
+
+    fn write_camera(&self) {
+        if self.size.width == 0 || self.size.height == 0 {
+            return;
+        }
         self.queue.write_buffer(
             &self.camera,
             0,
-            bytemuck::cast_slice(&camera_matrix(size.width, size.height).to_cols_array()),
+            bytemuck::cast_slice(
+                &camera_matrix(self.size.width, self.size.height, self.camera_focus_x)
+                    .to_cols_array(),
+            ),
         );
-        Ok(())
     }
 
     pub fn set_pacing_measurement(&mut self, enabled: bool) {
@@ -905,7 +947,7 @@ impl Renderer {
             self.queue.write_buffer(
                 &self.light,
                 0,
-                bytemuck::bytes_of(&light_uniform(lighting)?),
+                bytemuck::bytes_of(&light_uniform(lighting, self.camera_focus_x)?),
             );
         }
         let floor = floor.unwrap_or(BoxPose {
@@ -1568,7 +1610,8 @@ impl Renderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("capture camera"),
                 contents: bytemuck::cast_slice(
-                    &camera_matrix(self.size.width, self.size.height).to_cols_array(),
+                    &camera_matrix(self.size.width, self.size.height, self.camera_focus_x)
+                        .to_cols_array(),
                 ),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -1631,7 +1674,7 @@ impl Renderer {
     }
 }
 
-fn light_uniform(lighting: &flex_scene::Lighting) -> Result<LightUniform, String> {
+fn light_uniform(lighting: &flex_scene::Lighting, focus_x: f32) -> Result<LightUniform, String> {
     let direction = Vec3::from_array(lighting.directional.direction);
     let scale = direction.abs().max_element();
     let values = lighting
@@ -1660,11 +1703,12 @@ fn light_uniform(lighting: &flex_scene::Lighting) -> Result<LightUniform, String
     };
     let key = radiance(lighting.directional.color, lighting.directional.intensity);
     let ambient = radiance(lighting.ambient.color, lighting.ambient.intensity);
+    let eye = camera_eye(focus_x);
     Ok(LightUniform {
         direction: [direction[0], direction[1], direction[2], 0.0],
         directional_radiance: [key[0], key[1], key[2], 0.0],
         ambient_radiance: [ambient[0], ambient[1], ambient[2], 0.0],
-        camera: [CAMERA_EYE[0], CAMERA_EYE[1], CAMERA_EYE[2], 1.0],
+        camera: [eye[0], eye[1], eye[2], 1.0],
     })
 }
 
@@ -1725,7 +1769,7 @@ fn dynamic_buffer<T>(device: &wgpu::Device, label: &str, capacity: usize) -> wgp
     })
 }
 
-fn camera_matrix(width: u32, height: u32) -> Mat4 {
+fn camera_matrix(width: u32, height: u32, focus_x: f32) -> Mat4 {
     let half_height = CAMERA_HALF_HEIGHT;
     let half_width = half_height * width as f32 / height as f32;
     let projection = Mat4::orthographic_rh(
@@ -1737,8 +1781,8 @@ fn camera_matrix(width: u32, height: u32) -> Mat4 {
         CAMERA_FAR,
     );
     let view = Mat4::look_at_rh(
-        Vec3::from_array(CAMERA_EYE),
-        Vec3::from_array(CAMERA_TARGET),
+        Vec3::from_array(camera_eye(focus_x)),
+        Vec3::from_array(camera_target(focus_x)),
         Vec3::Y,
     );
     projection * view
@@ -1777,8 +1821,22 @@ mod tests {
 
     #[test]
     fn lateral_camera_preserves_aspect_axes_and_depth() {
-        let camera = camera_matrix(1280, 720);
-        assert_eq!(camera, camera_matrix(1920, 1080));
+        let camera = camera_matrix(1280, 720, 0.0);
+        assert_eq!(camera, camera_matrix(1920, 1080, 0.0));
+        assert_eq!(camera_eye(0.0), CAMERA_EYE);
+        assert_eq!(camera_target(0.0), CAMERA_TARGET);
+        assert_eq!(view_half_width(1280, 720), Some(4.0 * 1280.0 / 720.0));
+        assert_eq!(view_half_width(0, 720), None);
+        let focused = camera_matrix(1280, 720, 5.0);
+        assert_eq!(camera_eye(5.0), [5.0, CAMERA_EYE[1], CAMERA_EYE[2]]);
+        assert_eq!(
+            camera_target(5.0),
+            [5.0, CAMERA_TARGET[1], CAMERA_TARGET[2]]
+        );
+        for point in [Vec3::new(0.0, 2.0, 0.0), Vec3::new(-1.5, 3.0, 1.0)] {
+            let moved = focused.project_point3(point + Vec3::X * 5.0);
+            assert!((moved - camera.project_point3(point)).length() < 1e-5);
+        }
         let center = camera.project_point3(Vec3::new(0.0, 2.0, 0.0));
         let right = camera.project_point3(Vec3::new(1.0, 2.0, 0.0));
         let up = camera.project_point3(Vec3::new(0.0, 3.0, 0.0));
@@ -1843,11 +1901,15 @@ mod tests {
             },
         };
         assert_eq!(
-            light_uniform(&lighting).unwrap().direction,
+            light_uniform(&lighting, 0.0).unwrap().direction,
             [1.0, 0.0, 0.0, 0.0]
         );
+        assert_eq!(
+            light_uniform(&lighting, 3.0).unwrap().camera,
+            [3.0, 2.0, 8.0, 1.0]
+        );
         lighting.directional.direction = [f32::MAX, -f32::MAX, 0.0];
-        let normalized = light_uniform(&lighting).unwrap().direction;
+        let normalized = light_uniform(&lighting, 0.0).unwrap().direction;
         assert!((normalized[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
         assert!((normalized[1] + std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
     }

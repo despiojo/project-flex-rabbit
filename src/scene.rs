@@ -49,6 +49,7 @@ pub struct PhysicalScene {
     level_start_abilities: Option<Abilities>,
     scene_error_report: Option<String>,
     declarative_floor: bool,
+    load_generation: u64,
     /// Opt-in `--trace` replay drawn on top of the world; never touches physics.
     trace: Option<crate::trace::Trace>,
 }
@@ -97,8 +98,26 @@ impl PhysicalScene {
             level_start_abilities: None,
             scene_error_report: None,
             declarative_floor: false,
+            load_generation: 0,
             trace: None,
         })
+    }
+
+    /// Increments on every load or reset so render-only state (camera) can snap.
+    pub fn load_generation(&self) -> u64 {
+        self.load_generation
+    }
+
+    /// Opt-in camera follow: the scene camera and the interpolated player X.
+    pub fn camera_follow_target(&self) -> Option<(flex_scene::Camera, f32)> {
+        let camera = *self.active_scene_document.as_ref()?.camera()?;
+        if !camera.follow {
+            return None;
+        }
+        let body = self.simulation.controller_state()?.spec.body;
+        let state = self.simulation.box_state(body).ok()?;
+        let pose = state.previous_pose.interpolate(state.pose, self.alpha)?;
+        Some((camera, pose.translation[0]))
     }
 
     pub fn set_trace(&mut self, trace: crate::trace::Trace) {
@@ -413,6 +432,7 @@ impl PhysicalScene {
         self.scene_error_report = None;
         self.declarative_floor = true;
         self.alpha = 1.0;
+        self.load_generation = self.load_generation.wrapping_add(1);
         self.physics_step_seconds = None;
         self.resume_clock(now);
         self.set_notice(format!("Escena cargada: {label}"));
@@ -914,6 +934,7 @@ impl PhysicalScene {
         self.clear_document();
         self.declarative_floor = false;
         self.alpha = 0.0;
+        self.load_generation = self.load_generation.wrapping_add(1);
         self.resume_clock(now);
         Ok(())
     }

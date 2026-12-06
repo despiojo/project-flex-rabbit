@@ -21,6 +21,23 @@
       }
     },
     "lighting": { "$ref": "#/$defs/lighting" },
+    "camera": {
+      "type": "object",
+      "description": "Render-only horizontal camera. follow tracks the rendered player X with a dead zone, keeping the view within bounds_x (centered when the level is narrower than the view). Omitted keeps the fixed camera. The parser also requires bounds_x max > min and values representable as f32.",
+      "required": ["follow", "bounds_x"],
+      "additionalProperties": false,
+      "properties": {
+        "follow": { "type": "boolean", "description": "true requires a player." },
+        "bounds_x": {
+          "type": "array",
+          "description": "[min, max] world X visible by the camera, with max > min.",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "dead_zone_x": { "type": "number", "minimum": 0, "maximum": 4, "default": 1.5, "description": "Half-width in metres around the focus where the player moves without moving the camera." }
+      }
+    },
     "floor": {
       "type": "object",
       "description": "Static floor whose top surface stays at Y=0.",
@@ -131,6 +148,11 @@
     }
   },
   "dependentRequired": { "gameplay": ["player"] },
+  "if": {
+    "required": ["camera"],
+    "properties": { "camera": { "required": ["follow"], "properties": { "follow": { "const": true } } } }
+  },
+  "then": { "required": ["player"] },
   "$defs": {
     "lighting": {
       "type": "object",

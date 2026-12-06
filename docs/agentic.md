@@ -111,7 +111,9 @@ el centro del jugador y no barre el trayecto entre pasos.
   documento de la prueba de esquema. TASK-008–011 (pickups, observación por paso,
   habilidades acumuladas en campaña, teclas aplastarse/pesado y título) pasan en
   Windows el 2026-12-06 (physics 60, scene 36, agent 75, raíz 70 pruebas); falta
-  aceptación live con teclado. Pendientes: TASK-012–025.
+  aceptación live con teclado. TASK-015–017 (cámara horizontal opcional con zona
+  muerta y límites) pasan scene 38 y raíz 74 pruebas el mismo día; falta la
+  comprobación visual. Pendientes: TASK-012–014, TASK-018–025.
 
 ## Principios
 
