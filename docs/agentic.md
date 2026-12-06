@@ -77,8 +77,14 @@ el centro del jugador y no barre el trayecto entre pasos.
   el objetivo ni completó la ventana de recuperación en los 27 pares
   ganancia/semilla. Límites y datos en `crates/ragdoll/README.md`.
 - [ ] Continuar TASK-022/023: el control Z reduce la deriva en un impacto
-  concreto, pero no la bloquea; un ensayo de fragmentos unidos rompe una
-  unión con unos 50 mm de penetración de manifold. Detalles y límites en
+  concreto, pero no la bloquea. El 2026-12-06 se midió independencia tras
+  desgarro automático de tela sin contacto: respuesta Z de 0,068221495 m
+  en la pieza impulsada y diferencia cero en la otra frente al control.
+  Pasaron 18 pruebas debug, la prueba release repetible y Clippy
+  `-D warnings`. Sigue sin resolverse el ensayo de fragmentos unidos que
+  rompe una unión con unos 50 mm de penetración de manifold; la integración
+  y otras cargas no están validadas. Captura del nuevo ensayo pendiente.
+  Detalles y límites en
   `crates/deformables/README.md`.
 - [x] Vistas opt-in para el álbum (2026-11-30): `--plugin-demo-balance-damper`
   ejecuta en live el controlador AG-32 junto a un control sin plugin, y

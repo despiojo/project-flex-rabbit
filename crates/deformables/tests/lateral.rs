@@ -1,6 +1,6 @@
 use deformables_experiment::lateral::{
     Disturbance, measure_automatic_tearing, measure_drift, measure_ground_contact,
-    measure_rigid_impact,
+    measure_rigid_impact, measure_tear_independence,
 };
 
 #[test]
@@ -105,4 +105,19 @@ fn strain_threshold_automatically_tears_pulled_cloth_without_losing_surface_or_m
     assert_eq!(torn.triangles, torn.initial_triangles);
     assert!((torn.mass - torn.initial_mass).abs() < 0.0001);
     assert!((torn.driven_position - intact.driven_position).length() < 0.001);
+}
+
+#[test]
+fn automatically_torn_cloth_responds_independently_to_z_impulse() {
+    let result = measure_tear_independence().unwrap();
+    println!("{result:?}");
+    assert!(
+        result.max_impulsed_particle_delta_z > 0.001,
+        "impulsed piece did not move more than 1 mm in Z: {result:?}"
+    );
+    assert!(
+        result.max_other_particle_delta_z <= 0.000_001,
+        "another piece differed from the control by more than 1 um in Z: {result:?}"
+    );
+    assert_eq!(result, measure_tear_independence().unwrap());
 }

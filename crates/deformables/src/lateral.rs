@@ -4,6 +4,8 @@ use std::sync::mpsc;
 
 const STEPS: usize = 180;
 const CONTACT_STEPS: usize = 1800;
+const POST_TEAR_STEPS: usize = 60;
+const POST_TEAR_IMPULSE: f32 = 0.05;
 const Z_STIFFNESS: f32 = 2.0;
 const Z_DAMPING: f32 = 0.25;
 
@@ -336,6 +338,17 @@ pub struct TearMeasurement {
 
 /// Pulls the same cloth with or without a material strain threshold.
 pub fn measure_automatic_tearing(enabled: bool) -> Result<TearMeasurement, String> {
+    Ok(pull_cloth(enabled)?.measurement)
+}
+
+struct PulledCloth {
+    world: PhysicsWorld,
+    right: Vec<(SoftBodyHandle, u32)>,
+    right_rest: Vec<Vector>,
+    measurement: TearMeasurement,
+}
+
+fn pull_cloth(enabled: bool) -> Result<PulledCloth, String> {
     let mut world = PhysicsWorld::new();
     world.integration_parameters.dt = DT;
     world.gravity = Vector::ZERO;
@@ -427,7 +440,7 @@ pub fn measure_automatic_tearing(enabled: bool) -> Result<TearMeasurement, Strin
         }
     }
     let (driven_body, driven_particle) = right[0];
-    Ok(TearMeasurement {
+    let measurement = TearMeasurement {
         events,
         torn_edges,
         first_event_tick,
@@ -438,5 +451,118 @@ pub fn measure_automatic_tearing(enabled: bool) -> Result<TearMeasurement, Strin
         mass: bodies.iter().map(|body| body.mass()).sum(),
         initial_mass,
         driven_position: world.soft_bodies[driven_body].particle_position(driven_particle as usize),
+    };
+    Ok(PulledCloth {
+        world,
+        right,
+        right_rest: rest,
+        measurement,
     })
+}
+
+#[derive(Debug, PartialEq)]
+pub struct TearIndependenceMeasurement {
+    pub pieces: usize,
+    pub max_impulsed_particle_delta_z: f32,
+    pub max_other_particle_delta_z: f32,
+}
+
+/// Compares matching cloth pieces after an impulse, with contact disabled.
+pub fn measure_tear_independence() -> Result<TearIndependenceMeasurement, String> {
+    let mut control = pull_cloth(true)?;
+    let mut kicked = pull_cloth(true)?;
+    let pieces: Vec<_> = control
+        .world
+        .soft_bodies
+        .iter()
+        .map(|(handle, body)| (handle, body.num_particles()))
+        .collect();
+    let target = kicked.right[0].0;
+    if pieces.len() < 2 || control.measurement.events == 0 {
+        return Err("the cloth did not tear into separate pieces".into());
+    }
+    if control.right != kicked.right
+        || control.measurement.events != kicked.measurement.events
+        || control.measurement.torn_edges != kicked.measurement.torn_edges
+        || control.measurement.first_event_tick != kicked.measurement.first_event_tick
+        || !kicked
+            .world
+            .soft_bodies
+            .iter()
+            .map(|(handle, body)| (handle, body.num_particles()))
+            .eq(pieces.iter().copied())
+        || pieces.iter().any(|&(handle, _)| {
+            let a = &control.world.soft_bodies[handle];
+            let b = &kicked.world.soft_bodies[handle];
+            !a.particle_positions().eq(b.particle_positions())
+                || (0..a.num_particles()).any(|i| a.particle_velocity(i) != b.particle_velocity(i))
+        })
+    {
+        return Err("torn cloth runs do not start the comparison in matching states".into());
+    }
+    for run in [&mut control, &mut kicked] {
+        for &(handle, _) in &pieces {
+            let collider = run.world.soft_bodies[handle]
+                .collision_mesh()
+                .ok_or("piece has no collision mesh")?
+                .collider();
+            run.world
+                .colliders
+                .get_mut(collider)
+                .ok_or("piece collider missing")?
+                .set_collision_groups(InteractionGroups::new(
+                    Group::NONE,
+                    Group::NONE,
+                    InteractionTestMode::And,
+                ));
+        }
+    }
+    kicked.world.soft_bodies[target].apply_impulse(Vector::Z * POST_TEAR_IMPULSE, true);
+
+    let (collision_tx, _collision_rx) = mpsc::channel();
+    let (contact_tx, _contact_rx) = mpsc::channel();
+    let (tear_tx, tear_rx) = mpsc::channel();
+    let collector = ChannelEventCollector::new(collision_tx, contact_tx, tear_tx);
+    let mut result = TearIndependenceMeasurement {
+        pieces: pieces.len(),
+        max_impulsed_particle_delta_z: 0.0,
+        max_other_particle_delta_z: 0.0,
+    };
+    for tick in STEPS + 1..=STEPS + POST_TEAR_STEPS {
+        for (label, run) in [("control", &mut control), ("impulse", &mut kicked)] {
+            for (&(handle, particle), &rest) in run.right.iter().zip(&run.right_rest) {
+                run.world.soft_bodies[handle]
+                    .set_particle_kinematic_target(particle as usize, rest + Vector::X * 1.4);
+            }
+            run.world.step_with_events(&(), &collector);
+            check_state(&run.world).map_err(|e| format!("{label} at tick {tick}: {e}"))?;
+            if tear_rx.try_iter().next().is_some()
+                || !run
+                    .world
+                    .soft_bodies
+                    .iter()
+                    .map(|(handle, body)| (handle, body.num_particles()))
+                    .eq(pieces.iter().copied())
+            {
+                return Err(format!("{label}: topology changed at tick {tick}"));
+            }
+        }
+        for &(handle, _) in &pieces {
+            let a = &control.world.soft_bodies[handle];
+            let b = &kicked.world.soft_bodies[handle];
+            let max_delta = if handle == target {
+                &mut result.max_impulsed_particle_delta_z
+            } else {
+                &mut result.max_other_particle_delta_z
+            };
+            for (p, q) in a.particle_positions().zip(b.particle_positions()) {
+                let delta = (p.z - q.z).abs();
+                if !delta.is_finite() {
+                    return Err(format!("non-finite Z difference at tick {tick}"));
+                }
+                *max_delta = (*max_delta).max(delta);
+            }
+        }
+    }
+    Ok(result)
 }
