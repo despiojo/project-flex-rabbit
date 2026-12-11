@@ -302,6 +302,7 @@ impl From<ControllerInput> for ControllerSpec {
             wall_slide_speed: c.wall_slide_speed,
             wall_jump_speed_x: c.wall_jump_speed_x,
             heavy_mass_scale: c.heavy_mass_scale,
+            soft_body: None,
         }
     }
 }
@@ -315,6 +316,8 @@ struct ControlToolInput {
     squeeze: bool,
     #[serde(default)]
     heavy: bool,
+    #[serde(default)]
+    melt: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -597,7 +600,8 @@ fn control_properties_schema() -> Value {
         "move_x": { "type": "number", "minimum": -1, "maximum": 1, "description": "Held horizontal input." },
         "jump": { "type": "boolean", "description": "Held jump; fires on press edge, with controller coyote time and buffering if configured. Also wall-jumps while clinging with stick." },
         "squeeze": { "type": "boolean", "default": false, "description": "Held squeeze; shrinks the player only while the squeeze ability is granted, and expands back only when there is room." },
-        "heavy": { "type": "boolean", "default": false, "description": "Held heavy; multiplies the player's mass only while the heavy ability is granted." }
+        "heavy": { "type": "boolean", "default": false, "description": "Held heavy; multiplies the player's mass only while the heavy ability is granted." },
+        "melt": { "type": "boolean", "default": false, "description": "Held melt; turns the player's Rapier soft skin liquid when the scene uses appearance jelly; ignored otherwise." }
     })
 }
 
@@ -1524,6 +1528,7 @@ impl SimulationTools<'_> {
                 "input": {
                     "move_x": c.input.move_x, "jump": c.input.jump,
                     "squeeze": c.input.squeeze, "heavy": c.input.heavy,
+                    "melt": c.input.melt,
                 },
                 "grounded": c.grounded, "jumps": c.jumps,
                 "abilities": {
@@ -1531,6 +1536,14 @@ impl SimulationTools<'_> {
                     "heavy": c.abilities.heavy,
                 },
                 "squeezed": c.squeezed, "clinging": c.clinging, "heavy": c.heavy,
+                "liquid": c.liquid,
+            })),
+            "soft_body": self.sim.soft_body_state().map(|s| json!({
+                "liquid": s.liquid,
+                "particle_radius": s.spec.particle_radius,
+                "particles": s.particles.iter().map(|p| json!({
+                    "position": p.position, "home": p.home, "touching": p.touching,
+                })).collect::<Vec<_>>(),
             })),
             "floor": {
                 "pose": pose_json(&floor.pose),
@@ -1592,6 +1605,7 @@ impl SimulationTools<'_> {
                 jump: input.jump,
                 squeeze: input.squeeze,
                 heavy: input.heavy,
+                melt: input.melt,
             })
             .map_err(|e| physics_error(&e))
     }

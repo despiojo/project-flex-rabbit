@@ -12,6 +12,7 @@ pub struct HeldKeys {
     c: bool,
     shift: bool,
     x: bool,
+    f: bool,
 }
 
 impl HeldKeys {
@@ -26,6 +27,7 @@ impl HeldKeys {
             PhysicalKey::Code(KeyCode::KeyC) => &mut self.c,
             PhysicalKey::Code(KeyCode::ShiftLeft) => &mut self.shift,
             PhysicalKey::Code(KeyCode::KeyX) => &mut self.x,
+            PhysicalKey::Code(KeyCode::KeyF) => &mut self.f,
             _ => return false,
         };
         // Releases must reach gameplay even when the inspector consumes them.
@@ -47,6 +49,7 @@ impl HeldKeys {
             jump: self.space,
             squeeze: self.down || self.c,
             heavy: self.shift || self.x,
+            melt: self.f,
         }
     }
 }
@@ -75,6 +78,8 @@ mod tests {
         assert!(keys.control_input().jump);
         keys.update(PhysicalKey::Code(KeyCode::Space), false, true);
         assert!(!keys.control_input().jump);
+        keys.update(PhysicalKey::Code(KeyCode::KeyF), true, false);
+        assert!(keys.control_input().melt);
         keys.clear();
         assert_eq!(keys.control_input(), ControlInput::default());
     }

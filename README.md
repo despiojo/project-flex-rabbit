@@ -191,12 +191,41 @@ En sus niveles, A/D o flechas mueven, Espacio salta, Abajo/C mantiene
 `squeeze`, y Mayús izquierda/X mantiene `heavy`; `stick` permite deslizarse y
 saltar desde una pared al empujar hacia ella. R reinicia el nivel y Enter
 avanza después de ganar. El título indica nivel, resultado, tiempo, caídas y
-habilidades disponibles. Las rutas headless ganan en 342, 458 y 532 pasos;
+habilidades disponibles. Las rutas headless ganan en 342, 514 y 529 pasos;
 el nivel 3 necesita `heavy` y termina con la caja empujada hasta X=18,750 m.
+La campaña usa `appearance: "jelly"`: el jugador es la misma caja de
+gameplay rodeada por una **piel de 20 partículas Rapier**. Cada partícula
+está unida a su punto de reposo en la caja y a sus vecinas por juntas
+elásticas de Rapier, y choca con el suelo, plataformas y cajas. Al aterrizar,
+el suelo frena las partículas inferiores y la inercia aplasta y ensancha la
+piel, que rebota y se recupera; la malla verde se reconstruye cada fotograma
+con las posiciones físicas, sin escalas animadas. Mantén **F** para licuarla:
+las juntas de forma se sueltan, las partículas chocan entre sí con poca
+fricción y se extienden en un charco azul que fluye con A/D; al soltar F, se
+recompone. El título lo recuerda con «F: licuar».
 La implementación y los límites medidos están en
 [`crates/scene/README.md`](crates/scene/README.md).
 El ensayo aislado de muelles y sus límites están en
 [`crates/blob-experiment/README.md`](crates/blob-experiment/README.md).
+
+Para el laboratorio aislado anterior, con presión SPH en 2D e independiente
+de la campaña:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked --features physics-blob -- --physics-blob
+```
+
+Este laboratorio opt-in usa 19 partículas Rapier, muelles de distancia y
+contactos con el suelo a 240 Hz. A/D o flechas aplican fuerzas, Espacio aplica
+un impulso de salto con apoyo, F elimina los enlaces y activa presión y
+viscosidad SPH; R reconstruye la esponja. P pausa, N avanza un tick y B
+muestra u oculta los enlaces.
+La malla sigue las partículas: no hay escalas de aterrizaje ni correcciones
+manuales de poses. En fase líquida no hay control dirigido ni salto.
+Es un mundo aparte; la piel jugable de la campaña es `appearance: "jelly"`.
+Con `--physics-blob --record target\traces\physical-blob.png` ejecuta y graba
+un recorrido reproducible de caída, movimiento, salto y licuado; rechaza
+rutas existentes y no admite otros argumentos de escena, plugins o pipe.
 
 Con `--agent-pipe NAME` en la aplicación y en `flex-mcp`, `resources/read`
 expone `measurements://live/pacing` (snapshot F2 y último informe terminado,

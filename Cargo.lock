@@ -159,6 +159,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "blob-experiment"
+version = "0.1.0"
+dependencies = [
+ "rapier3d",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1818,6 +1825,7 @@ dependencies = [
 name = "project-flex-rabbit"
 version = "0.1.0"
 dependencies = [
+ "blob-experiment",
  "bytemuck",
  "flex-agent",
  "flex-model",

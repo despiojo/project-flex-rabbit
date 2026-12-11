@@ -3,6 +3,8 @@ mod camera;
 mod campaign;
 mod input;
 mod pacing;
+#[cfg(feature = "physics-blob")]
+mod physical_playground;
 mod render;
 mod scene;
 mod scene_file;
@@ -774,12 +776,19 @@ impl App {
         if let Err(error) = self.update_camera() {
             return self.fail(event_loop, error);
         }
-        let title = gameplay_title(
+        let mut title = gameplay_title(
             self.campaign.as_ref(),
             self.scene
                 .as_ref()
                 .and_then(PhysicalScene::gameplay_outcome),
         );
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(PhysicalScene::has_soft_body)
+        {
+            title.push_str(" | F: licuar");
+        }
         if title != self.window_title
             && let Some(window) = &self.window
         {
@@ -1409,6 +1418,13 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "physics-blob")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--physics-blob")
+    {
+        return physical_playground::run();
+    }
     let options = scene_file::Options::parse(std::env::args_os().skip(1))?;
     let agent_pipe_name = options.agent_pipe;
     let start_tools = options.tools;

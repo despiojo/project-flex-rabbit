@@ -72,7 +72,7 @@
         "wall_slide_speed": { "type": "number", "minimum": 0, "default": 1, "description": "Maximum downward speed in m/s while clinging to a wall." },
         "wall_jump_speed_x": { "type": "number", "minimum": 0, "default": 4, "description": "Horizontal speed in m/s away from the wall given by a wall jump." },
         "heavy_mass_scale": { "type": "number", "minimum": 1, "maximum": 20, "default": 4, "description": "Mass multiplier while heavy is held." },
-        "appearance": { "type": "string", "enum": ["box", "blob"], "default": "box", "description": "Render-only player appearance; physics always uses the same box collider." },
+        "appearance": { "type": "string", "enum": ["box", "blob", "sponge", "jelly"], "default": "box", "description": "Player appearance. box, blob and sponge are render-only. jelly adds a Rapier soft skin of particles around the same box collider; it deforms through contacts and turns liquid while melt is held." },
         "start_abilities": {
           "type": "array",
           "uniqueItems": true,

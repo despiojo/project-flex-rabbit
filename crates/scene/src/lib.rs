@@ -179,6 +179,9 @@ pub enum Appearance {
     #[default]
     Box,
     Blob,
+    Sponge,
+    /// Rapier soft skin around the player's box; the collider is unchanged.
+    Jelly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1665,6 +1668,16 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
                 }
             },
         }?;
+        let soft_body =
+            (player.appearance == Appearance::Jelly).then(flex_physics::SoftBodySpec::default);
+        if let (Some(soft), Some(core)) = (soft_body, boxes.get(body.index())) {
+            e.check(
+                core.mesh.is_none()
+                    && soft.particle_radius < core.half_extents[0].min(core.half_extents[1]),
+                "/player/appearance",
+                "jelly requires a box player wider and taller than 0.12 m",
+            );
+        }
         Some(ControllerSpec {
             body,
             max_speed: player.max_speed,
@@ -1681,6 +1694,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             wall_slide_speed: player.wall_slide_speed,
             wall_jump_speed_x: player.wall_jump_speed_x,
             heavy_mass_scale: player.heavy_mass_scale,
+            soft_body,
         })
     });
     let camera = file.camera.map(|camera| {

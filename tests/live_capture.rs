@@ -110,6 +110,239 @@ fn decode_png(png: &[u8]) -> (u32, u32, Vec<u8>) {
 
 #[test]
 #[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn sponge_changes_paused_vulkan_pixels_without_changing_physics() {
+    let pipe = format!("flex-sponge-test-{}", std::process::id());
+    let _app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))
+        .args(["--agent-pipe", &pipe, "--start-paused"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "aplicación live no disponible");
+        thread::sleep(Duration::from_millis(100));
+    }
+    let call = |tool: &str, arguments: Value| {
+        let result = request(&pipe, tool, arguments).unwrap();
+        assert!(error_code(&result).is_none(), "{tool}: {result}");
+        result
+    };
+    let capture = || {
+        let result = call("frame_capture", json!({"max_side": 256}));
+        decode_png(&base64_decode(
+            result["content"][0]["data"].as_str().unwrap(),
+        ))
+    };
+    let run = |appearance| {
+        call(
+            "sim_load_scene",
+            json!({"scene": {
+                "format": "flex-scene", "version": 1,
+                "bodies": [{"id": "player", "center": [0.0, 0.5, 0.0]}],
+                "player": {"body": "player", "appearance": appearance, "start_abilities": ["squeeze"]}
+            }}),
+        );
+        call("sim_step", json!({"steps": 30}));
+        let before = capture();
+        call(
+            "sim_control",
+            json!({"move_x": 0.0, "jump": false, "squeeze": true}),
+        );
+        call("sim_step", json!({"steps": 20}));
+        let state = call("sim_state", json!({}));
+        let after = capture();
+        assert_eq!(call("sim_state", json!({})), state);
+        (state, before, after)
+    };
+    let (box_state, _, rigid) = run("box");
+    let (sponge_state, rest, squeezed) = run("sponge");
+    assert_eq!(
+        text(&box_state, 0)["boxes"],
+        text(&sponge_state, 0)["boxes"]
+    );
+    assert_eq!(
+        text(&box_state, 0)["controller"],
+        text(&sponge_state, 0)["controller"]
+    );
+    let purple_height = |image: &(u32, u32, Vec<u8>)| {
+        image
+            .2
+            .chunks_exact(image.0 as usize * 4)
+            .filter(|row| {
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|&[r, g, b, _]| r > g.saturating_add(12) && b > r.saturating_add(12))
+            })
+            .count()
+    };
+    let (rest, squeezed) = (purple_height(&rest), purple_height(&squeezed));
+    assert_eq!(purple_height(&rigid), 0);
+    assert!(
+        squeezed > 0 && squeezed + 3 < rest,
+        "rest={rest}, squeezed={squeezed}"
+    );
+    println!("filas lila: reposo={rest}, squeeze={squeezed}");
+    if let Ok(path) = std::env::var("FLEX_SPONGE_RECORD") {
+        call(
+            "frame_record",
+            json!({"action": "start", "path": path, "every_steps": 2, "max_side": 640}),
+        );
+        for (ticks, jump, squeeze) in [
+            (30, false, false),
+            (18, true, false),
+            (60, false, false),
+            (24, false, true),
+        ] {
+            call(
+                "sim_control",
+                json!({"move_x": 0.0, "jump": jump, "squeeze": squeeze}),
+            );
+            call("sim_step", json!({"steps": ticks}));
+            let state = text(&call("sim_state", json!({})), 0);
+            assert_eq!(state["controller"]["jumps"], json!(u64::from(ticks != 30)));
+            assert_eq!(state["controller"]["grounded"], json!(!jump), "{state}");
+        }
+        call("frame_record", json!({"action": "stop"}));
+    }
+}
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn jelly_skin_lands_and_melts_in_vulkan_from_rapier_particles() {
+    let pipe = format!("flex-jelly-test-{}", std::process::id());
+    let _app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))
+        .args(["--agent-pipe", &pipe, "--start-paused"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "aplicación live no disponible");
+        thread::sleep(Duration::from_millis(100));
+    }
+    let call = |tool: &str, arguments: Value| {
+        let result = request(&pipe, tool, arguments).unwrap();
+        assert!(error_code(&result).is_none(), "{tool}: {result}");
+        result
+    };
+    let advance = |mut ticks: u32| {
+        while ticks > 0 {
+            let chunk = ticks.min(60);
+            call("sim_step", json!({"steps": chunk}));
+            ticks -= chunk;
+        }
+    };
+    let capture = || {
+        let result = call("frame_capture", json!({"max_side": 256}));
+        decode_png(&base64_decode(
+            result["content"][0]["data"].as_str().unwrap(),
+        ))
+    };
+    // Filas y columnas con píxeles del color de la piel (verde o azul).
+    let extent = |image: &(u32, u32, Vec<u8>), liquid: bool| {
+        let width = image.0 as usize;
+        let skin = |&[r, g, b, _]: &[u8; 4]| {
+            if liquid {
+                b > g.saturating_add(20) && b > r.saturating_add(60)
+            } else {
+                g > r.saturating_add(40) && g > b.saturating_add(20)
+            }
+        };
+        let rows = image
+            .2
+            .chunks_exact(width * 4)
+            .filter(|row| row.as_chunks::<4>().0.iter().any(skin))
+            .count();
+        let columns = (0..width)
+            .filter(|&x| {
+                image
+                    .2
+                    .chunks_exact(width * 4)
+                    .any(|row| skin(&row[x * 4..x * 4 + 4].try_into().unwrap()))
+            })
+            .count();
+        (rows, columns)
+    };
+    let load = |appearance: &str| {
+        call(
+            "sim_load_scene",
+            json!({"scene": {
+                "format": "flex-scene", "version": 1,
+                "bodies": [{"id": "player", "center": [0.0, 2.5, 0.0],
+                    "shape": {"type": "box", "half_extents": [0.3, 0.5, 0.3]}, "ccd": true}],
+                "player": {"body": "player", "appearance": appearance},
+                "camera": {"follow": true, "bounds_x": [-20.0, 20.0], "dead_zone_x": 0.5}
+            }}),
+        );
+    };
+    load("box");
+    advance(120);
+    assert_eq!(extent(&capture(), false).0, 0);
+    load("jelly");
+    advance(36);
+    let mut squash = usize::MAX;
+    for _ in 0..14 {
+        advance(1);
+        squash = squash.min(extent(&capture(), false).0);
+    }
+    advance(120);
+    let rest = extent(&capture(), false);
+    let state = text(&call("sim_state", json!({})), 0);
+    let touching = state["soft_body"]["particles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["touching"] == true)
+        .count();
+    assert!(touching >= 3, "{state}");
+    call(
+        "sim_control",
+        json!({"move_x": 0.0, "jump": false, "melt": true}),
+    );
+    advance(150);
+    let state = text(&call("sim_state", json!({})), 0);
+    assert_eq!(state["controller"]["liquid"], true);
+    let puddle = extent(&capture(), true);
+    println!(
+        "piel: reposo filas={} columnas={}, aplastada filas={squash}, charco filas={} columnas={}",
+        rest.0, rest.1, puddle.0, puddle.1
+    );
+    assert!(
+        rest.0 > 0 && squash + 3 < rest.0,
+        "rest={rest:?} squash={squash}"
+    );
+    assert!(
+        puddle.0 * 2 < rest.0 && puddle.1 > rest.1 + 5,
+        "{puddle:?} {rest:?}"
+    );
+    if let Ok(path) = std::env::var("FLEX_JELLY_RECORD") {
+        load("jelly");
+        call(
+            "frame_record",
+            json!({"action": "start", "path": path, "every_steps": 2, "max_side": 640}),
+        );
+        for (ticks, move_x, jump, melt) in [
+            (90, 0.0, false, false),
+            (45, 1.0, false, false),
+            (40, 1.0, true, false),
+            (50, 0.0, false, false),
+            (100, 0.0, false, true),
+            (50, -1.0, false, true),
+            (80, 0.0, false, false),
+        ] {
+            call(
+                "sim_control",
+                json!({"move_x": move_x, "jump": jump, "melt": melt}),
+            );
+            advance(ticks);
+        }
+        call("frame_record", json!({"action": "stop"}));
+    }
+}
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
 fn live_plugin_is_opt_in_and_runs_during_recorded_steps() {
     let dir = tempfile::tempdir().unwrap();
     for enabled in [false, true] {

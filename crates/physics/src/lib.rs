@@ -9,6 +9,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod soft_body;
+pub use soft_body::{
+    MAX_SOFT_PARTICLES, MIN_SOFT_PARTICLES, SoftBodySpec, SoftBodyState, SoftParticleState,
+};
+use soft_body::{SoftBodyRuntime, valid_soft_body};
+
 /// Process-unique identity of each `Simulation`, preserved across `reset`.
 static NEXT_SIMULATION_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -250,6 +256,8 @@ pub struct ControllerSpec {
     pub wall_jump_speed_x: f32,
     /// Mass multiplier while `heavy` is active, in `1.0..=20.0`.
     pub heavy_mass_scale: f32,
+    /// Optional Rapier skin of particles around the controlled cuboid.
+    pub soft_body: Option<SoftBodySpec>,
 }
 
 impl Default for ControllerSpec {
@@ -270,6 +278,7 @@ impl Default for ControllerSpec {
             wall_slide_speed: 1.0,
             wall_jump_speed_x: 4.0,
             heavy_mass_scale: 4.0,
+            soft_body: None,
         }
     }
 }
@@ -285,6 +294,8 @@ pub struct ControlInput {
     pub squeeze: bool,
     /// Held state; multiplies the player's mass while `heavy` is granted.
     pub heavy: bool,
+    /// Held state; turns the soft skin liquid when the controller has one.
+    pub melt: bool,
 }
 
 /// Abilities granted to the controlled player. They change physics only
@@ -315,6 +326,8 @@ pub struct ControllerState {
     pub clinging: bool,
     /// The heavy mass is currently applied.
     pub heavy: bool,
+    /// The soft skin is liquid (only with `ControllerSpec::soft_body`).
+    pub liquid: bool,
 }
 
 /// Maximum contact separation (m) still accepted as ground support; filters
@@ -600,6 +613,7 @@ pub struct Simulation {
     platforms: Vec<(RigidBodyHandle, ColliderHandle, [f32; 3])>,
     static_meshes: Vec<(RigidBodyHandle, ColliderHandle, Arc<MeshShape>)>,
     controller: Option<ControllerRuntime>,
+    soft_body: Option<SoftBodyRuntime>,
     steps: u64,
     simulated_seconds: f64,
     timestep_seconds: f64,
@@ -667,8 +681,8 @@ fn valid_static_mesh(m: &StaticMeshSpec) -> bool {
         && (0.0..=1.0).contains(&m.restitution)
 }
 
-fn valid_controller(c: &ControllerSpec, boxes: usize) -> bool {
-    c.body.0 < boxes
+fn valid_controller(c: &ControllerSpec, boxes: &[BoxSpec]) -> bool {
+    c.body.0 < boxes.len()
         && [
             c.max_speed,
             c.acceleration,
@@ -688,6 +702,9 @@ fn valid_controller(c: &ControllerSpec, boxes: usize) -> bool {
             .iter()
             .all(|x| x.is_finite() && *x >= 0.0)
         && (1.0..=20.0).contains(&c.heavy_mass_scale)
+        && c.soft_body.as_ref().is_none_or(|s| {
+            boxes[c.body.0].mesh.is_none() && valid_soft_body(s, boxes[c.body.0].half_extents)
+        })
 }
 
 impl Simulation {
@@ -711,7 +728,7 @@ impl Simulation {
             || !scenario
                 .controller
                 .as_ref()
-                .is_none_or(|c| valid_controller(c, scenario.boxes.len()))
+                .is_none_or(|c| valid_controller(c, &scenario.boxes))
         {
             return Err(PhysicsError::InvalidConfiguration);
         }
@@ -766,6 +783,7 @@ impl Simulation {
             platforms,
             static_meshes,
             controller: None,
+            soft_body: None,
             floor_half_extents: scenario.floor_half_extents,
             scenario,
             articulation: Articulation::default(),
@@ -809,6 +827,16 @@ impl Simulation {
                 clinging: false,
                 heavy: false,
             });
+            if let Some(soft) = spec.soft_body {
+                let entry = &sim.boxes[spec.body.0];
+                sim.soft_body = Some(SoftBodyRuntime::build(
+                    &mut sim.world,
+                    soft,
+                    entry.body,
+                    entry.collider,
+                    entry.half_extents,
+                ));
+            }
         }
         Ok(sim)
     }
@@ -858,6 +886,7 @@ impl Simulation {
             squeezed: c.squeezed,
             clinging: c.clinging,
             heavy: c.heavy,
+            liquid: self.soft_body.as_ref().is_some_and(|s| s.is_liquid()),
         })
     }
 
@@ -964,7 +993,9 @@ impl Simulation {
                 (full[1] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
                 (full[2] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
             ));
-            let filter = QueryFilter::default().exclude_rigid_body(entry.body);
+            let filter = QueryFilter::default()
+                .exclude_rigid_body(entry.body)
+                .groups(soft_body::without_particles());
             if self
                 .world
                 .intersect_shape(position, &probe, filter)
@@ -1653,6 +1684,7 @@ impl Simulation {
             })
             .collect();
         self.apply_controller();
+        self.update_soft_body();
         self.world.step();
         self.steps += 1;
         self.simulated_seconds += self.timestep_seconds;

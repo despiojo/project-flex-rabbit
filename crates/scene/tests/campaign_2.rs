@@ -60,6 +60,7 @@ fn run_scene(mut scene: Scene, missing: Option<AbilityName>, idle: bool) -> Rout
                 jump,
                 squeeze: !idle,
                 heavy: !idle,
+                melt: false,
             })
             .unwrap();
         simulation.advance_steps(1).unwrap();

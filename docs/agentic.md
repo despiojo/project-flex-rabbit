@@ -112,6 +112,31 @@ barre recogidas, meta y caída entre observaciones.
 - [x] Documentación española de habilidades, apariencia, cámara, recogidas,
   campaña y comandos MCP actualizada; ambos planes mantienen el estado
   pendiente de aceptación visual.
+- [x] Banco visual opt-in de aterrizaje: Euler alcanza el límite 102 veces;
+  la esponja analítica rebota un 4,06 % y se asienta en 11 pasos. Hay un
+  APNG fuera del motor y una traza; no cambia el personaje jugable.
+- [x] El perfil `sponge` del banco se integró como apariencia opcional
+  de la segunda campaña. Se corrigió el dibujo del blob en escenas sin
+  mallas iluminadas. En Vulkan se verificaron salto, aterrizaje y
+  `squeeze`; la aceptación de la campaña por teclado sigue pendiente.
+- [x] Laboratorio opt-in `--features physics-blob -- --physics-blob`:
+  deformación por muelles y contactos Rapier de 19 partículas a 240 Hz,
+  movimiento por fuerzas, salto por impulso y transición a SPH 2D retirando
+  enlaces sin cambiar poses o velocidades. La penetración máxima del ensayo
+  caída/reposo/licuado es 2,230 mm y la deriva Z es nula. Cinco pruebas nuevas
+  cubren contacto frente a caída libre, control, continuidad, repetición y
+  momento lineal. Hay un APNG Vulkan real de 301 fotogramas en el
+  [álbum](album/README.md); no es la apariencia `sponge` ni reemplaza todavía
+  al jugador rígido de la campaña. Método y límites en el README del
+  experimento; la aceptación humana por teclado sigue pendiente.
+- [x] Piel Rapier jugable (`appearance: "jelly"`, `ControllerSpec::soft_body`):
+  20 partículas con juntas hacia el núcleo y entre vecinas rodean la caja del
+  jugador de la segunda campaña. Al caer desde 2,5 m la piel se aplasta un
+  25 % por contacto con el suelo y recupera la forma; con F (o `melt` en
+  `sim_control`) se licúa en un charco de 1,125×0,239 m que sigue al núcleo y
+  se recompone con 12,5 mm de error. Las rutas ganan en 342/514/529 pasos.
+  Prueba Vulkan y APNG de 228 fotogramas en el [álbum](album/README.md);
+  medidas en `crates\scene\README.md`. Falta la aceptación por teclado.
 - [ ] Completar TASK-023 con juego real por teclado en Vulkan, pérdidas
   deliberadas y aceptación visual del blob y la cámara; no se ha realizado
   esta sesión de aceptación.

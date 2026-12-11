@@ -574,6 +574,7 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
             wall_slide_speed: 0.5,
             wall_jump_speed_x: 3.0,
             heavy_mass_scale: 6.0,
+            soft_body: None,
         })
     );
     let expected = Abilities {
@@ -881,7 +882,7 @@ fn pickups_are_validated_latched_and_reset_without_mutating_physics() {
 
 #[test]
 fn blob_appearance_and_camera_follow_are_optional_validated_scene_settings() {
-    let document = scene(json!({
+    let mut document = scene(json!({
         "bodies": [{"id": "player"}],
         "player": {"body": "player", "appearance": "blob"},
         "camera": {"follow": true, "bounds_x": [-10, 30]}
@@ -896,6 +897,12 @@ fn blob_appearance_and_camera_follow_are_optional_validated_scene_settings() {
             bounds_x: [-10.0, 30.0],
             dead_zone_x: 1.5,
         })
+    );
+    document["player"]["appearance"] = json!("sponge");
+    assert!(schema_accepts(&document));
+    assert_eq!(
+        parse(document.to_string().as_bytes()).unwrap().appearance(),
+        Appearance::Sponge
     );
 
     let default = parse(

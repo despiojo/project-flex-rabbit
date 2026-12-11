@@ -193,9 +193,17 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   lista sin repetir de `squeeze`, `stick` y `heavy` que `Scene::build`
   concede al cargar la escena sola. Ver
   [habilidades del jugador](#habilidades-del-jugador-2026-12-01).
-- `player.appearance` admite `box` (predeterminado) o `blob`. El blob es una
-  malla cerrada generada proceduralmente y deformada solo para render; el
-  cuerpo rígido del jugador conserva la autoridad de colisiones y gameplay.
+- `player.appearance` admite `box` (predeterminado), `blob`, `sponge` o
+  `jelly`. `sponge` usa una superelipse tridimensional y un muelle visual de 5 Hz:
+  se estira en el aire, rebota al aterrizar y mantiene el pie anclado en
+  reposo. Al encogerse, la malla queda dentro de las semiextensiones del
+  collider actual incluso entre pasos. `blob` conserva la apariencia
+  anterior. Ambas mallas son solo de render: el cuerpo rígido del jugador
+  conserva la autoridad de colisiones y gameplay.
+  `jelly` sí es física: añade `ControllerSpec::soft_body` y Rapier simula una
+  piel de partículas alrededor de la misma caja (ver
+  [piel Rapier](#piel-rapier-jelly--2026-12-11)). Requiere un jugador caja con
+  semiextensiones X e Y mayores que 0,06 m.
 - `camera` es opcional: `{ "follow": true, "bounds_x": [min, max],
   "dead_zone_x": 1.5 }`. Los límites deben ser finitos y crecientes; la zona
   muerta está entre 0 y 4 m. El seguimiento horizontal usa la pose interpolada
@@ -432,11 +440,32 @@ Límites medidos:
 
 `schemas\examples\campaign-2\campaign.json` es una campaña opt-in de tres
 niveles. Cada escena usa `swept_bounds`, cámara horizontal con límites y
-`appearance: "blob"`; no se añade a la galería ni sustituye la campaña
+`appearance: "jelly"` (antes `"sponge"`; ver la sección siguiente); no se añade a la galería ni sustituye la campaña
 existente. Ejecuta la campaña con `--campaign
 schemas\examples\campaign-2\campaign.json`. Las rutas de prueba usan controles
 fijos, verifican estados finitos y que una partida idle o sin la habilidad
 requerida no gane en 900 pasos.
+
+La ruta de la pared también se reprodujo en `PhysicalScene`, con caja y
+esponja en paralelo (la prueba sustituye `jelly` por `sponge` y `box`): ambas ganaron en el paso 458 con los mismos estados
+físicos en cada paso. En una escena Vulkan separada, `frame_capture` a
+256 píxeles de lado máximo contó 32 filas con píxeles lila en reposo y
+15 con `squeeze`, sin diferencias físicas respecto a la caja. La captura
+guiada verifica un salto, su fase aérea, el aterrizaje y la compresión.
+Windows 11 Pro 10.0.26300, RTX 4090, NVIDIA 621.47, debug MSVC 1.99.1;
+base `a8cf69c` más cambios locales. No equivale a jugar la campaña por
+teclado ni mide rendimiento.
+
+```powershell
+New-Item -ItemType Directory -Force target\traces
+$env:FLEX_SPONGE_RECORD = 'target\traces\sponge-vulkan-nuevo.png'
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture sponge_changes_paused_vulkan_pixels_without_changing_physics -- --ignored --nocapture
+ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=codec_name,width,height,nb_read_frames $env:FLEX_SPONGE_RECORD
+```
+
+La grabación no sobrescribe: elige un nombre nuevo. Se toman 67 fotogramas
+a 640×360, uno cada dos pasos de física. La prueba funciona también sin
+`FLEX_SPONGE_RECORD`, sin guardar archivos.
 
 Comando comprobado: `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
 --manifest-path crates\scene\Cargo.toml --test campaign_2 -- --nocapture`.
@@ -459,6 +488,74 @@ resulte divertido. La cámara y el blob tienen pruebas de lógica/unidad, pero
 la apariencia, las animaciones de habilidades, el teclado y los límites
 visuales de cámara no se han aceptado en una sesión Vulkan. El APNG guionizado
 de esta campaña sigue pendiente.
+
+La tabla anterior es de la apariencia `sponge` (física idéntica a la caja).
+Con `jelly`, la piel aplica fuerzas reales al núcleo y las mismas rutas ganan
+en los pasos **342, 514 y 529** (nivel 2: 6 saltos; nivel 3: caja en
+X=18,750 m). Las rutas idle y sin habilidad siguen sin ganar.
+
+### Piel Rapier (`jelly`) — 2026-12-11
+
+`appearance: "jelly"` activa `ControllerSpec::soft_body`
+(`flex_physics::SoftBodySpec`, módulo `crates\physics\src\soft_body.rs`).
+La caja del jugador conserva su collider, el controlador, `grounded`,
+`squeeze`, `stick` y `heavy`. Alrededor, Rapier simula 20 bolas dinámicas
+(radio 0,06 m, 5 g, Z y rotaciones bloqueadas, CCD):
+
+- Cada bola está unida al núcleo por una junta genérica con motores X/Y
+  `ForceBased` (4 N/m, 0,03 N·s/m) hacia un punto de una superelipse dentro
+  de la caja, y a su vecina por un `SpringJoint` (1,5 N/m). Con `squeeze`, los
+  anclajes se escalan a las semiextensiones actuales.
+- Las bolas chocan con suelo, plataformas, mallas y otras cajas, pero no con
+  el núcleo ni entre sí (grupo de colisión 32). La sonda de expansión de
+  `squeeze` ignora ese grupo.
+- **Líquido**: mientras `ControlInput::melt` está activo (tecla F,
+  `melt` en `sim_control`), los anclajes pasan al pie de la caja con
+  0,015 N/m, se anulan los muelles vecinos, las bolas chocan entre sí con
+  fricción 0,02 y, si hay entrada horizontal, cada una recibe una fuerza Rapier
+  hacia la velocidad objetivo del controlador. Al soltar, todo vuelve.
+- `Simulation::soft_body_state()` y `sim_state.soft_body` exponen posiciones,
+  posiciones previas, velocidades, puntos de reposo y contacto por partícula.
+  `PhysicalScene::poses` construye la malla desde esas posiciones
+  interpoladas: contorno inflado en elástico y una gota por partícula en
+  líquido. El render no escribe en la física.
+
+Medidas (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+--manifest-path crates\physics\Cargo.toml --test soft_body -- --nocapture`,
+60 Hz, iteraciones de solver por defecto, núcleo 0,6×1,0 m):
+
+| Ensayo | Resultado |
+|---|---|
+| Caída desde Y=2,5 m | Primer contacto en el paso 39; altura de la piel 1,000 → 0,753 m (−25 %) en los 30 pasos siguientes; 0,988 m a los 240 pasos |
+| Contacto con el suelo | Penetración máxima de partículas 5,42 mm; 3 partículas apoyadas en reposo; `grounded` sigue activo |
+| Licuado 150 pasos | 0,600×0,988 m → charco 1,125×0,239 m; penetración 0,15 mm |
+| Líquido con `move_x=1` 60 pasos | Núcleo +4,649 m; centroide del charco a 0,013 m del núcleo |
+| Recomposición 120 pasos | 0,600×0,988 m; error máximo respecto al reposo 12,5 mm |
+| Túnel con `squeeze` (techo a 0,96 m) | Cruza hasta X=11,99 m; partícula más alta 0,52 m; vuelve a expandirse |
+| Repetición y `reset` | Trazas idénticas en dos simulaciones y tras `reset` |
+
+Vulkan (`jelly_skin_lands_and_melts_in_vulkan_from_rapier_particles`,
+`frame_capture` a 256 px): 36 filas verdes en reposo, 27 en el aplastamiento
+tras aterrizar y 13 filas azules con 44 columnas en el charco (22 en
+reposo); la caja sin piel no pinta verde. Con `FLEX_JELLY_RECORD` graba 228
+fotogramas a 640×360: caída, carrera, salto, licuado, flujo y recomposición
+([álbum](../../docs/album/README.md)).
+
+```powershell
+New-Item -ItemType Directory -Force target\traces
+$env:FLEX_JELLY_RECORD = 'target\traces\jelly-nuevo.png'
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --test live_capture jelly_skin_lands_and_melts_in_vulkan_from_rapier_particles -- --ignored --nocapture
+```
+
+Windows 11 Pro 10.0.26300, RTX 4090, NVIDIA 621.47, debug MSVC 1.99.1; base
+`a8cf69c` más cambios locales; Rapier `3406750a` con el parche del fork.
+
+Límites: la piel es una capa 2D en el plano XY (la profundidad Z del render
+es un inflado visual); el líquido es un conjunto de bolas con cohesión, no
+SPH ni un fluido general; la caja sigue decidiendo gameplay y las partículas
+que queden atrapadas tras una pared solo vuelven por sus juntas. Las masas son
+pequeñas pero no nulas: la piel cambia la trayectoria del núcleo (véanse los
+pasos de victoria). No se ha aceptado por teclado ni medido rendimiento.
 
 ### Nivel jugable: medidas headless — 2026-11-29
 

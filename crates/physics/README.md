@@ -126,6 +126,20 @@ medidos al empujar una caja están en
 No se han medido rampas, otros pasos de simulación ni cargas apiladas durante
 la transición de masa.
 
+## Piel blanda opt-in
+
+`ControllerSpec::soft_body: Option<SoftBodySpec>` (por defecto `None`) rodea
+la caja controlada con un anillo de bolas dinámicas de Rapier unidas a puntos
+de reposo de la caja (motores de junta `ForceBased` en X/Y) y a sus vecinas
+(`SpringJoint`). Chocan con el mundo pero no con el núcleo ni entre sí; la
+sonda de expansión de `squeeze` las ignora y los anclajes siguen al tamaño
+actual. `ControlInput::melt` las vuelve líquidas: anclaje débil al pie, sin
+muelles vecinos, colisiones entre partículas, poca fricción y fuerza hacia la
+velocidad objetivo cuando hay `move_x`. `Simulation::soft_body_state()` y
+`ControllerState::liquid` exponen el estado; `reset` reconstruye la piel. Sin
+`soft_body`, `melt` no hace nada y la regresión bit a bit no cambia. Medidas y
+límites en [`crates/scene/README.md`](../scene/README.md#piel-rapier-jelly--2026-12-11).
+
 ## Articulaciones
 
 `add_joint` crea un *impulse joint* de Rapier entre dos extremos distintos
