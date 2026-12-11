@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/despiojo/project-flex-rabbit/schemas/scene.schema.json",
   "title": "flex-scene v1",
-  "description": "Declarative initial scene for flex-physics: world parameters, static floor, platforms and triangle meshes, dynamic boxes or convex meshes, impulse joints and optional player/gameplay rules. Units are metres, kilograms, seconds and radians. The flex-scene parser additionally rejects duplicate ids, unknown player or joint bodies, self-referencing joints, revolute axes shorter than 1e-6, numbers that overflow f32, out-of-range triangle indices, flat dynamic meshes, unsafe model paths and files over 1 MiB.",
+  "description": "Declarative initial scene for flex-physics: world parameters, static floor, platforms and triangle meshes, dynamic boxes or convex meshes, impulse joints, player/gameplay rules and optional render-only appearance/camera settings. Units are metres, kilograms, seconds and radians. The flex-scene parser additionally rejects duplicate ids, unknown player or joint bodies, self-referencing joints, revolute axes shorter than 1e-6, numbers that overflow f32, out-of-range triangle indices, flat dynamic meshes, unsafe model paths and files over 1 MiB.",
   "type": "object",
   "required": ["format", "version"],
   "additionalProperties": false,
@@ -21,6 +21,7 @@
       }
     },
     "lighting": { "$ref": "#/$defs/lighting" },
+    "camera": { "$ref": "#/$defs/camera" },
     "floor": {
       "type": "object",
       "description": "Static floor whose top surface stays at Y=0.",
@@ -71,6 +72,7 @@
         "wall_slide_speed": { "type": "number", "minimum": 0, "default": 1, "description": "Maximum downward speed in m/s while clinging to a wall." },
         "wall_jump_speed_x": { "type": "number", "minimum": 0, "default": 4, "description": "Horizontal speed in m/s away from the wall given by a wall jump." },
         "heavy_mass_scale": { "type": "number", "minimum": 1, "maximum": 20, "default": 4, "description": "Mass multiplier while heavy is held." },
+        "appearance": { "type": "string", "enum": ["box", "blob"], "default": "box", "description": "Render-only player appearance; physics always uses the same box collider." },
         "start_abilities": {
           "type": "array",
           "uniqueItems": true,
@@ -101,6 +103,13 @@
           "enum": ["center", "swept_bounds"],
           "default": "center",
           "description": "How gameplay triggers are detected; swept_bounds tests the player's current bounds along its segment between observations."
+        },
+        "pickups": {
+          "type": "array",
+          "maxItems": 16,
+          "default": [],
+          "items": { "$ref": "#/$defs/pickup" },
+          "description": "Gameplay-side ability triggers, checked before the goal; collection is latched until reset."
         }
       }
     },
@@ -114,6 +123,33 @@
   },
   "dependentRequired": { "gameplay": ["player"] },
   "$defs": {
+    "camera": {
+      "type": "object",
+      "required": ["follow", "bounds_x"],
+      "additionalProperties": false,
+      "properties": {
+        "follow": { "type": "boolean" },
+        "bounds_x": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "type": "number" },
+          "description": "Horizontal level bounds [minimum, maximum]; maximum must be greater than minimum."
+        },
+        "dead_zone_x": { "type": "number", "minimum": 0, "maximum": 4, "default": 1.5 }
+      }
+    },
+    "pickup": {
+      "type": "object",
+      "required": ["id", "ability", "center", "half_extents"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ability": { "enum": ["squeeze", "stick", "heavy"] },
+        "center": { "$ref": "#/$defs/vec3" },
+        "half_extents": { "$ref": "#/$defs/positiveVec3" }
+      }
+    },
     "lighting": {
       "type": "object",
       "description": "Optional render-only directional key and constant ambient fill; omitted preserves legacy diagnostic rendering.",

@@ -1,4 +1,5 @@
 use std::{
+    cell::{Cell, RefCell},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -15,6 +16,7 @@ use flex_tools::{
 use glam::{Quat, Vec3};
 
 use crate::{
+    blob::BlobVisual,
     pacing::PhysicsSample,
     render::{BoxPose, DebugLine},
 };
@@ -43,7 +45,9 @@ pub struct PhysicalScene {
     rendering_seconds: Option<f64>,
     active_scene_example: Option<String>,
     active_scene_document: Option<flex_scene::Scene>,
+    gameplay_state: Option<flex_scene::GameplayState>,
     gameplay_outcome: Option<flex_scene::Outcome>,
+    blob_visual: Option<BlobVisual>,
     scene_error_report: Option<String>,
     declarative_floor: bool,
     /// Opt-in `--trace` replay drawn on top of the world; never touches physics.
@@ -90,7 +94,9 @@ impl PhysicalScene {
             rendering_seconds: None,
             active_scene_example: None,
             active_scene_document: None,
+            gameplay_state: None,
             gameplay_outcome: None,
+            blob_visual: None,
             scene_error_report: None,
             declarative_floor: false,
             trace: None,
@@ -195,22 +201,81 @@ impl PhysicalScene {
         self.active_scene_document.as_ref()?.lighting()
     }
 
+    pub fn camera_config(&self) -> Option<flex_scene::CameraConfig> {
+        self.active_scene_document.as_ref()?.camera()
+    }
+
+    pub fn player_position_x(&self) -> Result<Option<f32>, String> {
+        let Some(controller) = self.simulation.controller_state() else {
+            return Ok(None);
+        };
+        let state = self
+            .simulation
+            .box_state(controller.spec.body)
+            .map_err(|error| format!("No se pudo leer la pose del jugador: {error:?}"))?;
+        let pose = state
+            .previous_pose
+            .interpolate(state.pose, self.alpha)
+            .ok_or("Pose interpolada del jugador inválida")?;
+        Ok(Some(pose.translation[0]))
+    }
+
     pub fn gameplay_outcome(&self) -> Option<flex_scene::Outcome> {
         self.active_scene_document.as_ref()?.gameplay()?;
         self.gameplay_outcome
     }
 
-    fn update_gameplay(&mut self) {
+    pub fn abilities(&self) -> Option<flex_physics::Abilities> {
+        self.simulation.abilities()
+    }
+
+    fn step_blob_visual(
+        visual: &mut Option<BlobVisual>,
+        simulation: &Simulation,
+    ) -> Result<(), String> {
+        let Some(visual) = visual else {
+            return Ok(());
+        };
+        let controller = simulation
+            .controller_state()
+            .ok_or("El blob requiere un jugador controlado")?;
+        let state = simulation
+            .box_state(controller.spec.body)
+            .map_err(|error| format!("No se pudo leer el estado del blob: {error:?}"))?;
+        visual.step(state, controller, simulation.timestep_seconds() as f32);
+        Ok(())
+    }
+
+    fn update_gameplay(&mut self) -> Result<(), String> {
+        Self::step_blob_visual(&mut self.blob_visual, &self.simulation)?;
         if self.gameplay_outcome != Some(flex_scene::Outcome::Playing) {
-            return;
+            return Ok(());
         }
-        if let Some(gameplay) = self
+        let Some(gameplay) = self
             .active_scene_document
             .as_ref()
             .and_then(flex_scene::Scene::gameplay)
-        {
-            self.gameplay_outcome = Some(gameplay.evaluate(&self.simulation));
+        else {
+            return Ok(());
+        };
+        let Some(state) = self.gameplay_state.as_mut() else {
+            return Ok(());
+        };
+        let granted = state.observe(gameplay, &self.simulation);
+        if !granted.is_empty() {
+            let mut abilities = self
+                .simulation
+                .abilities()
+                .ok_or_else(|| "No hay controlador para aplicar habilidades".to_owned())?;
+            for ability in granted {
+                ability.grant(&mut abilities);
+            }
+            self.simulation
+                .set_abilities(abilities)
+                .map_err(|error| format!("Fallo al aplicar habilidades: {error:?}"))?;
         }
+        self.gameplay_outcome = Some(state.outcome());
+        Ok(())
     }
 
     pub fn resume_clock(&mut self, now: Instant) {
@@ -234,47 +299,70 @@ impl PhysicalScene {
         let gameplay = self
             .active_scene_document
             .as_ref()
-            .and_then(flex_scene::Scene::gameplay)
-            .filter(|_| self.gameplay_outcome == Some(flex_scene::Outcome::Playing));
-        let mut outcome = None;
-        let mut events = flex_agent::PluginEvents::default();
-        let result = {
-            let mut observe = |simulation: &Simulation| {
-                if outcome.is_none()
-                    && let Some(gameplay) = gameplay
-                {
-                    let observed = gameplay.evaluate(simulation);
-                    if observed != flex_scene::Outcome::Playing {
-                        outcome = Some(observed);
-                    }
+            .and_then(flex_scene::Scene::gameplay);
+        let pending_abilities = Cell::new(self.simulation.abilities().unwrap_or_default());
+        let observed_outcome = Cell::new(self.gameplay_outcome);
+        let gameplay_state = &mut self.gameplay_state;
+        let blob_visual = &mut self.blob_visual;
+        let blob_error = RefCell::new(None);
+        let mut observe = |simulation: &Simulation| {
+            if let (Some(gameplay), Some(state)) = (gameplay, gameplay_state.as_mut()) {
+                for ability in state.observe(gameplay, simulation) {
+                    let mut abilities = pending_abilities.get();
+                    ability.grant(&mut abilities);
+                    pending_abilities.set(abilities);
                 }
-            };
-            if let Some(host) = &mut self.plugins {
-                let ids = &mut self.ids;
-                let next_id = &mut self.next_id;
-                let parameters = &mut self.parameters;
-                self.simulation
-                    .advance_frame_with_hooks(
-                        elapsed,
-                        |sim| {
-                            Self::plugin_pre_step(sim, host, ids, next_id, parameters, &mut events)
-                        },
-                        &mut observe,
-                    )
-                    .map_err(|error: flex_agent::ToolError| {
-                        format!("{}: {}", error.code, error.message)
-                    })
-            } else {
-                self.simulation
-                    .advance_frame_observed(elapsed, &mut observe)
-                    .map_err(|error| format!("{error:?}"))
+                observed_outcome.set(Some(state.outcome()));
+            }
+            if let Err(error) = Self::step_blob_visual(blob_visual, simulation) {
+                *blob_error.borrow_mut() = Some(error);
             }
         };
-        if let Some(outcome) = outcome {
+        let mut events = flex_agent::PluginEvents::default();
+        let plugins = &mut self.plugins;
+        let ids = &mut self.ids;
+        let next_id = &mut self.next_id;
+        let parameters = &mut self.parameters;
+        let result = self.simulation.advance_frame_with_hooks(
+            elapsed,
+            |simulation| {
+                if gameplay.is_some() && simulation.abilities() != Some(pending_abilities.get()) {
+                    simulation
+                        .set_abilities(pending_abilities.get())
+                        .map_err(|error| {
+                            flex_agent::ToolError::new(
+                                "invalid_state",
+                                format!("failed to apply gameplay abilities: {error:?}"),
+                            )
+                        })?;
+                }
+                if let Some(host) = plugins.as_mut() {
+                    Self::plugin_pre_step(simulation, host, ids, next_id, parameters, &mut events)
+                } else {
+                    Ok(())
+                }
+            },
+            &mut observe,
+        );
+        drop(observe);
+        if let Some(error) = blob_error.into_inner() {
+            return Err(error);
+        }
+        if gameplay.is_some() && self.simulation.abilities() != Some(pending_abilities.get()) {
+            self.simulation
+                .set_abilities(pending_abilities.get())
+                .map_err(|error| format!("Fallo al aplicar habilidades: {error:?}"))?;
+        }
+        if let Some(outcome) = observed_outcome.get() {
             self.gameplay_outcome = Some(outcome);
         }
         self.report_plugin_events(&events);
-        let result = result.map_err(|error| format!("Fallo al avanzar la física: {error}"))?;
+        let result = result.map_err(|error| {
+            format!(
+                "Fallo al avanzar la física: {}: {}",
+                error.code, error.message
+            )
+        })?;
         let elapsed_cpu = started.map(|started| started.elapsed().as_secs_f64());
         self.physics_step_seconds = elapsed_cpu
             .filter(|_| result.steps > 0)
@@ -302,12 +390,21 @@ impl PhysicalScene {
     }
 
     pub fn reset(&mut self, now: Instant) -> Result<(), String> {
+        self.reset_with_abilities(now, None)
+    }
+
+    pub fn reset_with_abilities(
+        &mut self,
+        now: Instant,
+        abilities: Option<flex_physics::Abilities>,
+    ) -> Result<(), String> {
         if let Some(document) = self.active_scene_document.clone() {
-            self.load_document(
+            self.load_document_with_abilities(
                 document,
                 self.recorded.name.clone(),
                 self.active_scene_example.clone(),
                 now,
+                abilities,
             )
             .map_err(|error| error.to_string())
         } else {
@@ -340,6 +437,17 @@ impl PhysicalScene {
         example: Option<String>,
         now: Instant,
     ) -> Result<(), flex_scene::SceneError> {
+        self.load_document_with_abilities(scene, label, example, now, None)
+    }
+
+    pub fn load_document_with_abilities(
+        &mut self,
+        scene: flex_scene::Scene,
+        label: String,
+        example: Option<String>,
+        now: Instant,
+        abilities: Option<flex_physics::Abilities>,
+    ) -> Result<(), flex_scene::SceneError> {
         if scene.scenario().boxes.len() > MAX_BOXES {
             return Err(flex_scene::SceneError {
                 code: flex_scene::ErrorCode::LimitExceeded,
@@ -348,6 +456,21 @@ impl PhysicalScene {
             });
         }
         let mut simulation = scene.build()?;
+        if let Some(abilities) = abilities {
+            simulation
+                .set_abilities(abilities)
+                .map_err(|error| flex_scene::SceneError {
+                    code: flex_scene::ErrorCode::PhysicsRejected,
+                    path: "/player/start_abilities".into(),
+                    message: format!("flex-physics rejected campaign abilities: {error:?}"),
+                })?;
+        }
+        let gameplay_state = scene
+            .gameplay()
+            .map(|gameplay| flex_scene::GameplayState::new(gameplay, &simulation));
+        let blob_visual = (scene.appearance() == flex_scene::Appearance::Blob
+            && simulation.controller_state().is_some())
+        .then(BlobVisual::new);
         let parameters = Parameters {
             gravity: simulation.gravity(),
             timestep_seconds: simulation.timestep_seconds() as f32,
@@ -383,10 +506,12 @@ impl PhysicalScene {
         };
         self.parameters = parameters;
         self.active_scene_example = example;
-        self.gameplay_outcome = scene
-            .gameplay()
-            .map(|gameplay| gameplay.evaluate(&self.simulation));
+        self.gameplay_outcome = gameplay_state
+            .as_ref()
+            .map(flex_scene::GameplayState::outcome);
         self.active_scene_document = Some(scene);
+        self.gameplay_state = gameplay_state;
+        self.blob_visual = blob_visual;
         self.scene_error_report = None;
         self.declarative_floor = true;
         self.alpha = 1.0;
@@ -406,12 +531,22 @@ impl PhysicalScene {
         parsed: Result<flex_scene::Scene, crate::scene_file::ErrorReport>,
         now: Instant,
     ) -> bool {
+        self.load_file_result_with_abilities(path, parsed, now, None)
+    }
+
+    pub fn load_file_result_with_abilities(
+        &mut self,
+        path: &Path,
+        parsed: Result<flex_scene::Scene, crate::scene_file::ErrorReport>,
+        now: Instant,
+        abilities: Option<flex_physics::Abilities>,
+    ) -> bool {
         let result = parsed.and_then(|document| {
             let label = document
                 .name()
                 .map(str::to_owned)
                 .unwrap_or_else(|| path.display().to_string());
-            self.load_document(document, label, None, now)
+            self.load_document_with_abilities(document, label, None, now, abilities)
                 .map_err(|error| crate::scene_file::ErrorReport::scene(path, vec![error]))
         });
         match result {
@@ -452,7 +587,7 @@ impl PhysicalScene {
         self.simulation
             .single_step()
             .map_err(|error| format!("Fallo al ejecutar un paso físico: {error:?}"))?;
-        self.update_gameplay();
+        self.update_gameplay()?;
         if let Some(started) = started {
             self.measurement_samples.push(PhysicsSample {
                 completed_at: Instant::now(),
@@ -671,22 +806,80 @@ impl PhysicalScene {
         let steps_before = self.simulation.diagnostics().steps;
         let mut events = flex_agent::PluginEvents::default();
         let plugin_step = name == "sim_step" && self.plugins.is_some();
-        let mut result = if let Some(host) = self.plugins.as_mut().filter(|_| name == "sim_step") {
+        let mut result = if name == "sim_step" {
+            let gameplay = self
+                .active_scene_document
+                .as_ref()
+                .and_then(flex_scene::Scene::gameplay);
+            let pending_abilities = Cell::new(self.simulation.abilities().unwrap_or_default());
+            let observed_outcome = Cell::new(self.gameplay_outcome);
+            let gameplay_state = &mut self.gameplay_state;
+            let blob_visual = &mut self.blob_visual;
+            let blob_error = RefCell::new(None);
+            let plugins = &mut self.plugins;
             let ids = &mut self.ids;
             let next_id = &mut self.next_id;
             let parameters = &mut self.parameters;
-            flex_agent::call_live_step_with_hook(&mut self.simulation, arguments, |sim| {
-                Self::plugin_pre_step(sim, host, ids, next_id, parameters, &mut events)
-            })
+            let mut before_step = |simulation: &mut Simulation| {
+                if gameplay.is_some() && simulation.abilities() != Some(pending_abilities.get()) {
+                    simulation
+                        .set_abilities(pending_abilities.get())
+                        .map_err(|error| {
+                            flex_agent::ToolError::new(
+                                "invalid_state",
+                                format!("failed to apply gameplay abilities: {error:?}"),
+                            )
+                        })?;
+                }
+                if let Some(host) = plugins.as_mut() {
+                    Self::plugin_pre_step(simulation, host, ids, next_id, parameters, &mut events)
+                } else {
+                    Ok(())
+                }
+            };
+            let mut observe = |simulation: &Simulation| {
+                if let (Some(gameplay), Some(state)) = (gameplay, gameplay_state.as_mut()) {
+                    for ability in state.observe(gameplay, simulation) {
+                        let mut abilities = pending_abilities.get();
+                        ability.grant(&mut abilities);
+                        pending_abilities.set(abilities);
+                    }
+                    observed_outcome.set(Some(state.outcome()));
+                }
+                if let Err(error) = Self::step_blob_visual(blob_visual, simulation) {
+                    *blob_error.borrow_mut() = Some(error);
+                }
+            };
+            let mut result = flex_agent::call_live_step_with_observer(
+                &mut self.simulation,
+                arguments,
+                &mut before_step,
+                &mut observe,
+            );
+            drop(observe);
+            if let Some(error) = blob_error.into_inner()
+                && result.is_ok()
+            {
+                result = Err(flex_agent::ToolError::new("invalid_state", error));
+            }
+            if gameplay.is_some()
+                && self.simulation.abilities() != Some(pending_abilities.get())
+                && let Err(error) = self.simulation.set_abilities(pending_abilities.get())
+                && result.is_ok()
+            {
+                result = Err(flex_agent::ToolError::new(
+                    "invalid_state",
+                    format!("failed to apply gameplay abilities: {error:?}"),
+                ));
+            }
+            self.gameplay_outcome = observed_outcome.get();
+            result
         } else {
             flex_agent::call_live_tool(&mut self.simulation, name, arguments)
         };
         if plugin_step {
             events.attach(&mut result);
             self.report_plugin_events(&events);
-        }
-        if result.is_ok() && name == "sim_step" {
-            self.update_gameplay();
         }
         if let Some(started) = started {
             self.measurement_samples.push(PhysicsSample {
@@ -723,14 +916,19 @@ impl PhysicalScene {
                 if name == "sim_create" {
                     self.active_scene_example = None;
                     self.active_scene_document = None;
+                    self.gameplay_state = None;
                     self.gameplay_outcome = None;
                     self.declarative_floor = false;
                 } else {
+                    self.gameplay_state = self.active_scene_document.as_ref().and_then(|scene| {
+                        scene.gameplay().map(|gameplay| {
+                            flex_scene::GameplayState::new(gameplay, &self.simulation)
+                        })
+                    });
                     self.gameplay_outcome = self
-                        .active_scene_document
+                        .gameplay_state
                         .as_ref()
-                        .and_then(flex_scene::Scene::gameplay)
-                        .map(|gameplay| gameplay.evaluate(&self.simulation));
+                        .map(flex_scene::GameplayState::outcome);
                 }
                 let scenario = self.simulation.scenario();
                 self.parameters.friction = scenario.floor_friction;
@@ -856,6 +1054,7 @@ impl PhysicalScene {
         self.recorded = scenario;
         self.active_scene_example = None;
         self.active_scene_document = None;
+        self.blob_visual = None;
         self.declarative_floor = false;
         self.alpha = 0.0;
         self.resume_clock(now);
@@ -888,6 +1087,33 @@ impl PhysicalScene {
                     corners[(i + 1) % 4],
                     [0.2, 1.0, 0.3, 1.0],
                 );
+            }
+            for (index, pickup) in gameplay.pickups.iter().enumerate() {
+                if self
+                    .gameplay_state
+                    .as_ref()
+                    .and_then(|state| state.collected().get(index))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let [x, y, z] = pickup.center;
+                let [hx, hy, hz] = pickup.half_extents;
+                let corners = [
+                    Vec3::new(x - hx, y - hy, z + hz + 0.02),
+                    Vec3::new(x + hx, y - hy, z + hz + 0.02),
+                    Vec3::new(x + hx, y + hy, z + hz + 0.02),
+                    Vec3::new(x - hx, y + hy, z + hz + 0.02),
+                ];
+                let color = match pickup.ability {
+                    flex_scene::AbilityName::Squeeze => [0.2, 0.8, 1.0, 1.0],
+                    flex_scene::AbilityName::Stick => [0.9, 0.45, 1.0, 1.0],
+                    flex_scene::AbilityName::Heavy => [1.0, 0.75, 0.2, 1.0],
+                };
+                for i in 0..4 {
+                    line(&mut lines, corners[i], corners[(i + 1) % 4], color);
+                }
             }
         }
         if !self.debug.colliders
@@ -985,6 +1211,14 @@ impl PhysicalScene {
             .simulation
             .controller_state()
             .map(|state| state.spec.body);
+        let show_blob = self
+            .active_scene_document
+            .as_ref()
+            .is_some_and(|scene| scene.appearance() == flex_scene::Appearance::Blob);
+        let blob_mesh = self
+            .blob_visual
+            .as_ref()
+            .map(|visual| visual.mesh(self.alpha));
         let mut poses =
             self.simulation
                 .box_ids()
@@ -1014,6 +1248,9 @@ impl PhysicalScene {
                             .active_scene_document
                             .as_ref()
                             .and_then(|scene| scene.body_render_mesh_at(index)),
+                        blob: (show_blob && player == Some(id))
+                            .then(|| blob_mesh.clone())
+                            .flatten(),
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -1033,6 +1270,7 @@ impl PhysicalScene {
                     }),
                     mesh: None,
                     render_mesh: None,
+                    blob: None,
                 }),
         );
         poses.extend(
@@ -1052,6 +1290,7 @@ impl PhysicalScene {
                         .and_then(|scene| scene.static_render_meshes().get(index))
                         .cloned()
                         .flatten(),
+                    blob: None,
                 }),
         );
         if let Some(trace) = &self.trace {
@@ -1069,6 +1308,7 @@ impl PhysicalScene {
             color: None,
             mesh: None,
             render_mesh: None,
+            blob: None,
         }
     }
 }

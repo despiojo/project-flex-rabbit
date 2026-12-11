@@ -321,8 +321,10 @@ fn live_scene_load_updates_render_and_rebuilds_joints_over_the_pipe() {
     assert_eq!((before.0, before.1), (after.0, after.1));
     let changed_pixels = before
         .2
-        .chunks_exact(4)
-        .zip(after.2.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.2.as_chunks::<4>().0.iter())
         .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) >= 8))
         .count();
     assert!(

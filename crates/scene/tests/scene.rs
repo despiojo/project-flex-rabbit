@@ -3,7 +3,8 @@ use flex_physics::{
     JointKind, JointSpec, PlatformSpec, Scenario,
 };
 use flex_scene::{
-    Detection, ErrorCode, Goal, MAX_SCENE_BYTES, Outcome, SCHEMA, parse, swept_entry,
+    AbilityName, Appearance, CameraConfig, Detection, ErrorCode, GameplayState, Goal,
+    MAX_SCENE_BYTES, Outcome, SCHEMA, parse, swept_entry,
 };
 use serde_json::{Value, json};
 
@@ -802,14 +803,14 @@ fn swept_entry_handles_stationary_pass_grazing_and_zero_length_segments() {
 
 #[test]
 fn gameplay_detection_is_opt_in_and_schema_limited() {
-    let base = json!({
+    let base = scene(json!({
         "bodies": [{"id": "a"}],
         "player": {"body": "a"},
         "gameplay": {
             "goal": {"center": [0, 0, 0], "half_extents": [1, 1, 1]},
             "kill_y": -3
         }
-    });
+    }));
     assert!(schema_accepts(&base));
     let scene = parse(base.to_string().as_bytes()).unwrap();
     assert_eq!(scene.gameplay().unwrap().detection, Detection::Center);
@@ -827,6 +828,148 @@ fn gameplay_detection_is_opt_in_and_schema_limited() {
     );
     swept["gameplay"]["detection"] = json!("unknown");
     assert!(!schema_accepts(&swept));
+}
+
+#[test]
+fn pickups_are_validated_latched_and_reset_without_mutating_physics() {
+    let mut document = scene(json!({
+        "world": {"gravity": [0, 0, 0]},
+        "bodies": [{"id": "player", "center": [0, 2, 0]}],
+        "player": {"body": "player"},
+        "gameplay": {
+            "goal": {"center": [10, 2, 0], "half_extents": [0.2, 0.2, 0.2]},
+            "kill_y": -10,
+            "pickups": [{
+                "id": "squeeze-upgrade",
+                "ability": "squeeze",
+                "center": [0, 2, 0],
+                "half_extents": [0.2, 0.2, 0.2]
+            }]
+        }
+    }));
+    assert!(schema_accepts(&document));
+    let scene = parse(document.to_string().as_bytes()).unwrap();
+    let gameplay = scene.gameplay().unwrap();
+    let mut simulation = scene.build().unwrap();
+    let mut state = GameplayState::new(gameplay, &simulation);
+
+    simulation.advance_steps(1).unwrap();
+    assert_eq!(
+        state.observe(gameplay, &simulation),
+        vec![AbilityName::Squeeze]
+    );
+    assert_eq!(state.collected(), &[true]);
+    assert_eq!(simulation.abilities(), Some(Abilities::default()));
+    assert!(state.observe(gameplay, &simulation).is_empty());
+
+    state.reset(gameplay, &simulation);
+    assert_eq!(state.collected(), &[false]);
+    assert_eq!(
+        state.observe(gameplay, &simulation),
+        vec![AbilityName::Squeeze]
+    );
+
+    document["gameplay"]["pickups"][0]["ability"] = json!("flight");
+    assert!(!schema_accepts(&document));
+    let errors = parse(document.to_string().as_bytes()).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.path == "/gameplay/pickups/0/ability")
+    );
+}
+
+#[test]
+fn blob_appearance_and_camera_follow_are_optional_validated_scene_settings() {
+    let document = scene(json!({
+        "bodies": [{"id": "player"}],
+        "player": {"body": "player", "appearance": "blob"},
+        "camera": {"follow": true, "bounds_x": [-10, 30]}
+    }));
+    assert!(schema_accepts(&document));
+    let parsed = parse(document.to_string().as_bytes()).unwrap();
+    assert_eq!(parsed.appearance(), Appearance::Blob);
+    assert_eq!(
+        parsed.camera(),
+        Some(CameraConfig {
+            follow: true,
+            bounds_x: [-10.0, 30.0],
+            dead_zone_x: 1.5,
+        })
+    );
+
+    let default = parse(
+        scene(json!({"bodies": [{"id": "player"}], "player": {"body": "player"}}))
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(default.appearance(), Appearance::Box);
+    assert_eq!(default.camera(), None);
+
+    let invalid = scene(json!({"camera": {"follow": true, "bounds_x": [2, 1]}}));
+    assert!(
+        parse(invalid.to_string().as_bytes())
+            .unwrap_err()
+            .iter()
+            .any(|error| error.path == "/camera/follow")
+    );
+    let invalid = scene(json!({
+        "bodies": [{"id": "player"}],
+        "player": {"body": "player"},
+        "camera": {"follow": true, "bounds_x": [2, 1]}
+    }));
+    assert!(
+        parse(invalid.to_string().as_bytes())
+            .unwrap_err()
+            .iter()
+            .any(|error| error.path == "/camera/bounds_x")
+    );
+}
+
+#[test]
+fn swept_pickup_detects_a_fast_pass() {
+    let scene = parse(
+        scene(json!({
+            "world": {"gravity": [0, 0, 0]},
+            "bodies": [{"id": "player", "center": [-2, 2, 0]}],
+            "player": {
+                "body": "player",
+                "max_speed": 120,
+                "acceleration": 10000,
+                "air_acceleration": 10000
+            },
+            "gameplay": {
+                "goal": {"center": [20, 2, 0], "half_extents": [0.2, 0.2, 0.2]},
+                "kill_y": -10,
+                "detection": "swept_bounds",
+                "pickups": [{
+                    "id": "heavy-upgrade",
+                    "ability": "heavy",
+                    "center": [-1, 2, 0],
+                    "half_extents": [0.01, 0.2, 0.2]
+                }]
+            }
+        }))
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let gameplay = scene.gameplay().unwrap();
+    let mut simulation = scene.build().unwrap();
+    let mut state = GameplayState::new(gameplay, &simulation);
+    simulation
+        .set_control_input(ControlInput {
+            move_x: 1.0,
+            ..ControlInput::default()
+        })
+        .unwrap();
+    simulation.advance_steps(1).unwrap();
+    assert_eq!(
+        state.observe(gameplay, &simulation),
+        vec![AbilityName::Heavy]
+    );
+    assert_eq!(state.collected(), &[true]);
 }
 
 #[test]

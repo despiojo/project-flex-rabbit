@@ -20,8 +20,9 @@ física sigue siendo la autoridad y el diseño de juego aún no está decidido.
 El [plan del primer prototipo](../plan/feature-game-prototype-1.md) añade
 evaluación por paso, opciones de controlador y una campaña explícita opt-in.
 La aplicación muestra nivel, estado, tiempo y caídas en el título; R reinicia
-el nivel y Enter avanza tras ganar. La detección de gameplay sigue muestreando
-el centro del jugador y no barre el trayecto entre pasos.
+el nivel y Enter avanza tras ganar. El muestreo por centro sigue siendo el
+predeterminado para conservar escenas existentes; `swept_bounds` es opt-in y
+barre recogidas, meta y caída entre observaciones.
 
 ### Seguimiento — 2026-11-30
 
@@ -93,21 +94,31 @@ el centro del jugador y no barre el trayecto entre pasos.
   La versión actualizada del flujo aún no se ha ejecutado en GitHub Actions.
 - [ ] Captura conservada del hito de importación en el
   [álbum](album/README.md).
-- [ ] Ejecutar el [segundo plan del prototipo](../plan/feature-game-prototype-2.md):
-  progresión por habilidades (aplastarse, pegarse, pesado) con un blob
-  reactivo solo de render alrededor del núcleo rígido, recogida barrida,
-  cámara que sigue al jugador en horizontal, una campaña de tres niveles y un
-  experimento aislado de blob con muelles. MCP no evalúa el gameplay.
-  Fase 1 hecha (2026-12-01): habilidades `squeeze`, `stick` y `heavy` en el
-  controlador físico, `player.start_abilities` y ajustes en escenas, y en MCP
-  `sim_set_abilities`, `squeeze`/`heavy` en `sim_control` y en los guiones de
-  evaluación, y el estado `abilities`/`squeezed`/`clinging`/`heavy`. Medidas en
-  [`crates/scene/README.md`](../crates/scene/README.md#habilidades-del-jugador-2026-12-01);
-  aún sin teclas ni prueba live. TASK-007 (2026-12-05) añade
-  `gameplay.detection` (`center` por defecto o `swept_bounds`) y la consulta
-  geométrica `swept_entry`; todavía no evalúa pickups ni resultados entre
-  pasos. Las pruebas de TASK-007 no se ejecutaron: esta sesión corre en Linux
-  y no puede usar la toolchain obligatoria Windows MSVC. Pendientes: TASK-008–025.
+- [x] Implementación headless del [segundo plan del prototipo](../plan/feature-game-prototype-2.md)
+  (fases 1–6, 2026-12-11): habilidades físicas, recogidas y progreso opt-in,
+  blob solo de render, cámara horizontal y campaña de tres niveles. La campaña
+  gana en 342/458/532 pasos; idle y rutas sin la habilidad requerida no ganan
+  en 900 pasos, y la caja pesada supera X=17 m. Pruebas y validación de escenas
+  pasan en Windows MSVC. MCP valida estos campos, pero no evalúa gameplay.
+- [x] El experimento aislado de muelles completa cuatro variantes durante
+  3.600 pasos sin cuarentena ni estados no finitos. El estiramiento máximo
+  relativo es 0,74–0,98 y el caso 12/800 alcanza 215,175 m/s en el ensayo del
+  escalón; se conserva Approach A. Datos, método y límites en
+  [`crates/blob-experiment/README.md`](../crates/blob-experiment/README.md).
+- [x] Validación headless final: 72 pruebas raíz, 14 de la biblioteca agent y
+  1 del experimento de blob pasan; el formato y clippy estricto `--all-targets`
+  de physics, scene, agent, blob-experiment y la raíz pasan. Las cinco pruebas
+  live siguen ignoradas porque requieren Vulkan y escritorio interactivo.
+- [x] Documentación española de habilidades, apariencia, cámara, recogidas,
+  campaña y comandos MCP actualizada; ambos planes mantienen el estado
+  pendiente de aceptación visual.
+- [ ] Completar TASK-023 con juego real por teclado en Vulkan, pérdidas
+  deliberadas y aceptación visual del blob y la cámara; no se ha realizado
+  esta sesión de aceptación.
+- [ ] Capturar los APNG de TASK-022 y TASK-024 en el álbum. La traza headless
+  existe en `target\traces`; el servidor `flex-motor` conectado solo expone
+  `sim_record`, no `frame_record` ni `frame_screenshot`, por lo que no se
+  fabricaron capturas.
 
 ## Principios
 

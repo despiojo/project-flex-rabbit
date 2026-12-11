@@ -102,6 +102,30 @@ velocidad estable en suelo es 4,918 m/s, porque la fricción actúa después del
 control (≈ μ·g·dt). La altura del salto coincide con v²/2g ± 0,15 m. No se ha
 medido en rampas, con cajas apiladas encima ni con pasos distintos de 60 Hz.
 
+## Habilidades opt-in
+
+`Abilities` concede `squeeze`, `stick` y `heavy`; `Simulation::set_abilities`
+es el comando explícito que cambia el conjunto, y `reset` lo conserva. Cada
+habilidad solo actúa si está concedida y su entrada correspondiente está
+activa: `ControlInput::squeeze` o `heavy`, o `move_x`/salto hacia una pared
+para `stick`. Sin habilidades y con las nuevas entradas neutras, la regresión
+de 300 pasos conserva el hash anterior bit a bit.
+
+- `squeeze` cambia la altura a 0,5 y el ancho a 1,3 veces el tamaño normal.
+  Mantiene la base y la velocidad; solo vuelve al tamaño normal si la forma
+  cabe sin solapar otro colisionador.
+- `stick` detecta paredes con `|normal.x| >= 0,7`, limita la caída a 1 m/s y
+  permite saltar alejándose con velocidad horizontal de 4 m/s. La detección
+  usa contactos del solver y el umbral de separación existente.
+- `heavy` multiplica la masa por 4 mientras se mantiene la entrada y la
+  restaura al soltarla.
+
+Los valores se pueden ajustar en `ControllerSpec`; sus rangos y los resultados
+medidos al empujar una caja están en
+[`crates/scene/README.md`](../scene/README.md#habilidades-del-jugador-2026-12-01).
+No se han medido rampas, otros pasos de simulación ni cargas apiladas durante
+la transición de masa.
+
 ## Articulaciones
 
 `add_joint` crea un *impulse joint* de Rapier entre dos extremos distintos

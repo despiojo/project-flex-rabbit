@@ -26,6 +26,19 @@ pub struct BoxPose {
     pub color: Option<[f32; 4]>,
     pub mesh: Option<Arc<MeshShape>>,
     pub render_mesh: Option<Arc<flex_model::Mesh>>,
+    pub blob: Option<BlobMesh>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BlobMesh {
+    pub vertices: Vec<BlobVertex>,
+    pub color: [f32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlobVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
 }
 
 /// A world-space debug segment with a linear RGBA color.
@@ -45,6 +58,7 @@ impl Default for BoxPose {
             color: None,
             mesh: None,
             render_mesh: None,
+            blob: None,
         }
     }
 }
@@ -75,6 +89,7 @@ struct SceneCounts {
     boxes: u32,
     lines: u32,
     meshes: Vec<((usize, usize), u32)>,
+    blob: Option<(u32, u32)>,
     lit: bool,
 }
 
@@ -348,6 +363,8 @@ pub struct Renderer {
     indices: wgpu::Buffer,
     instances: wgpu::Buffer,
     instance_capacity: usize,
+    blob_vertices: wgpu::Buffer,
+    blob_vertex_capacity: usize,
     meshes: HashMap<(usize, usize), MeshBuffer>,
     images: HashMap<(usize, bool), CachedImage>,
     samplers: HashMap<flex_model::Sampler, wgpu::Sampler>,
@@ -356,6 +373,7 @@ pub struct Renderer {
     lines: wgpu::Buffer,
     line_capacity: usize,
     camera: wgpu::Buffer,
+    camera_focus_x: f32,
     camera_layout: wgpu::BindGroupLayout,
     camera_bind_group: wgpu::BindGroup,
     light: wgpu::Buffer,
@@ -443,7 +461,7 @@ impl Renderer {
         let camera = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera"),
             contents: bytemuck::cast_slice(
-                &camera_matrix(config.width, config.height).to_cols_array(),
+                &camera_matrix(config.width, config.height, 0.0).to_cols_array(),
             ),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -715,6 +733,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::INDEX,
         });
         let instances = dynamic_buffer::<Instance>(&device, "scene instances", 2);
+        let blob_vertices = dynamic_buffer::<Vertex>(&device, "blob vertices", 1);
         let lines = dynamic_buffer::<LineVertex>(&device, "debug lines", 2);
         let mut renderer = Self {
             instance,
@@ -734,6 +753,8 @@ impl Renderer {
             indices,
             instances,
             instance_capacity: 2,
+            blob_vertices,
+            blob_vertex_capacity: 1,
             meshes: HashMap::new(),
             images: HashMap::new(),
             samplers: HashMap::new(),
@@ -750,6 +771,7 @@ impl Renderer {
             lines,
             line_capacity: 2,
             camera,
+            camera_focus_x: 0.0,
             camera_layout,
             camera_bind_group,
             light,
@@ -783,9 +805,37 @@ impl Renderer {
         self.queue.write_buffer(
             &self.camera,
             0,
-            bytemuck::cast_slice(&camera_matrix(size.width, size.height).to_cols_array()),
+            bytemuck::cast_slice(
+                &camera_matrix(size.width, size.height, self.camera_focus_x).to_cols_array(),
+            ),
         );
         Ok(())
+    }
+
+    pub fn set_camera_focus_x(&mut self, focus_x: f32) -> Result<(), String> {
+        if !focus_x.is_finite() {
+            return Err("El foco de cámara no es finito".into());
+        }
+        if self.camera_focus_x != focus_x {
+            self.camera_focus_x = focus_x;
+            if self.size.width > 0 && self.size.height > 0 {
+                self.queue.write_buffer(
+                    &self.camera,
+                    0,
+                    bytemuck::cast_slice(
+                        &camera_matrix(self.size.width, self.size.height, focus_x).to_cols_array(),
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn camera_pose(&self) -> ([f32; 3], [f32; 3]) {
+        (
+            [self.camera_focus_x, CAMERA_EYE[1], CAMERA_EYE[2]],
+            [self.camera_focus_x, CAMERA_TARGET[1], CAMERA_TARGET[2]],
+        )
     }
 
     pub fn set_pacing_measurement(&mut self, enabled: bool) {
@@ -892,6 +942,7 @@ impl Renderer {
         let mut objects = Vec::with_capacity(poses.len() + 1);
         let mut mesh_objects = Vec::new();
         let mut mesh_draws = Vec::new();
+        let mut blob_data: Option<(Vec<Vertex>, Instance)> = None;
         self.meshes.retain(|_, buffer| {
             buffer.source.strong_count() != 0
                 && buffer
@@ -905,7 +956,7 @@ impl Renderer {
             self.queue.write_buffer(
                 &self.light,
                 0,
-                bytemuck::bytes_of(&light_uniform(lighting)?),
+                bytemuck::bytes_of(&light_uniform(lighting, self.camera_focus_x)?),
             );
         }
         let floor = floor.unwrap_or(BoxPose {
@@ -915,6 +966,7 @@ impl Renderer {
             color: None,
             mesh: None,
             render_mesh: None,
+            blob: None,
         });
         objects.push(Instance::new(
             Mat4::from_scale_rotation_translation(
@@ -952,6 +1004,50 @@ impl Renderer {
                 }),
                 lighting.is_some() && pose.render_mesh.is_some(),
             )?;
+            if let Some(blob) = &pose.blob {
+                if blob_data.is_some() {
+                    return Err("Solo se admite un blob de jugador en la escena".into());
+                }
+                if blob.vertices.is_empty()
+                    || blob.vertices.iter().any(|vertex| {
+                        !vertex
+                            .position
+                            .iter()
+                            .chain(vertex.normal.iter())
+                            .all(|value| value.is_finite())
+                    })
+                    || !blob.color.iter().all(|value| value.is_finite())
+                {
+                    return Err("Geometría o color del blob inválido".into());
+                }
+                let light = Vec3::new(0.3, 0.8, 0.5).normalize();
+                let vertices = blob
+                    .vertices
+                    .iter()
+                    .map(|vertex| Vertex {
+                        position: vertex.position,
+                        shade: 0.45
+                            + 0.55
+                                * Vec3::from_array(vertex.normal)
+                                    .normalize_or_zero()
+                                    .dot(light)
+                                    .abs(),
+                    })
+                    .collect::<Vec<_>>();
+                blob_data = Some((
+                    vertices,
+                    Instance::new(
+                        Mat4::from_scale_rotation_translation(
+                            scale,
+                            orientation,
+                            Vec3::from_array(pose.position),
+                        ),
+                        blob.color,
+                        false,
+                    )?,
+                ));
+                continue;
+            }
             match &pose.mesh {
                 Some(mesh) => {
                     let key = mesh_key(mesh, pose.render_mesh.as_ref());
@@ -999,6 +1095,7 @@ impl Renderer {
             }
         }
         let box_count = u32::try_from(objects.len()).map_err(|_| "Demasiadas cajas")?;
+        let mesh_count = u32::try_from(mesh_objects.len()).map_err(|_| "Demasiadas mallas")?;
         let meshes = mesh_draws
             .into_iter()
             .enumerate()
@@ -1011,6 +1108,27 @@ impl Renderer {
             })
             .collect::<Result<Vec<_>, _>>()?;
         objects.extend(mesh_objects);
+        let blob = if let Some((vertices, instance)) = blob_data {
+            let vertex_count =
+                u32::try_from(vertices.len()).map_err(|_| "Blob con demasiados vértices")?;
+            if vertices.len() > self.blob_vertex_capacity {
+                self.blob_vertex_capacity = vertices.len().next_power_of_two();
+                self.blob_vertices = dynamic_buffer::<Vertex>(
+                    &self.device,
+                    "blob vertices",
+                    self.blob_vertex_capacity,
+                );
+            }
+            self.queue
+                .write_buffer(&self.blob_vertices, 0, bytemuck::cast_slice(&vertices));
+            let instance_index = box_count
+                .checked_add(mesh_count)
+                .ok_or("Demasiadas instancias")?;
+            objects.push(instance);
+            Some((vertex_count, instance_index))
+        } else {
+            None
+        };
         let mut line_vertices = Vec::with_capacity(debug_lines.len() * 2);
         for line in debug_lines {
             if !line
@@ -1054,6 +1172,7 @@ impl Renderer {
             boxes: box_count,
             lines: line_count,
             meshes,
+            blob,
             lit: lighting.is_some(),
         })
     }
@@ -1387,6 +1506,13 @@ impl Renderer {
                     pass.set_vertex_buffer(0, primitive.vertices.slice(..));
                     pass.draw(0..primitive.vertex_count, instance..instance + 1);
                 }
+                if let Some((vertex_count, instance)) = counts.blob {
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(0, camera, &[]);
+                    pass.set_vertex_buffer(0, self.blob_vertices.slice(..));
+                    pass.set_vertex_buffer(1, self.instances.slice(..));
+                    pass.draw(0..vertex_count, instance..instance + 1);
+                }
             } else {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, camera, &[]);
@@ -1568,7 +1694,8 @@ impl Renderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("capture camera"),
                 contents: bytemuck::cast_slice(
-                    &camera_matrix(self.size.width, self.size.height).to_cols_array(),
+                    &camera_matrix(self.size.width, self.size.height, self.camera_focus_x)
+                        .to_cols_array(),
                 ),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -1631,7 +1758,10 @@ impl Renderer {
     }
 }
 
-fn light_uniform(lighting: &flex_scene::Lighting) -> Result<LightUniform, String> {
+fn light_uniform(
+    lighting: &flex_scene::Lighting,
+    camera_focus_x: f32,
+) -> Result<LightUniform, String> {
     let direction = Vec3::from_array(lighting.directional.direction);
     let scale = direction.abs().max_element();
     let values = lighting
@@ -1664,7 +1794,7 @@ fn light_uniform(lighting: &flex_scene::Lighting) -> Result<LightUniform, String
         direction: [direction[0], direction[1], direction[2], 0.0],
         directional_radiance: [key[0], key[1], key[2], 0.0],
         ambient_radiance: [ambient[0], ambient[1], ambient[2], 0.0],
-        camera: [CAMERA_EYE[0], CAMERA_EYE[1], CAMERA_EYE[2], 1.0],
+        camera: [camera_focus_x, CAMERA_EYE[1], CAMERA_EYE[2], 1.0],
     })
 }
 
@@ -1725,7 +1855,7 @@ fn dynamic_buffer<T>(device: &wgpu::Device, label: &str, capacity: usize) -> wgp
     })
 }
 
-fn camera_matrix(width: u32, height: u32) -> Mat4 {
+fn camera_matrix(width: u32, height: u32, focus_x: f32) -> Mat4 {
     let half_height = CAMERA_HALF_HEIGHT;
     let half_width = half_height * width as f32 / height as f32;
     let projection = Mat4::orthographic_rh(
@@ -1737,8 +1867,8 @@ fn camera_matrix(width: u32, height: u32) -> Mat4 {
         CAMERA_FAR,
     );
     let view = Mat4::look_at_rh(
-        Vec3::from_array(CAMERA_EYE),
-        Vec3::from_array(CAMERA_TARGET),
+        Vec3::new(focus_x, CAMERA_EYE[1], CAMERA_EYE[2]),
+        Vec3::new(focus_x, CAMERA_TARGET[1], CAMERA_TARGET[2]),
         Vec3::Y,
     );
     projection * view
@@ -1777,8 +1907,8 @@ mod tests {
 
     #[test]
     fn lateral_camera_preserves_aspect_axes_and_depth() {
-        let camera = camera_matrix(1280, 720);
-        assert_eq!(camera, camera_matrix(1920, 1080));
+        let camera = camera_matrix(1280, 720, 0.0);
+        assert_eq!(camera, camera_matrix(1920, 1080, 0.0));
         let center = camera.project_point3(Vec3::new(0.0, 2.0, 0.0));
         let right = camera.project_point3(Vec3::new(1.0, 2.0, 0.0));
         let up = camera.project_point3(Vec3::new(0.0, 3.0, 0.0));
@@ -1843,11 +1973,11 @@ mod tests {
             },
         };
         assert_eq!(
-            light_uniform(&lighting).unwrap().direction,
+            light_uniform(&lighting, 0.0).unwrap().direction,
             [1.0, 0.0, 0.0, 0.0]
         );
         lighting.directional.direction = [f32::MAX, -f32::MAX, 0.0];
-        let normalized = light_uniform(&lighting).unwrap().direction;
+        let normalized = light_uniform(&lighting, 0.0).unwrap().direction;
         assert!((normalized[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
         assert!((normalized[1] + std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
     }
@@ -1968,8 +2098,10 @@ mod tests {
     #[cfg(windows)]
     fn changed_pixels(a: &[u8], b: &[u8]) -> usize {
         assert_eq!(a.len(), b.len());
-        a.chunks_exact(4)
-            .zip(b.chunks_exact(4))
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0.iter())
             .filter(|(a, b)| (0..3).any(|channel| a[channel].abs_diff(b[channel]) >= 8))
             .count()
     }

@@ -8,6 +8,10 @@ pub struct HeldKeys {
     left: bool,
     right: bool,
     space: bool,
+    down: bool,
+    c: bool,
+    shift: bool,
+    x: bool,
 }
 
 impl HeldKeys {
@@ -18,6 +22,10 @@ impl HeldKeys {
             PhysicalKey::Code(KeyCode::ArrowLeft) => &mut self.left,
             PhysicalKey::Code(KeyCode::ArrowRight) => &mut self.right,
             PhysicalKey::Code(KeyCode::Space) => &mut self.space,
+            PhysicalKey::Code(KeyCode::ArrowDown) => &mut self.down,
+            PhysicalKey::Code(KeyCode::KeyC) => &mut self.c,
+            PhysicalKey::Code(KeyCode::ShiftLeft) => &mut self.shift,
+            PhysicalKey::Code(KeyCode::KeyX) => &mut self.x,
             _ => return false,
         };
         // Releases must reach gameplay even when the inspector consumes them.
@@ -37,7 +45,8 @@ impl HeldKeys {
         ControlInput {
             move_x: i8::from(self.d || self.right) as f32 - i8::from(self.a || self.left) as f32,
             jump: self.space,
-            ..ControlInput::default()
+            squeeze: self.down || self.c,
+            heavy: self.shift || self.x,
         }
     }
 }
@@ -76,5 +85,25 @@ mod tests {
         keys.update(PhysicalKey::Code(KeyCode::ArrowRight), true, true);
         keys.update(PhysicalKey::Code(KeyCode::Space), true, true);
         assert_eq!(keys.control_input(), ControlInput::default());
+    }
+
+    #[test]
+    fn ability_keys_are_held_independently_and_release_even_when_consumed() {
+        let mut keys = HeldKeys::default();
+        keys.update(PhysicalKey::Code(KeyCode::ArrowDown), true, false);
+        keys.update(PhysicalKey::Code(KeyCode::KeyC), true, false);
+        keys.update(PhysicalKey::Code(KeyCode::ShiftLeft), true, false);
+        keys.update(PhysicalKey::Code(KeyCode::KeyX), true, false);
+        assert!(keys.control_input().squeeze);
+        assert!(keys.control_input().heavy);
+
+        keys.update(PhysicalKey::Code(KeyCode::ArrowDown), false, true);
+        keys.update(PhysicalKey::Code(KeyCode::ShiftLeft), false, true);
+        assert!(keys.control_input().squeeze);
+        assert!(keys.control_input().heavy);
+        keys.update(PhysicalKey::Code(KeyCode::KeyC), false, false);
+        keys.update(PhysicalKey::Code(KeyCode::KeyX), false, false);
+        assert!(!keys.control_input().squeeze);
+        assert!(!keys.control_input().heavy);
     }
 }

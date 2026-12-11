@@ -1,3 +1,5 @@
+mod blob;
+mod camera;
 mod campaign;
 mod input;
 mod pacing;
@@ -78,8 +80,22 @@ fn gameplay_title(campaign: Option<&CampaignRun>, outcome: Option<flex_scene::Ou
         } else {
             ""
         };
+        let abilities = flex_scene::AbilityName::ALL
+            .into_iter()
+            .filter(|ability| ability.is_in(campaign.abilities()))
+            .map(|ability| match ability {
+                flex_scene::AbilityName::Squeeze => "squeeze (↓/C)",
+                flex_scene::AbilityName::Stick => "stick (mover + Espacio)",
+                flex_scene::AbilityName::Heavy => "heavy (Shift/X)",
+            })
+            .collect::<Vec<_>>();
+        let abilities = if abilities.is_empty() {
+            "ninguna".to_owned()
+        } else {
+            abilities.join(", ")
+        };
         format!(
-            "Project Flex Rabbit — Nivel {}/{} | {status} | {:.1} s | Caídas: {} | R: reiniciar{next}",
+            "Project Flex Rabbit — Nivel {}/{} | {status} | {:.1} s | Caídas: {} | Habilidades: {abilities} | R: reiniciar{next}",
             campaign.index() + 1,
             campaign.level_count(),
             campaign.level_steps() as f64 / 60.0,
@@ -117,6 +133,9 @@ struct App {
     scene: Option<PhysicalScene>,
     scene_file: Option<scene_file::SceneFile>,
     campaign: Option<CampaignRun>,
+    camera_follow: Option<camera::CameraFollow>,
+    camera_config: Option<flex_scene::CameraConfig>,
+    camera_last_step: Option<u64>,
     tools: Option<ToolsOverlay>,
     start_tools: bool,
     ui_deadline: Option<Instant>,
@@ -136,6 +155,57 @@ struct App {
 }
 
 impl App {
+    fn update_camera(&mut self) -> Result<(), String> {
+        let config = self
+            .scene
+            .as_ref()
+            .and_then(PhysicalScene::camera_config)
+            .filter(|config| config.follow);
+        let Some(config) = config else {
+            self.camera_follow = None;
+            self.camera_config = None;
+            self.camera_last_step = None;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_camera_focus_x(0.0)?;
+            }
+            return Ok(());
+        };
+        let Some(scene) = self.scene.as_ref() else {
+            return Ok(());
+        };
+        let Some(player_x) = scene.player_position_x()? else {
+            return Ok(());
+        };
+        let step = scene.physics_clock().0;
+        let size = self
+            .window
+            .as_ref()
+            .ok_or("No hay ventana para calcular la cámara")?
+            .inner_size();
+        let half_width = render::CAMERA_HALF_HEIGHT * size.width as f32 / size.height.max(1) as f32;
+        if self.camera_follow.is_none()
+            || self.camera_config != Some(config)
+            || self.camera_last_step.is_some_and(|last| step < last)
+        {
+            self.camera_follow = Some(camera::CameraFollow::snap(
+                player_x,
+                config.bounds_x,
+                half_width,
+            ));
+        }
+        let focus_x = self
+            .camera_follow
+            .as_mut()
+            .expect("camera follow was initialized")
+            .update(player_x, config, half_width);
+        self.camera_config = Some(config);
+        self.camera_last_step = Some(step);
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_camera_focus_x(focus_x)?;
+        }
+        Ok(())
+    }
+
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
         self.finish_pacing(Instant::now(), "application_error");
         eprintln!("{error}");
@@ -150,9 +220,13 @@ impl App {
         let was_playing = scene.gameplay_outcome() == Some(flex_scene::Outcome::Playing);
         let steps = scene.advance(now)?;
         let outcome = scene.gameplay_outcome();
+        let abilities = scene.abilities();
         if let Some(campaign) = &mut self.campaign {
             if was_playing {
                 campaign.add_steps(steps);
+            }
+            if let Some(abilities) = abilities {
+                campaign.set_abilities(abilities);
             }
             if let Some(outcome) = outcome {
                 campaign.on_outcome(outcome);
@@ -635,8 +709,8 @@ impl App {
             rgba: output.rgba,
             depth: output.depth,
             camera: capture::CameraInfo {
-                eye: render::CAMERA_EYE,
-                target: render::CAMERA_TARGET,
+                eye: self.renderer.as_ref().expect("renderer").camera_pose().0,
+                target: self.renderer.as_ref().expect("renderer").camera_pose().1,
                 half_height_m: render::CAMERA_HALF_HEIGHT,
                 near_m: render::CAMERA_NEAR,
                 far_m: render::CAMERA_FAR,
@@ -697,6 +771,9 @@ impl App {
                 }],
             )
         };
+        if let Err(error) = self.update_camera() {
+            return self.fail(event_loop, error);
+        }
         let title = gameplay_title(
             self.campaign.as_ref(),
             self.scene
@@ -903,11 +980,19 @@ impl App {
                 Ok(())
             }
             'r' => {
-                let result = scene.reset(now);
+                let abilities = if let Some(campaign) = &mut self.campaign {
+                    campaign.restart_level();
+                    Some(campaign.abilities())
+                } else {
+                    None
+                };
+                let result = if let Some(abilities) = abilities {
+                    scene.reset_with_abilities(now, Some(abilities))
+                } else {
+                    scene.reset(now)
+                };
                 if result.is_ok() {
-                    if let Some(campaign) = &mut self.campaign {
-                        campaign.restart_level();
-                    }
+                    self.camera_follow = None;
                     scenario_changed = true;
                     eprintln!("Escenario reiniciado; pausa={}", scene.is_paused());
                 }
@@ -917,12 +1002,29 @@ impl App {
                 if let Some(campaign) = &mut self.campaign
                     && campaign.outcome() == flex_scene::Outcome::Won
                 {
-                    if !campaign.advance() {
+                    let restarting_campaign = !campaign.advance();
+                    let inherited_abilities = if !restarting_campaign {
+                        Some(campaign.abilities())
+                    } else {
                         campaign.restart_campaign();
-                    }
+                        None
+                    };
                     let path = campaign.current_level().to_path_buf();
                     let (source, parsed) = scene_file::SceneFile::open(path, now);
-                    if scene.load_file_result(source.path(), parsed, now) {
+                    let loaded = scene.load_file_result_with_abilities(
+                        source.path(),
+                        parsed,
+                        now,
+                        inherited_abilities,
+                    );
+                    if loaded {
+                        self.camera_follow = None;
+                        if restarting_campaign
+                            && let Some(abilities) = scene.abilities()
+                            && let Some(campaign) = &mut self.campaign
+                        {
+                            campaign.set_level_start_abilities(abilities);
+                        }
                         scenario_changed = true;
                         Ok(())
                     } else {
@@ -1064,6 +1166,9 @@ impl ApplicationHandler<AppEvent> for App {
                         })?;
                         let result = recorded
                             .unwrap_or_else(|| scene.apply_agent(name, arguments, Instant::now()));
+                        if result.is_ok() && matches!(name, "sim_reset" | "sim_load_scene") {
+                            self.camera_follow = None;
+                        }
                         if let Err(error) = &result {
                             scene.set_notice(format!(
                                 "Comando agente rechazado: {}: {}",
@@ -1215,6 +1320,9 @@ impl ApplicationHandler<AppEvent> for App {
             && let Some(scene) = &mut self.scene
         {
             let loaded = scene.load_file_result(source.path(), parsed, now);
+            if loaded {
+                self.camera_follow = None;
+            }
             if !self.visible || self.surface_occluded {
                 scene.suspend_clock();
             }
@@ -1322,7 +1430,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-        let run = CampaignRun::new(campaign);
+        let mut run = CampaignRun::new(campaign);
         let level_path = run.current_level().to_path_buf();
         let (source, parsed) = scene_file::SceneFile::open(level_path, Instant::now());
         let loaded = scene
@@ -1330,6 +1438,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_some_and(|scene| scene.load_file_result(source.path(), parsed, Instant::now()));
         if !loaded {
             return Err("No se pudo cargar el nivel inicial de la campaña".into());
+        }
+        if let Some(abilities) = scene.as_ref().and_then(PhysicalScene::abilities) {
+            run.set_level_start_abilities(abilities);
         }
         campaign_run = Some(run);
         None
@@ -1407,6 +1518,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         scene,
         scene_file,
         campaign: campaign_run,
+        camera_follow: None,
+        camera_config: None,
+        camera_last_step: None,
         tools: None,
         start_tools,
         ui_deadline: None,
@@ -1479,7 +1593,7 @@ mod campaign_title_tests {
         run.on_outcome(flex_scene::Outcome::Playing);
         assert_eq!(
             gameplay_title(Some(&run), Some(flex_scene::Outcome::Playing)),
-            "Project Flex Rabbit — Nivel 1/2 | Alcanza la meta verde | 1.5 s | Caídas: 1 | R: reiniciar"
+            "Project Flex Rabbit — Nivel 1/2 | Alcanza la meta verde | 1.5 s | Caídas: 1 | Habilidades: ninguna | R: reiniciar"
         );
         run.on_outcome(flex_scene::Outcome::Won);
         assert!(
@@ -1490,7 +1604,7 @@ mod campaign_title_tests {
         run.on_outcome(flex_scene::Outcome::Won);
         assert_eq!(
             gameplay_title(Some(&run), Some(flex_scene::Outcome::Won)),
-            "Project Flex Rabbit — Nivel 2/2 | ¡Campaña completada! | 0.0 s | Caídas: 1 | R: reiniciar"
+            "Project Flex Rabbit — Nivel 2/2 | ¡Campaña completada! | 0.0 s | Caídas: 1 | Habilidades: ninguna | R: reiniciar"
         );
     }
 }

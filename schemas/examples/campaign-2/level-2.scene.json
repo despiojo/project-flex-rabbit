@@ -1,0 +1,57 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "La pared pegajosa",
+  "floor": { "half_extents": [32.0, 0.5, 2.0] },
+  "bodies": [
+    {
+      "id": "player",
+      "center": [0.0, 0.5, 0.0],
+      "shape": { "type": "box", "half_extents": [0.3, 0.5, 0.3] },
+      "ccd": true
+    }
+  ],
+  "platforms": [
+    {
+      "id": "tunnel_roof",
+      "center": [7.0, 1.24, 0.0],
+      "half_extents": [3.0, 0.28, 1.5]
+    },
+    {
+      "id": "climb_wall",
+      "center": [15.0, 1.2, 0.0],
+      "half_extents": [0.35, 1.2, 1.5]
+    },
+    {
+      "id": "high_ledge",
+      "center": [23.0, 2.25, 0.0],
+      "half_extents": [7.0, 0.25, 1.5]
+    }
+  ],
+  "player": {
+    "body": "player",
+    "coyote_steps": 6,
+    "jump_buffer_steps": 6,
+    "jump_release_scale": 0.5,
+    "start_abilities": ["squeeze"],
+    "appearance": "blob"
+  },
+  "gameplay": {
+    "detection": "swept_bounds",
+    "goal": { "center": [29.0, 3.1, 0.0], "half_extents": [0.8, 0.8, 0.8] },
+    "kill_y": -3.0,
+    "pickups": [
+      {
+        "id": "stick",
+        "ability": "stick",
+        "center": [3.0, 0.7, 0.0],
+        "half_extents": [0.35, 0.8, 0.8]
+      }
+    ]
+  },
+  "camera": {
+    "follow": true,
+    "bounds_x": [-2.0, 32.0],
+    "dead_zone_x": 1.5
+  }
+}
