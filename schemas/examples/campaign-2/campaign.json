@@ -1,0 +1,10 @@
+{
+  "format": "flex-campaign",
+  "version": 1,
+  "name": "Capacidades del blob",
+  "levels": [
+    "level-1.scene.json",
+    "level-2.scene.json",
+    "level-3.scene.json"
+  ]
+}

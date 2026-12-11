@@ -193,12 +193,25 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   lista sin repetir de `squeeze`, `stick` y `heavy` que `Scene::build`
   concede al cargar la escena sola. Ver
   [habilidades del jugador](#habilidades-del-jugador-2026-12-01).
+- `player.appearance` admite `box` (predeterminado) o `blob`. El blob es una
+  malla cerrada generada proceduralmente y deformada solo para render; el
+  cuerpo rígido del jugador conserva la autoridad de colisiones y gameplay.
+- `camera` es opcional: `{ "follow": true, "bounds_x": [min, max],
+  "dead_zone_x": 1.5 }`. Los límites deben ser finitos y crecientes; la zona
+  muerta está entre 0 y 4 m. El seguimiento horizontal usa la pose interpolada
+  de render y se limita a esos bordes; sin `camera` no cambia el encuadre.
 - `gameplay` es opcional, requiere un jugador válido y contiene `goal`
   (`center`, `half_extents` positivos) y `kill_y` finito. Todos los vectores
   tienen tres componentes y los números deben ser representables en f32.
   `detection` acepta `center` (predeterminado, conserva la evaluación actual)
-  o `swept_bounds`; este último está disponible para consultas de triggers,
-  pero aún no cambia la evaluación del resultado del nivel.
+  o `swept_bounds`; este último barre el segmento entre centros consecutivos
+  contra la meta y el plano de caída, usando las semiextensiones actuales del
+  jugador. Si ambos se alcanzan en un paso, gana el evento de entrada
+  anterior; en empate pierde. `pickups` es opcional (máximo 16) y cada elemento
+  declara `id`, `ability` (`squeeze`, `stick` o `heavy`), `center` y
+  `half_extents` positivos. Las recogidas se prueban antes que la meta, se
+  conceden una sola vez por partida y se aplican mediante el comando explícito
+  de habilidades. `GameplayState` evalúa estos eventos sin mutar la física.
 - Mallas (compatible hacia atrás): una caja puede usar `"shape": {"type":
   "mesh", ...}` y colisiona con la envolvente convexa de sus triángulos
   (no hay descomposición convexa); `meshes` es un array opcional de mallas
@@ -264,9 +277,13 @@ Las escenas anteriores siguen sin jugador, gameplay ni plataformas.
 calcula con slabs la primera fracción del segmento del centro que intersecta
 el `Goal` expandido por las semiextensiones actuales del jugador. La fracción
 está en `[0, 1]`; un solapamiento inicial devuelve `Some(0.0)` y tocar el
-borde cuenta como intersección. Esta función no avanza ni muta la física.
-En TASK-007, la evaluación integrada del gameplay continúa siendo por centro;
-la observación barrida de metas y pickups se añadirá en TASK-008/009.
+borde cuenta como intersección. `GameplayState::observe` usa la consulta para
+recogidas, meta y plano de caída cuando la escena selecciona `swept_bounds`;
+si meta y caída se cruzan en el mismo paso, compara sus fracciones y prioriza
+la caída en empate. La detección predeterminada `center` sigue reproduciendo
+la evaluación histórica. La consulta y la observación no avanzan ni mutan la
+física; la aplicación concede las habilidades devueltas mediante
+`Simulation::set_abilities`.
 
 ### Campaña v1 (TASK-010–014)
 
@@ -405,8 +422,43 @@ Límites medidos:
   inicial para que el replay sea idéntico.
 - En la aplicación, R recarga el documento de escena y vuelve a
   `start_abilities`; el `sim_reset` de MCP conserva las habilidades
-  concedidas. La aplicación todavía no asigna teclas a `squeeze` y `heavy` ni
-  concede habilidades por recogida (fase 2); no se han probado en live.
+  concedidas. En la aplicación, Abajo/C mantiene `squeeze`, Mayús izquierda/X
+  mantiene `heavy`, Espacio salta y A/D o flechas mueven. `stick` se activa al
+  empujar hacia una pared y puede usarse para saltar desde ella. La campaña 2
+  integra las recogidas y la progresión; su validación headless está registrada
+  más abajo.
+
+### Campaña de habilidades (TASK-018–019) — 2026-12-11
+
+`schemas\examples\campaign-2\campaign.json` es una campaña opt-in de tres
+niveles. Cada escena usa `swept_bounds`, cámara horizontal con límites y
+`appearance: "blob"`; no se añade a la galería ni sustituye la campaña
+existente. Ejecuta la campaña con `--campaign
+schemas\examples\campaign-2\campaign.json`. Las rutas de prueba usan controles
+fijos, verifican estados finitos y que una partida idle o sin la habilidad
+requerida no gane en 900 pasos.
+
+Comando comprobado: `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
+--manifest-path crates\scene\Cargo.toml --test campaign_2 -- --nocapture`.
+Toolchain Rust 1.99.1 (`58cf8f9c3`), Windows 11 Pro 10.0.26300, Ryzen 9 5950X;
+perfil test (debug), sin GPU. Base `81287ff1396b46faf3d7bdfeeb4767946e71f10c`
+más cambios locales; Rapier `3406750a38286a0d3c7d0f4be2f9d53153e81d90`
+con `friction-harness\solver-final.patch`.
+
+| Nivel | Mecánica requerida | Victoria | Saltos | Habilidades al ganar | Caja pesada X |
+|---|---|---:|---:|---|---:|
+| 1 | Aplastarse para pasar el túnel | Paso 342 | 0 | squeeze | — |
+| 2 | Adherirse y saltar desde la pared | Paso 458 | 5 | squeeze, stick | — |
+| 3 | Empujar la caja pesada bajo el techo y usarla como escalón | Paso 532 | 4 | squeeze, stick, heavy | 18,750 m |
+
+La ruta nivel 3 deja la caja más allá de X=17 m; retirar `heavy` del inicio y
+de su recogida impide ganar en el límite de 900 pasos. También fallan las rutas
+idle y las rutas sin la habilidad principal de cada nivel. Son rutas
+headless deterministas, no evidencia de control humano ni de que el nivel
+resulte divertido. La cámara y el blob tienen pruebas de lógica/unidad, pero
+la apariencia, las animaciones de habilidades, el teclado y los límites
+visuales de cámara no se han aceptado en una sesión Vulkan. El APNG guionizado
+de esta campaña sigue pendiente.
 
 ### Nivel jugable: medidas headless — 2026-11-29
 

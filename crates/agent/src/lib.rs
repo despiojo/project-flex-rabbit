@@ -73,6 +73,9 @@ pub struct ToolError {
     pub data: Option<Value>,
 }
 
+type BeforeStepHook<'a> = dyn FnMut(&mut Simulation) -> Result<(), ToolError> + 'a;
+type AfterStepHook<'a> = dyn FnMut(&Simulation) + 'a;
+
 impl ToolError {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -1615,7 +1618,7 @@ impl SimulationTools<'_> {
         input: StepInput,
         script: &[evaluate::ScriptInput],
     ) -> Result<Value, ToolError> {
-        self.step_script_with_hook(input, script, None)
+        self.step_script_with_hook(input, script, None, None)
     }
 
     fn step_script_with_plugins(
@@ -1630,7 +1633,7 @@ impl SimulationTools<'_> {
         let mut events = PluginEvents::default();
         let mut result = {
             let mut hook = |sim: &mut Simulation| events.pre_step(host, sim, MAX_BOXES);
-            self.step_script_with_hook(input, script, Some(&mut hook))
+            self.step_script_with_hook(input, script, Some(&mut hook), None)
         };
         events.attach(&mut result);
         result
@@ -1640,7 +1643,8 @@ impl SimulationTools<'_> {
         &mut self,
         input: StepInput,
         script: &[evaluate::ScriptInput],
-        mut before_step: Option<&mut dyn FnMut(&mut Simulation) -> Result<(), ToolError>>,
+        mut before_step: Option<&mut BeforeStepHook<'_>>,
+        mut after_step: Option<&mut AfterStepHook<'_>>,
     ) -> Result<Value, ToolError> {
         if !(1..=MAX_STEPS_PER_CALL).contains(&input.steps) {
             return Err(ToolError::new(
@@ -1686,6 +1690,9 @@ impl SimulationTools<'_> {
                 break;
             }
             completed += 1;
+            if let Some(observer) = after_step.as_deref_mut() {
+                observer(self.sim);
+            }
             for id in self.sim.box_ids() {
                 if let Ok(s) = self.sim.box_state(id) {
                     max_penetration = max_penetration.max(floor_top - s.bottom_y);
@@ -1909,7 +1916,24 @@ pub fn call_live_step_with_hook(
     mut before_step: impl FnMut(&mut Simulation) -> Result<(), ToolError>,
 ) -> Result<Value, ToolError> {
     let input = live_step_input(sim, arguments)?;
-    SimulationTools { sim }.step_script_with_hook(input, &[], Some(&mut before_step))
+    SimulationTools { sim }.step_script_with_hook(input, &[], Some(&mut before_step), None)
+}
+
+/// Advances a paused live request, applying a validated boundary before each
+/// step and observing each successful step before the next boundary.
+pub fn call_live_step_with_observer(
+    sim: &mut Simulation,
+    arguments: Value,
+    mut before_step: impl FnMut(&mut Simulation) -> Result<(), ToolError>,
+    mut observe: impl FnMut(&Simulation),
+) -> Result<Value, ToolError> {
+    let input = live_step_input(sim, arguments)?;
+    SimulationTools { sim }.step_script_with_hook(
+        input,
+        &[],
+        Some(&mut before_step),
+        Some(&mut observe),
+    )
 }
 
 /// Revalidates a command against the authoritative world at the host's safe boundary.

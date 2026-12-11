@@ -1,0 +1,70 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "La caja pesada",
+  "floor": { "half_extents": [32.0, 0.5, 2.0] },
+  "bodies": [
+    {
+      "id": "player",
+      "center": [0.0, 0.5, 0.0],
+      "shape": { "type": "box", "half_extents": [0.3, 0.5, 0.3] },
+      "ccd": true
+    },
+    {
+      "id": "heavy_box",
+      "center": [14.0, 0.8, 0.0],
+      "shape": { "type": "box", "half_extents": [0.9, 0.8, 0.8] },
+      "mass": 40.0,
+      "friction": 0.9
+    }
+  ],
+  "platforms": [
+    {
+      "id": "tunnel_roof",
+      "center": [6.0, 1.24, 0.0],
+      "half_extents": [2.5, 0.28, 1.5]
+    },
+    {
+      "id": "climb_wall",
+      "center": [20.0, 1.6, 0.0],
+      "half_extents": [0.35, 1.6, 1.5]
+    },
+    {
+      "id": "heavy_box_roof",
+      "center": [14.0, 2.15, 0.0],
+      "half_extents": [2.4, 0.25, 1.5]
+    },
+    {
+      "id": "high_ledge",
+      "center": [26.0, 2.25, 0.0],
+      "half_extents": [4.0, 0.25, 1.5]
+    }
+  ],
+  "player": {
+    "body": "player",
+    "coyote_steps": 6,
+    "jump_buffer_steps": 6,
+    "jump_release_scale": 0.5,
+    "heavy_mass_scale": 20.0,
+    "start_abilities": ["squeeze", "stick"],
+    "appearance": "blob"
+  },
+  "gameplay": {
+    "detection": "swept_bounds",
+    "goal": { "center": [29.0, 3.1, 0.0], "half_extents": [0.8, 0.8, 0.8] },
+    "kill_y": -3.0,
+    "pickups": [
+      {
+        "id": "heavy",
+        "ability": "heavy",
+        "center": [3.0, 0.7, 0.0],
+        "half_extents": [0.35, 0.8, 0.8]
+      }
+    ]
+  },
+  "camera": {
+    "follow": true,
+    "bounds_x": [-2.0, 32.0],
+    "dead_zone_x": 1.5
+  }
+}

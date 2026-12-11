@@ -161,6 +161,7 @@ fn convert(frame: FrameFile) -> Result<Frame, String> {
                 color: Some(color(b.color)?),
                 mesh: None,
                 render_mesh: None,
+                blob: None,
             })
         })
         .collect::<Result<_, _>>()?;

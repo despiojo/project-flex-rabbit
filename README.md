@@ -4,10 +4,10 @@ Motor de juego propio en Rust, para Windows primero, con mundo y físicas 3D
 y cámara lateral. El objetivo es explorar una animación procedural elástica
 y reactiva.
 
-La base de física rígida, el renderer inicial Vulkan y las herramientas agentic
-headless están implementados. El plan sigue en curso: quedan carga live de
-escenas por MCP, sandbox y herramientas MCP de plugins, capacidades avanzadas
-y aceptación visual completa. El estado medido y los límites están en
+La base de física rígida, el renderer Vulkan y las herramientas agentic
+headless están implementados. El segundo prototipo jugable también está
+implementado y validado headless; su aceptación visual live sigue pendiente.
+El estado medido, los límites y el trabajo restante están en
 [`plan`](plan/architecture-engine-foundation-1.md) y [`docs`](docs/).
 
 Los experimentos aislados de [ragdoll](crates/ragdoll/README.md) y
@@ -160,13 +160,12 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --scene schemas\examples\pr
 
 La meta se marca con un contorno verde; el resultado aparece en el título de
 la ventana. R reinicia el nivel. La victoria o la caída quedan registradas
-hasta reiniciar, aunque la física sigue avanzando. La meta y la caída se
-comprueban tras cada paso físico, no solo al terminar el lote de un frame.
-La comprobación usa el centro del jugador y no barre su recorrido entre pasos,
-por lo que una región suficientemente estrecha aún podría atravesarse sin
-detectarse. En control live, `sim_reset` conserva la
-escena declarativa; la última entrada del teclado o de `sim_control` queda
-activa hasta que otra la sustituya o se reinicie la simulación.
+hasta reiniciar, aunque la física sigue avanzando. La detección predeterminada
+`center` conserva la evaluación por centro; las escenas que eligen
+`swept_bounds` también barren el volumen del jugador entre pasos para metas,
+recogidas y plano de caída. En control live, `sim_reset` conserva la escena
+declarativa; la última entrada del teclado o de `sim_control` queda activa
+hasta que otra la sustituya o se reinicie la simulación.
 
 Para iniciar la campaña opt-in (tres niveles, sin cambiar el arranque
 predeterminado):
@@ -181,6 +180,23 @@ caídas. El título muestra nivel, estado, tiempo simulado y caídas. La campañ
 headless se valida con `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
 --manifest-path crates\scene\Cargo.toml --test campaign`; rutas y límites
 medidos están en [`crates/scene/README.md`](crates/scene/README.md).
+
+La segunda campaña de habilidades es independiente y también opt-in:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --campaign schemas\examples\campaign-2\campaign.json
+```
+
+En sus niveles, A/D o flechas mueven, Espacio salta, Abajo/C mantiene
+`squeeze`, y Mayús izquierda/X mantiene `heavy`; `stick` permite deslizarse y
+saltar desde una pared al empujar hacia ella. R reinicia el nivel y Enter
+avanza después de ganar. El título indica nivel, resultado, tiempo, caídas y
+habilidades disponibles. Las rutas headless ganan en 342, 458 y 532 pasos;
+el nivel 3 necesita `heavy` y termina con la caja empujada hasta X=18,750 m.
+La implementación y los límites medidos están en
+[`crates/scene/README.md`](crates/scene/README.md).
+El ensayo aislado de muelles y sus límites están en
+[`crates/blob-experiment/README.md`](crates/blob-experiment/README.md).
 
 Con `--agent-pipe NAME` en la aplicación y en `flex-mcp`, `resources/read`
 expone `measurements://live/pacing` (snapshot F2 y último informe terminado,

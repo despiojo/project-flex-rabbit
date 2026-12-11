@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use flex_physics::Abilities;
 use flex_scene::{Campaign, Outcome};
 
 pub struct CampaignRun {
@@ -8,6 +9,8 @@ pub struct CampaignRun {
     losses: u32,
     level_steps: u64,
     outcome: Outcome,
+    abilities: Abilities,
+    abilities_at_level_start: Abilities,
 }
 
 impl CampaignRun {
@@ -18,6 +21,8 @@ impl CampaignRun {
             losses: 0,
             level_steps: 0,
             outcome: Outcome::Playing,
+            abilities: Abilities::default(),
+            abilities_at_level_start: Abilities::default(),
         }
     }
 
@@ -45,6 +50,19 @@ impl CampaignRun {
         self.outcome
     }
 
+    pub fn abilities(&self) -> Abilities {
+        self.abilities
+    }
+
+    pub fn set_abilities(&mut self, abilities: Abilities) {
+        self.abilities = abilities;
+    }
+
+    pub fn set_level_start_abilities(&mut self, abilities: Abilities) {
+        self.abilities = abilities;
+        self.abilities_at_level_start = abilities;
+    }
+
     pub fn on_outcome(&mut self, outcome: Outcome) {
         if self.outcome != Outcome::Lost && outcome == Outcome::Lost {
             self.losses = self.losses.saturating_add(1);
@@ -63,12 +81,14 @@ impl CampaignRun {
             return false;
         }
         self.index += 1;
+        self.abilities_at_level_start = self.abilities;
         self.level_steps = 0;
         self.outcome = Outcome::Playing;
         true
     }
 
     pub fn restart_level(&mut self) {
+        self.abilities = self.abilities_at_level_start;
         self.level_steps = 0;
         self.outcome = Outcome::Playing;
     }
@@ -77,6 +97,8 @@ impl CampaignRun {
         self.index = 0;
         self.losses = 0;
         self.level_steps = 0;
+        self.abilities = Abilities::default();
+        self.abilities_at_level_start = Abilities::default();
         self.outcome = Outcome::Playing;
     }
 

@@ -91,6 +91,7 @@ pub const MAX_MESHES: usize = 1_000;
 pub const MAX_MODELS: usize = 16;
 pub const MAX_NAME_CHARS: usize = 128;
 pub const MAX_ID_CHARS: usize = 64;
+pub const MAX_PICKUPS: usize = 16;
 /// At most this many errors are reported; validation stops afterwards.
 pub const MAX_ERRORS: usize = 100;
 /// Reserved joint endpoint: the fixed world frame (`JointBody::World`).
@@ -157,6 +158,8 @@ pub struct Scene {
     scenario: Scenario,
     articulation: Articulation,
     gameplay: Option<Gameplay>,
+    appearance: Appearance,
+    camera: Option<CameraConfig>,
     lighting: Option<Lighting>,
     start_abilities: Abilities,
     body_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
@@ -168,6 +171,21 @@ pub enum Outcome {
     Playing,
     Won,
     Lost,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    Box,
+    Blob,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraConfig {
+    pub follow: bool,
+    pub bounds_x: [f32; 2],
+    pub dead_zone_x: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -193,6 +211,115 @@ pub struct Gameplay {
     pub goal: Goal,
     pub kill_y: f32,
     pub detection: Detection,
+    pub pickups: Vec<Pickup>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pickup {
+    pub id: String,
+    pub ability: AbilityName,
+    pub center: [f32; 3],
+    pub half_extents: [f32; 3],
+}
+
+/// Per-run trigger state. Detection never changes physics; callers apply the
+/// returned abilities through `Simulation::set_abilities`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameplayState {
+    outcome: Outcome,
+    collected: Vec<bool>,
+    last_center: [f32; 3],
+}
+
+impl GameplayState {
+    pub fn new(gameplay: &Gameplay, simulation: &Simulation) -> Self {
+        let state = simulation
+            .box_state(gameplay.player)
+            .expect("gameplay requires the scene's player body");
+        Self {
+            outcome: gameplay.evaluate(simulation),
+            collected: vec![false; gameplay.pickups.len()],
+            last_center: state.pose.translation,
+        }
+    }
+
+    pub fn observe(&mut self, gameplay: &Gameplay, simulation: &Simulation) -> Vec<AbilityName> {
+        if self.outcome != Outcome::Playing {
+            return Vec::new();
+        }
+        let state = simulation
+            .box_state(gameplay.player)
+            .expect("gameplay requires the scene's player body");
+        let current = state.pose.translation;
+        let mut granted = Vec::new();
+        for (index, pickup) in gameplay.pickups.iter().enumerate() {
+            if self.collected[index] {
+                continue;
+            }
+            let entered = match gameplay.detection {
+                Detection::Center => point_inside(current, pickup.center, pickup.half_extents),
+                Detection::SweptBounds => swept_entry(
+                    self.last_center,
+                    current,
+                    state.half_extents,
+                    Goal {
+                        center: pickup.center,
+                        half_extents: pickup.half_extents,
+                    },
+                )
+                .is_some(),
+            };
+            if entered {
+                self.collected[index] = true;
+                granted.push(pickup.ability);
+            }
+        }
+
+        if self.outcome == Outcome::Playing {
+            self.outcome = match gameplay.detection {
+                Detection::Center => gameplay.evaluate(simulation),
+                Detection::SweptBounds => {
+                    let goal_entry =
+                        swept_entry(self.last_center, current, state.half_extents, gameplay.goal);
+                    let kill_entry = if current[1] < gameplay.kill_y {
+                        Some(if self.last_center[1] < gameplay.kill_y {
+                            0.0
+                        } else {
+                            (self.last_center[1] - gameplay.kill_y)
+                                / (self.last_center[1] - current[1])
+                        })
+                    } else {
+                        None
+                    };
+                    match (goal_entry, kill_entry) {
+                        (Some(goal), Some(kill)) if goal < kill => Outcome::Won,
+                        (Some(_), Some(_)) | (None, Some(_)) => Outcome::Lost,
+                        (Some(_), None) => Outcome::Won,
+                        (None, None) => Outcome::Playing,
+                    }
+                }
+            };
+        }
+        self.last_center = current;
+        granted
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
+    }
+
+    pub fn collected(&self) -> &[bool] {
+        &self.collected
+    }
+
+    pub fn reset(&mut self, gameplay: &Gameplay, simulation: &Simulation) {
+        let state = simulation
+            .box_state(gameplay.player)
+            .expect("gameplay requires the scene's player body");
+        self.outcome = gameplay.evaluate(simulation);
+        self.collected.fill(false);
+        self.last_center = state.pose.translation;
+    }
 }
 
 /// Returns the first fraction of a center segment that overlaps an expanded trigger.
@@ -224,8 +351,9 @@ pub fn swept_entry(
         let start = f64::from(prev[axis]) - f64::from(trigger.center[axis]);
         let delta = f64::from(curr[axis]) - f64::from(prev[axis]);
         let half = f64::from(player_half[axis]) + f64::from(trigger.half_extents[axis]);
+        let tolerance = f64::from(f32::EPSILON) * start.abs().max(half).max(1.0);
         if delta == 0.0 {
-            if start.abs() > half {
+            if start.abs() > half + tolerance {
                 return None;
             }
             continue;
@@ -299,12 +427,22 @@ impl Gameplay {
     }
 }
 
+fn point_inside(point: [f32; 3], center: [f32; 3], half_extents: [f32; 3]) -> bool {
+    (0..3).all(|axis| (point[axis] - center[axis]).abs() <= half_extents[axis])
+}
+
 impl Scene {
     pub fn player(&self) -> Option<BoxId> {
         self.scenario.controller.map(|controller| controller.body)
     }
     pub fn gameplay(&self) -> Option<&Gameplay> {
         self.gameplay.as_ref()
+    }
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+    pub fn camera(&self) -> Option<CameraConfig> {
+        self.camera
     }
     pub fn lighting(&self) -> Option<&Lighting> {
         self.lighting.as_ref()
@@ -405,6 +543,8 @@ struct SceneFile {
     gameplay: Option<GameplayDef>,
     #[serde(default, deserialize_with = "optional_lighting")]
     lighting: Option<Lighting>,
+    #[serde(default)]
+    camera: Option<CameraDef>,
 }
 
 fn optional_lighting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Lighting>, D::Error> {
@@ -472,6 +612,7 @@ struct PlayerDef {
     #[serde(deserialize_with = "lossy")]
     heavy_mass_scale: f32,
     start_abilities: Vec<AbilityName>,
+    appearance: Appearance,
 }
 
 /// Ability names accepted by `player.start_abilities`.
@@ -485,6 +626,15 @@ pub enum AbilityName {
 
 impl AbilityName {
     pub const ALL: [AbilityName; 3] = [Self::Squeeze, Self::Stick, Self::Heavy];
+
+    pub fn parse_name(name: &str) -> Option<Self> {
+        match name {
+            "squeeze" => Some(Self::Squeeze),
+            "stick" => Some(Self::Stick),
+            "heavy" => Some(Self::Heavy),
+            _ => None,
+        }
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -531,8 +681,23 @@ impl Default for PlayerDef {
             wall_jump_speed_x: c.wall_jump_speed_x,
             heavy_mass_scale: c.heavy_mass_scale,
             start_abilities: Vec::new(),
+            appearance: Appearance::Box,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CameraDef {
+    follow: bool,
+    #[serde(deserialize_with = "lossy2")]
+    bounds_x: [f32; 2],
+    #[serde(default = "default_camera_dead_zone", deserialize_with = "lossy")]
+    dead_zone_x: f32,
+}
+
+fn default_camera_dead_zone() -> f32 {
+    1.5
 }
 
 #[derive(Deserialize)]
@@ -543,6 +708,19 @@ struct GameplayDef {
     kill_y: f32,
     #[serde(default)]
     detection: Detection,
+    #[serde(default)]
+    pickups: Vec<PickupDef>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PickupDef {
+    id: String,
+    ability: String,
+    #[serde(deserialize_with = "lossy3")]
+    center: [f32; 3],
+    #[serde(deserialize_with = "lossy3")]
+    half_extents: [f32; 3],
 }
 
 #[derive(Deserialize)]
@@ -689,6 +867,10 @@ fn lossy_some<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::
 
 fn lossy3<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 3], D::Error> {
     <[f64; 3]>::deserialize(d).map(|v| v.map(|x| x as f32))
+}
+
+fn lossy2<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 2], D::Error> {
+    <[f64; 2]>::deserialize(d).map(|v| v.map(|x| x as f32))
 }
 
 fn lossy3_opt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[f32; 3]>, D::Error> {
@@ -1405,6 +1587,10 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             });
         }
     }
+    let appearance = file
+        .player
+        .as_ref()
+        .map_or(Appearance::Box, |player| player.appearance);
     let controller = file.player.as_ref().and_then(|player| {
         for (field, value) in [
             ("max_speed", player.max_speed),
@@ -1497,6 +1683,25 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             heavy_mass_scale: player.heavy_mass_scale,
         })
     });
+    let camera = file.camera.map(|camera| {
+        e.finite(&camera.bounds_x, "/camera/bounds_x");
+        e.check(
+            camera.bounds_x[1] > camera.bounds_x[0],
+            "/camera/bounds_x",
+            "maximum X must be greater than minimum X",
+        );
+        e.within(camera.dead_zone_x, 0.0, 4.0, "/camera/dead_zone_x".into());
+        e.check(
+            !camera.follow || controller.is_some(),
+            "/camera/follow",
+            "camera follow requires a valid player",
+        );
+        CameraConfig {
+            follow: camera.follow,
+            bounds_x: camera.bounds_x,
+            dead_zone_x: camera.dead_zone_x,
+        }
+    });
     let mut start_abilities = Abilities::default();
     for ability in file
         .player
@@ -1517,11 +1722,56 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             "/gameplay",
             "gameplay requires a valid player",
         );
+        if gameplay.pickups.len() > MAX_PICKUPS {
+            e.push(
+                ErrorCode::LimitExceeded,
+                "/gameplay/pickups",
+                format!("at most {MAX_PICKUPS} pickups"),
+            );
+        }
+        let mut pickup_ids = Vec::new();
+        let mut pickups = Vec::with_capacity(gameplay.pickups.len().min(MAX_PICKUPS));
+        for (index, pickup) in gameplay.pickups.into_iter().enumerate() {
+            let path = format!("/gameplay/pickups/{index}");
+            e.check(
+                valid_id(&pickup.id),
+                format!("{path}/id"),
+                "invalid identifier",
+            );
+            if pickup_ids.iter().any(|id| id == &pickup.id) {
+                e.push(
+                    ErrorCode::InvalidValue,
+                    format!("{path}/id"),
+                    format!("duplicate pickup id \"{}\"", pickup.id),
+                );
+            }
+            pickup_ids.push(pickup.id.clone());
+            let ability = AbilityName::parse_name(&pickup.ability);
+            if ability.is_none() {
+                e.push(
+                    ErrorCode::InvalidValue,
+                    format!("{path}/ability"),
+                    format!("unknown ability \"{}\"", pickup.ability),
+                );
+            }
+            let center_path = format!("{path}/center");
+            e.finite(&pickup.center, &center_path);
+            e.positive3(&pickup.half_extents, format!("{path}/half_extents"));
+            if let Some(ability) = ability {
+                pickups.push(Pickup {
+                    id: pickup.id,
+                    ability,
+                    center: pickup.center,
+                    half_extents: pickup.half_extents,
+                });
+            }
+        }
         controller.map(|controller| Gameplay {
             player: controller.body,
             goal: gameplay.goal,
             kill_y: gameplay.kill_y,
             detection: gameplay.detection,
+            pickups,
         })
     });
 
@@ -1547,6 +1797,8 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         },
         articulation: Articulation { box_locks, joints },
         gameplay,
+        appearance,
+        camera,
         lighting: file.lighting,
         start_abilities,
         body_render_meshes,

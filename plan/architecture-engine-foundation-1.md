@@ -2,7 +2,7 @@
 goal: Define the foundation plan for project-flex-rabbit
 version: 1.0
 date_created: 2026-11-28
-last_updated: 2026-11-30
+last_updated: 2026-12-11
 owner: project-flex-rabbit
 status: 'In progress'
 tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
@@ -12,9 +12,9 @@ tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
 
 ![Status: In progress](https://img.shields.io/badge/status-In%20progress-yellow)
 
-This plan tracks the architecture and validation of a Windows-first, custom 3D game engine in Rust. The rigid-body foundation, a provisional playable slice, and Blender mesh import are implemented; the plan remains in progress.
+This plan tracks the architecture and validation of a Windows-first, custom 3D game engine in Rust. The rigid-body foundation, a provisional playable slice, Blender mesh import, and the headless implementation of a second ability-based prototype are implemented; visual acceptance remains pending.
 
-### Current checklist — 2026-11-30
+### Current checklist — 2026-12-11
 
 - [x] Provisional prototype with player, platforms, goal, restart and bounce pad; the updated route reaches the goal headlessly and replays exactly (TASK-027–032).
 - [x] The first phase of the [game prototype plan](feature-game-prototype-1.md) evaluates and latches gameplay outcomes after each fixed step; it still samples the player center rather than sweeping between steps.
@@ -35,7 +35,9 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] `flex://catalog/availability` lists all seven examples; a protocol test checks the published list against resource discovery.
 - [x] Headless CI includes the standalone `crates\model` tests alongside physics, agent, scene and plugin-api. The updated GitHub Actions workflow has not yet run.
 - [ ] Add a preserved visual album capture for the Blender import milestone; the previously observed live frame was not saved as an album artifact.
-- [ ] Execute the [second game prototype plan](feature-game-prototype-2.md): ability-based progression (squeeze, stick, heavy) with a render-only reactive blob around the rigid player core, swept pickup detection, horizontal camera follow, a three-level ability campaign, and an isolated spring-cluster blob experiment. Phase 1 (abilities in the physics controller, scene fields and MCP `sim_set_abilities`) is done and tested headless as of 2026-12-01; TASK-007 implementation adds opt-in swept-bound detection and the pure segment-vs-expanded-trigger query (2026-12-05), but required Windows-toolchain tests are blocked on this Linux host. Pickups, gameplay observation, campaign progression, keys and live validation remain pending.
+- [x] Implement the second game prototype headlessly: squeeze/stick/heavy progression, swept pickup detection, render-only reactive blob, horizontal camera follow and an opt-in three-level campaign. Windows MSVC tests and campaign-scene validation pass; headless wins occur at 342/458/532 steps, and the level-3 box is pushed past X=17 m. The isolated spring-cluster experiment completes its 3,600-step matrix with finite states and no quarantine; measured limits favor retaining the rigid core. Details in [the second prototype plan](feature-game-prototype-2.md), [`crates\scene\README.md`](../crates/scene/README.md) and [`crates\blob-experiment\README.md`](../crates/blob-experiment/README.md).
+- [ ] Complete TASK-023 live Vulkan keyboard acceptance and visual review of ability feel, blob deformation and camera bounds. Headless suites and scene validation pass; strict clippy `--all-targets` passes for the root and modified standalone crates.
+- [ ] Complete TASK-022 and TASK-024 APNG captures; the current connected `flex-motor` server exposes headless recording only, not live frame recording or screenshots.
 
 ## 1. Requirements & Constraints
 

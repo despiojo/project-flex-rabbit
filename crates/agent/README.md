@@ -303,6 +303,12 @@ los índices de caja siguen el orden de `body_ids`. `sim_reset` reconstruye la
 escena con sus uniones; `sim_create` la descarta. Las cajas añadidas después
 con `sim_add_box` no tienen id de escena.
 
+El parser también valida los campos declarativos opcionales de jugador y
+gameplay, incluidos `appearance`, `camera`, `detection` y `pickups`. El
+controlador físico y `sim_set_abilities` sí se pueden ensayar por MCP; el
+protocolo no evalúa metas, recoge habilidades ni ejecuta la progresión de una
+campaña. `appearance` y `camera` son propiedades del render de la aplicación.
+
 Grabación: si la base vigente es una escena, `sim_record` guarda
 `initial_scene` (documento) en lugar de `initial_scenario`; el esquema sigue
 siendo 1 y las grabaciones previas siguen siendo válidas. Un
