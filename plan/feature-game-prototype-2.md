@@ -139,6 +139,16 @@ plan.
 | TASK-024 | Capture one APNG of a scripted live run of the three levels over the pipe into `docs\album\YYYY-MM-DD-ability-campaign.png` (date of capture, never overwriting) and add its row to `docs\album\README.md`. | Pending: live `frame_record` unavailable in this session | |
 | TASK-025 | Document in Spanish: abilities and their tuning in `crates\physics` docs and `crates\scene\README.md` (with measured results and limits), `appearance`, pickups, `detection` and `camera` in `crates\scene\README.md`, the new MCP tool and fields in `crates\agent\README.md`, the second campaign and keys in `README.md` (section *Motor*); update `plan\architecture-engine-foundation-1.md` and `docs\agentic.md`. Set this plan's status to `Completed` only when TASK-001–TASK-024 are done. | Yes | 2026-12-11 |
 
+The second campaign now selects the `jelly` appearance (previously `sponge`):
+the gameplay box keeps its collider and controller, and a Rapier skin of 20
+particles (joint motors to home points, neighbour springs, world contacts)
+deforms on landing and turns into a cohesive puddle while melt (F) is held.
+The skin applies real forces to the core, so headless routes now win at
+342/514/529 steps (sponge/box: 342/458/532). `blob` and `sponge` remain
+available as render-only profiles. This revisits ALT-002 with a hybrid: the
+many-body skin does not replace ground detection, controller, camera or
+pickups.
+
 ## 3. Alternatives
 
 - **ALT-001**: Make the player a real soft body from `crates\deformables` now. Rejected: not integrated in the engine, never evaluated as a character, and the experiment records manifold penetration problems; it would turn the prototype into research.

@@ -71,6 +71,8 @@ pub(super) struct ScriptInput {
     squeeze: bool,
     #[serde(default)]
     heavy: bool,
+    #[serde(default)]
+    melt: bool,
 }
 
 impl ScriptInput {
@@ -80,6 +82,7 @@ impl ScriptInput {
             jump: self.jump,
             squeeze: self.squeeze,
             heavy: self.heavy,
+            melt: self.melt,
         }
     }
 }

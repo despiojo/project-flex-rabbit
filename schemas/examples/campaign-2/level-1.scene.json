@@ -23,7 +23,7 @@
     "coyote_steps": 6,
     "jump_buffer_steps": 6,
     "jump_release_scale": 0.5,
-    "appearance": "blob"
+    "appearance": "jelly"
   },
   "gameplay": {
     "detection": "swept_bounds",

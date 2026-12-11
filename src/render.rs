@@ -1506,19 +1506,19 @@ impl Renderer {
                     pass.set_vertex_buffer(0, primitive.vertices.slice(..));
                     pass.draw(0..primitive.vertex_count, instance..instance + 1);
                 }
-                if let Some((vertex_count, instance)) = counts.blob {
-                    pass.set_pipeline(&self.pipeline);
-                    pass.set_bind_group(0, camera, &[]);
-                    pass.set_vertex_buffer(0, self.blob_vertices.slice(..));
-                    pass.set_vertex_buffer(1, self.instances.slice(..));
-                    pass.draw(0..vertex_count, instance..instance + 1);
-                }
             } else {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, camera, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.draw(0..mesh.vertex_count, instance..instance + 1);
             }
+        }
+        if let Some((vertex_count, instance)) = counts.blob {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, camera, &[]);
+            pass.set_vertex_buffer(0, self.blob_vertices.slice(..));
+            pass.set_vertex_buffer(1, self.instances.slice(..));
+            pass.draw(0..vertex_count, instance..instance + 1);
         }
         if counts.lines != 0 {
             pass.set_pipeline(&self.line_pipeline);

@@ -255,8 +255,9 @@ una ventana de coyote tras dejar el apoyo y recordar la pulsación antes de
 aterrizar. En el flanco de liberación, `jump_release_scale` multiplica la
 velocidad ascendente positiva.
 
-`sim_control` admite además `squeeze` y `heavy` (mantenidos, `false` por
-defecto); solo actúan si la habilidad correspondiente está concedida.
+`sim_control` admite además `squeeze`, `heavy` y `melt` (mantenidos, `false`
+por defecto); `squeeze` y `heavy` solo actúan si la habilidad correspondiente
+está concedida y `melt` solo si la escena usa `appearance: "jelly"`.
 `sim_set_abilities` recibe `{squeeze, stick, heavy}` (booleanos, `false` por
 defecto) y sustituye el conjunto completo; `sim_reset` lo conserva, y se graba
 y reproduce como los demás comandos de mutación. El controlador admite los
@@ -267,8 +268,10 @@ y sus medidas están en [`crates/scene/README.md`](../scene/README.md#habilidade
 
 `sim_state`, los comandos que devuelven estado y el informe de `sim_step`
 incluyen `platforms: [{id, pose, half_extents, collider}]` y
-`controller: {spec, input: {move_x, jump, squeeze, heavy}, grounded, jumps,
-abilities: {squeeze, stick, heavy}, squeezed, clinging, heavy}` (o `null`).
+`controller: {spec, input: {move_x, jump, squeeze, heavy, melt}, grounded, jumps,
+abilities: {squeeze, stick, heavy}, squeezed, clinging, heavy, liquid}` (o `null`)
+y `soft_body: {liquid, particle_radius, particles: [{position, home,
+touching}]}` (o `null` sin piel).
 `include_boxes: false` solo omite las cajas, no estas dos propiedades.
 `grounded` describe los contactos del último paso, no una predicción.
 Los índices de plataformas son independientes de los de cajas; ambos

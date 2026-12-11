@@ -47,7 +47,7 @@
     "jump_release_scale": 0.5,
     "heavy_mass_scale": 20.0,
     "start_abilities": ["squeeze", "stick"],
-    "appearance": "blob"
+    "appearance": "jelly"
   },
   "gameplay": {
     "detection": "swept_bounds",

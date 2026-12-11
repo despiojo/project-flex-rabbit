@@ -229,6 +229,13 @@ impl PhysicalScene {
         self.simulation.abilities()
     }
 
+    /// The player has a Rapier soft skin (appearance `jelly`).
+    pub fn has_soft_body(&self) -> bool {
+        self.simulation
+            .controller_state()
+            .is_some_and(|state| state.spec.soft_body.is_some())
+    }
+
     fn step_blob_visual(
         visual: &mut Option<BlobVisual>,
         simulation: &Simulation,
@@ -468,9 +475,15 @@ impl PhysicalScene {
         let gameplay_state = scene
             .gameplay()
             .map(|gameplay| flex_scene::GameplayState::new(gameplay, &simulation));
-        let blob_visual = (scene.appearance() == flex_scene::Appearance::Blob
-            && simulation.controller_state().is_some())
-        .then(BlobVisual::new);
+        let blob_visual = simulation
+            .controller_state()
+            .and_then(|_| match scene.appearance() {
+                flex_scene::Appearance::Box => None,
+                flex_scene::Appearance::Blob => Some(BlobVisual::new()),
+                flex_scene::Appearance::Sponge => Some(BlobVisual::sponge()),
+                // Rapier owns the skin; poses() meshes its particles directly.
+                flex_scene::Appearance::Jelly => None,
+            });
         let parameters = Parameters {
             gravity: simulation.gravity(),
             timestep_seconds: simulation.timestep_seconds() as f32,
@@ -1211,14 +1224,15 @@ impl PhysicalScene {
             .simulation
             .controller_state()
             .map(|state| state.spec.body);
-        let show_blob = self
-            .active_scene_document
-            .as_ref()
-            .is_some_and(|scene| scene.appearance() == flex_scene::Appearance::Blob);
         let blob_mesh = self
             .blob_visual
             .as_ref()
             .map(|visual| visual.mesh(self.alpha));
+        let soft_body = self.simulation.soft_body_state();
+        let heavy = self
+            .simulation
+            .controller_state()
+            .is_some_and(|state| state.heavy);
         let mut poses =
             self.simulation
                 .box_ids()
@@ -1248,9 +1262,20 @@ impl PhysicalScene {
                             .active_scene_document
                             .as_ref()
                             .and_then(|scene| scene.body_render_mesh_at(index)),
-                        blob: (show_blob && player == Some(id))
-                            .then(|| blob_mesh.clone())
-                            .flatten(),
+                        blob: if player == Some(id) {
+                            match &soft_body {
+                                Some(soft) => Some(crate::blob::soft_body_mesh(
+                                    soft,
+                                    pose.translation,
+                                    state.half_extents,
+                                    self.alpha,
+                                    heavy,
+                                )),
+                                None => blob_mesh.clone(),
+                            }
+                        } else {
+                            None
+                        },
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -1949,6 +1974,157 @@ mod tests {
         assert!(state.pose.translation[0] > state.previous_pose.translation[0]);
         let drawn = scene.poses().unwrap()[0].position[0];
         assert!(drawn > state.previous_pose.translation[0] && drawn < state.pose.translation[0]);
+    }
+
+    #[test]
+    fn sponge_campaign_wall_route_changes_only_the_player_mesh() {
+        let now = Instant::now();
+        let document = include_str!("../schemas/examples/campaign-2/level-2.scene.json");
+        let load = |document: &str| {
+            let mut scene = PhysicalScene::new().unwrap();
+            scene
+                .load_document(
+                    flex_scene::parse(document.as_bytes()).unwrap(),
+                    "test".into(),
+                    None,
+                    now,
+                )
+                .unwrap();
+            scene.set_paused(true, now);
+            scene
+        };
+        let mut sponge = load(&document.replace("\"jelly\"", "\"sponge\""));
+        let mut control = load(&document.replace("\"jelly\"", "\"box\""));
+        let initial = sponge.poses().unwrap()[0].blob.take().unwrap();
+        let mut won_at = None;
+        let mut changed = false;
+        let mut clung = false;
+        for step in 0..600 {
+            let input = ControlInput {
+                move_x: 1.0,
+                jump: step >= 160 && (step - 160) % 64 < 24,
+                squeeze: true,
+                heavy: false,
+                melt: false,
+            };
+            for scene in [&mut sponge, &mut control] {
+                scene.set_player_input(input);
+                scene.single_step().unwrap();
+            }
+            for id in sponge.simulation.box_ids() {
+                assert_eq!(
+                    sponge.simulation.box_state(id).unwrap(),
+                    control.simulation.box_state(id).unwrap()
+                );
+            }
+            let controller = sponge.simulation.controller_state().unwrap();
+            assert_eq!(Some(controller), control.simulation.controller_state());
+            clung |= controller.clinging;
+            assert_eq!(sponge.gameplay_outcome(), control.gameplay_outcome());
+            let mut poses = sponge.poses().unwrap();
+            let mesh = poses[0].blob.take().unwrap();
+            assert!(poses.iter().all(|pose| pose.blob.is_none()));
+            assert!(
+                control
+                    .poses()
+                    .unwrap()
+                    .iter()
+                    .all(|pose| pose.blob.is_none())
+            );
+            changed |= mesh.vertices != initial.vertices;
+            if sponge.gameplay_outcome() == Some(flex_scene::Outcome::Won) {
+                won_at = Some(step + 1);
+                break;
+            }
+        }
+        assert!(changed);
+        assert!(clung);
+        assert_eq!(won_at, Some(458));
+        sponge.reset(now).unwrap();
+        assert_eq!(
+            sponge.poses().unwrap()[0].blob.as_ref().unwrap().vertices,
+            initial.vertices
+        );
+    }
+
+    #[test]
+    fn jelly_campaign_mesh_follows_rapier_particles_and_melts() {
+        let now = Instant::now();
+        let document = include_str!("../schemas/examples/campaign-2/level-2.scene.json");
+        let mut scene = PhysicalScene::new().unwrap();
+        scene
+            .load_document(
+                flex_scene::parse(document.as_bytes()).unwrap(),
+                "test".into(),
+                None,
+                now,
+            )
+            .unwrap();
+        scene.set_paused(true, now);
+        assert!(scene.has_soft_body());
+        assert!(scene.blob_visual.is_none());
+        let mesh_bounds = |scene: &PhysicalScene| {
+            let poses = scene.poses().unwrap();
+            let pose = &poses[0];
+            let mesh = pose.blob.as_ref().unwrap();
+            assert!(poses[1..].iter().all(|pose| pose.blob.is_none()));
+            let (mut min, mut max) = (f32::MAX, f32::MIN);
+            for vertex in &mesh.vertices {
+                let y = vertex.position[1] * pose.half_extents[1] + pose.position[1];
+                min = min.min(y);
+                max = max.max(y);
+            }
+            (min, max, mesh.color)
+        };
+        let (rest_bottom, rest_top, rest_color) = mesh_bounds(&scene);
+        let rest_height = rest_top - rest_bottom;
+        let mut won_at = None;
+        let mut deformation: f32 = 0.0;
+        for step in 0..600 {
+            scene.set_player_input(ControlInput {
+                move_x: 1.0,
+                jump: step >= 160 && (step - 160) % 64 < 24,
+                squeeze: true,
+                ..ControlInput::default()
+            });
+            scene.single_step().unwrap();
+            let soft = scene.simulation.soft_body_state().unwrap();
+            let (bottom, top, _) = mesh_bounds(&scene);
+            assert!(bottom > -0.02, "mesh stays above the floor");
+            // The mesh is rebuilt from Rapier particle poses, not animated.
+            let particle_top = soft
+                .particles
+                .iter()
+                .map(|p| p.position[1])
+                .fold(f32::MIN, f32::max);
+            let r = soft.spec.particle_radius;
+            assert!(
+                (particle_top - 1e-3..=particle_top + r + 1e-3).contains(&top),
+                "top={top} particle_top={particle_top}"
+            );
+            deformation = deformation.max((top - bottom - rest_height).abs());
+            if scene.gameplay_outcome() == Some(flex_scene::Outcome::Won) {
+                won_at = Some(step + 1);
+                break;
+            }
+        }
+        assert!(deformation > 0.05, "jumps and walls deform the skin");
+        assert_eq!(won_at, Some(514));
+        scene.reset(now).unwrap();
+        scene.set_player_input(ControlInput {
+            melt: true,
+            ..ControlInput::default()
+        });
+        for _ in 0..120 {
+            scene.single_step().unwrap();
+        }
+        let (_, melted_top, melted_color) = mesh_bounds(&scene);
+        assert!(scene.simulation.controller_state().unwrap().liquid);
+        assert_ne!(melted_color, rest_color);
+        assert!(
+            melted_top < 0.45,
+            "the liquid lies on the floor: {melted_top}"
+        );
     }
 
     #[test]

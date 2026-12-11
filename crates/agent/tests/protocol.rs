@@ -1293,7 +1293,7 @@ fn player_control_moves_jumps_on_edges_and_replays_exactly() {
     let reset = call(&mut server, "sim_reset", json!({}))["structuredContent"].clone();
     assert_eq!(
         reset["controller"]["input"],
-        json!({ "move_x": 0.0, "jump": false, "squeeze": false, "heavy": false })
+        json!({ "move_x": 0.0, "jump": false, "squeeze": false, "heavy": false, "melt": false })
     );
     assert_eq!(reset["controller"]["jumps"], 0);
     assert_eq!(
