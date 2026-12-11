@@ -171,6 +171,64 @@ independencia mecánica o correspondencia de todos los materiales, cargas,
 triangulaciones o escenarios de juego. El corte volumétrico anterior sí
 comprueba la separación por impulsos de sus piezas.
 
+#### Protocolo de independencia tras el desgarro automático
+
+Se reconstruyen dos copias de la tela anterior, ambas con `tear_strain = 0,5`,
+sin azar y con la misma rampa y guías. Después del paso 180 se desactivan los
+grupos de contacto de los colliders de ambas copias y se aplica un único
+impulso de 0,05 N·s en +Z a la pieza que contiene la primera partícula guiada
+remapeada, solo en una copia. Se mantienen las guías en el punto final
+durante 60 pasos más a 1/60 s, sin gravedad.
+
+Se calcula el máximo `|z_impulso - z_control|` en metros sobre los pasos
+181–240 y sobre las partículas correspondientes, por separado para la pieza
+impulsada y para todas las demás. Se exigen al menos dos piezas y estados
+iniciales coincidentes; cualquier evento adicional de desgarro, cambio de
+identidad o recuento de partículas, estado no finito o cuarentena invalida la
+comparación. La hipótesis exige una respuesta superior a 1 mm en la pieza
+impulsada, una diferencia de hasta 1 µm en las demás y resultados repetibles
+al reconstruir el ensayo. Solo se evalúa este protocolo sin contacto, no la
+autocolisión, otras cargas ni independencia bajo acoplamiento externo.
+
+Comando para medir y mostrar ambos máximos:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --release --locked --manifest-path crates\deformables\Cargo.toml -j 1 --test lateral automatically_torn_cloth_responds_independently_to_z_impulse -- --exact --nocapture --test-threads=1
+```
+
+#### Resultados de independencia tras el desgarro — 2026-12-06
+
+La validación exclusiva comunicada por el coordinador produjo:
+
+| Piezas | Máx. diferencia Z, pieza impulsada | Máx. diferencia Z, otras piezas |
+|-------:|---------------------------------:|-------------------------------:|
+| 2 | 0,068221495 m | 0,0 m |
+
+La prueba release del protocolo anterior pasó y reconstruyó la comparación
+dos veces con informes idénticos. La pieza impulsada superó 1 mm de respuesta
+y la otra no mostró diferencia Z frente al control (umbral 1 µm).
+No hubo cambios de topología durante la continuación, estados no finitos
+ni cuarentena. Esto apoya independencia para esa tela y ese impulso **sin
+contacto**, no para otros materiales, autocolisión ni cargas externas.
+No resuelve los aproximadamente 50 mm de penetración de manifold del ensayo
+de fragmentos rígidos ni establece una restricción exacta del plano.
+
+Procedencia comunicada: base del repositorio
+`81287ff1396b46faf3d7bdfeeb4767946e71f10c` más los cambios locales del ensayo;
+Rust 1.99.1 (`58cf8f9c3`), Windows 11 Pro 10.0.26300, AMD Ryzen 9 5950X;
+Rapier base `3406750a38286a0d3c7d0f4be2f9d53153e81d90`, huella del diff
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06`.
+La suite debug pasó 18 pruebas (3 + 8 + 5 + 2) y Clippy no emitió advertencias
+con `-D warnings`. Además del comando release anterior, se ejecutaron:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\deformables\Cargo.toml -j 1 -- --test-threads=1
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --manifest-path crates\deformables\Cargo.toml -j 1 --all-targets -- -D warnings
+```
+
+La captura de este nuevo comportamiento sigue pendiente en el álbum; las
+trazas anteriores de impacto y fragmentos no representan este ensayo.
+
 ### Impacto de una caja rígida en el deformable — 2026-11-30
 
 Se evalúa si un impacto dinámico descentrado también induce deriva Z y cómo
