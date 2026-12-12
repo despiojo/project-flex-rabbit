@@ -54,6 +54,31 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --start-paused --plugin-was
 - `flex-mcp` headless acepta las mismas opciones (salvo `--start-paused`,
   porque no da pasos automáticos) con el mismo cargador, `flex_agent::wasm`.
 
+## Ejemplo: viento y vórtice
+
+[`wasm-wind.wat`](../../schemas/examples/plugins/wasm-wind.wat) y su
+[binario](../../schemas/examples/plugins/wasm-wind.wasm), compilado con
+`wat 1.263.0`, solo usan `read_bodies` y `command_bodies`. Para probarlo:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --start-paused --plugin-wasm schemas\examples\plugins\wasm-wind.wasm --plugin-wasm-allow read_bodies,command_bodies --plugin-wasm-fuel 10000 --agent-pipe flex-wind
+```
+
+El viento actúa sobre X con una senoide aproximada por un polinomio, de
+amplitud 0,08 N·s por paso y período de 120 ticks. El vórtice gira en el
+plano XY en torno a `(0, 3)` m: para una posición `(dx, dy)` relativa
+al centro, el impulso es `0,025 × (-dy, dx) × (1 - r²/16)` dentro de un
+radio de 4 m, y cero fuera. El impulso combinado no supera
+0,10 N·s y su componente Z es cero. Solo se recorren los índices 0–63,
+con un máximo de un impulso no nulo por caja y paso; las cajas con
+índices superiores no reciben impulsos.
+
+El ajuste es a 60 Hz (período de 2 s); el invitado no lee ni compensa el
+paso de tiempo. La memoria del módulo está fijada a una página de 64 KiB.
+El límite de 10 000 unidades de fuel por llamada lo impone el anfitrión:
+usa `--plugin-wasm-fuel 10000` o configura `SandboxLimits::fuel_per_call`
+al cargar el módulo desde Rust.
+
 ## Carga
 
 `WasmPlugin::load` no registra nada si falla y devuelve un `LoadError` con
@@ -111,6 +136,7 @@ Bits de capacidad: `read_world` 1, `read_bodies` 2, `read_contacts` 4,
 | `add_box` | `(cx, cy, cz, hx, hy, hz, masa, vx, vy, vz: f32) -> i32`; resto de `BoxSpec::default()` | `spawn_bodies` |
 | `set_box_locks` | `(index, máscara) -> i32`; bits 0-2 traslación XYZ, 3-5 rotación XYZ | `command_bodies` |
 | `set_box_properties` | `(index, fricción, restitución, amort. lineal, amort. angular: f32, ccd: 0/1) -> i32` | `command_bodies` |
+| `apply_box_impulse` | `(index: i32, x, y, z: f32) -> i32`; impulso lineal en N·s en coordenadas del mundo, aplicado en el siguiente paso fijo | `command_bodies` |
 
 Las funciones del host nunca atrapan por errores del invitado. Devuelven un
 estado: `0` correcto, `-1` capacidad denegada, `-2` presupuesto de 64
@@ -161,7 +187,7 @@ segmentos y parámetros; validación completa; compilación ansiosa
   contabilizan las estructuras internas de `wasmi` (código traducido y pila),
   la copia del mundo ni la cola de comandos (máximo 64). La compilación
   ansiosa traduce todo el módulo, hasta 1 MiB, en la carga.
-- **E/S:** el invitado solo ve las 10 funciones de la ABI. No hay WASI ni
+- **E/S:** el invitado solo ve las funciones enumeradas en la ABI. No hay WASI ni
   importaciones arbitrarias. Las únicas salidas son los comandos validados
   cuyas capacidades haya autorizado expresamente el anfitrión.
 - **Aislamiento:** cada plugin tiene su propio `Engine`, `Store` e instancia.
@@ -227,3 +253,31 @@ midieron el tiempo de carga, el coste de las funciones del host o de copiar el
 mundo, el consumo total del proceso, el perfil optimizado ni la ejecución en
 otras máquinas. El fuel y los límites por plugin no acotan el tiempo total de
 un paso con varios plugins.
+
+## Viento y vórtice: resultados headless — 2026-12-12
+
+Revisión base `13c0ed9b08b045bed0efd69e8b9c63abaafcef9d` más el
+ejemplo de esta revisión. Windows 11 Pro 10.0.26300, AMD Ryzen 9 5950X,
+`rustc 1.99.1 (58cf8f9c3 2026-10-13)`, perfil de pruebas sin optimizar
+y features del manifiesto. Fork Rapier `3406750a38286a0d3c7d0f4be2f9d53153e81d90`,
+diff `20b183b1edfa643ef73a43d3eee29fcb5c0eac06`.
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked -j 1 --manifest-path crates\plugin-wasm\Cargo.toml -- --nocapture --test-threads=1
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked -j 1 --manifest-path crates\plugin-wasm\Cargo.toml --all-targets -- -D warnings
+```
+
+Una ejecución por escenario, semilla 0, sin gravedad y con cajas de 1 kg:
+
+| Ensayo | Observación |
+|---|---|
+| Fuel, 121 hooks con posiciones fijas en el vórtice | Picos de 76 / 175 / 6 727 / 6 727 unidades para 0 / 1 / 64 / 80 cajas. Con 80 cajas solo se enviaron impulsos a los primeros 64 índices. |
+| Impulso y memoria | Magnitud máxima de 0,100000 N·s; componente Z nula. Memoria de 64 KiB bajo un límite de 10 000 unidades de fuel por llamada. |
+| Agotamiento forzado | Con 161 unidades y dos cajas, el hook agotó el fuel, no aplicó impulsos y otro plugin siguió activo. |
+| Viento, 121 pasos físicos a 60 Hz | En una caja fuera del vórtice, la aceleración X respecto al control sin plugin fue +3,3975 / +4,8000 / 0 / −4,8000 / 0 m/s² en los ticks 15 / 30 / 60 / 90 / 120. |
+| Vórtice, primer paso físico | Las cajas a ±2 m en X respecto al centro cambiaron su velocidad Y en +0,03750 / −0,03750 m/s, sin cambio en Z. |
+
+La suite pasó 33 pruebas y comprobó la paridad exacta WAT/WASM y el
+rechazo al omitir cualquiera de las dos capacidades. El fuel no mide
+el coste del anfitrión ni el tiempo de física. No se hizo una prueba
+gráfica ni se midió latencia en tiempo real.

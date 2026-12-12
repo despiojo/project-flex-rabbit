@@ -8,7 +8,7 @@ use flex_plugin_api::{Capabilities, Capability};
 pub const IMPORT_MODULE: &str = "flex";
 
 /// Host functions a guest may import, with their Wasm signatures.
-pub const IMPORTS: [(&str, &str); 10] = [
+pub const IMPORTS: [(&str, &str); 11] = [
     ("gravity", "(out: i32) -> i32; writes 3 x f32"),
     ("timestep", "(out: i32) -> i32; writes f64 seconds"),
     ("is_paused", "() -> i32; 1 paused, 0 running"),
@@ -27,6 +27,10 @@ pub const IMPORTS: [(&str, &str); 10] = [
     (
         "set_box_properties",
         "(index: i32, friction, restitution, linear_damping, angular_damping: f32, ccd: i32) -> i32",
+    ),
+    (
+        "apply_box_impulse",
+        "(index: i32, x, y, z: f32) -> i32; impulse in world-space N*s",
     ),
 ];
 
