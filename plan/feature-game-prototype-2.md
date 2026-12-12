@@ -127,7 +127,7 @@ plan.
 |------|-------------|-----------|------|
 | TASK-020 | Create the isolated crate `crates\blob-experiment` (own workspace and `Cargo.lock`, depending only on `third_party\rapier\crates\rapier3d`, like `crates\deformables`). Build a 2D-plane blob: one core ball plus 8 and 12 rim balls (two variants), rim-to-core and rim-to-neighbor spring joints (Rapier `SpringJoint`), Z translation and all rotations locked as in the engine. Drive it with a horizontal force/velocity target on all bodies, a jump impulse when any rim ball has a support contact, and an optional "squeeze" that lowers spring rest lengths. | Yes | 2026-12-11 |
 | TASK-021 | Measure for each variant and two spring stiffnesses, over 3,600 steps at 60 Hz: finiteness and quarantine; maximum and mean rim stretch relative to rest; horizontal speed reached and stopping distance; jump apex; passing a gap 0.7× the rest width with and without squeeze; settling on a 0.5 m step edge (does it drape over it); wall-clock time per step. Fail the run on non-finite state. | Yes | 2026-12-11 |
-| TASK-022 | Export a `flex-trace` of the best variant's run so the existing `--trace PATH` view can replay it, capture it into the album (`docs\album\YYYY-MM-DD-blob-spring-cluster.png`, labelled as a replay), and record results, limits and a recommendation (replace A's core, keep A, or needs more work) in `crates\blob-experiment\README.md`. | Partial: trace exported and results documented; APNG pending | 2026-12-11 |
+| TASK-022 | Export a `flex-trace` of the best variant's run so the existing `--trace PATH` view can replay it, capture it into the album (`docs\album\YYYY-MM-DD-blob-spring-cluster.png`, labelled as a replay), and record results, limits and a recommendation (replace A's core, keep A, or needs more work) in `crates\blob-experiment\README.md`. | Yes | 2026-12-12 |
 
 ### Implementation Phase 7
 
@@ -136,7 +136,7 @@ plan.
 | Task | Description | Completed | Date |
 |------|-------------|-----------|------|
 | TASK-023 | Run all affected test suites (TEST-001–TEST-007) and clippy. Play `--campaign schemas\examples\campaign-2\campaign.json` on Vulkan by keyboard: all three levels, at least one deliberate loss per level, and one attempt to pass each gate without its ability. Record win steps, ability feel (squeeze, stick, heavy), blob look (does it read as soft and reactive) and camera behavior, itemizing each check. | Partial: headless suites and scene validation pass; strict clippy `--all-targets` passes; live keyboard acceptance pending | 2026-12-11 |
-| TASK-024 | Capture one APNG of a scripted live run of the three levels over the pipe into `docs\album\YYYY-MM-DD-ability-campaign.png` (date of capture, never overwriting) and add its row to `docs\album\README.md`. | Pending: live `frame_record` unavailable in this session | |
+| TASK-024 | Capture one APNG of a scripted live run of the three levels over the pipe into `docs\album\YYYY-MM-DD-ability-campaign.png` (date of capture, never overwriting) and add its row to `docs\album\README.md`. | Yes | 2026-12-12 |
 | TASK-025 | Document in Spanish: abilities and their tuning in `crates\physics` docs and `crates\scene\README.md` (with measured results and limits), `appearance`, pickups, `detection` and `camera` in `crates\scene\README.md`, the new MCP tool and fields in `crates\agent\README.md`, the second campaign and keys in `README.md` (section *Motor*); update `plan\architecture-engine-foundation-1.md` and `docs\agentic.md`. Set this plan's status to `Completed` only when TASK-001–TASK-024 are done. | Yes | 2026-12-12 |
 
 The second campaign now selects the `jelly` appearance (previously `sponge`):
@@ -155,14 +155,28 @@ paired with `platforms[].permeable` (grate collision group `GROUP_31`,
 render-only 3D cyan bars in `src\scene.rs`). While `liquid`, the core shrinks
 (`0.25` height, `0.65` speed, `0.1` mass), disables jump/`stick`/`heavy`,
 crosses grates while still colliding with solid platforms and dynamic boxes, and
-waits for clearance (including grates) before re-solidifying; `jelly` particles
-keep per-particle grate pass-through (`pass_grates`) until returning near home
-clear of grates. Added `schemas\examples\campaign-2\level-4.scene.json` ("La
-rejilla fluida") combining all 4 abilities: headless campaign wins at
-342/514/529/678 steps and fails idle or when `melt`, `heavy` or `stick` is
-removed; live Vulkan capture (`docs\album\2026-12-12-melt-grates-level-4.png`,
-354 frames, 640x360) wins at step 682. Human keyboard acceptance (TASK-023) and
-TASK-022/TASK-024 APNGs remain open, so status stays `In progress`.
+waits for clearance (including grates) before re-solidifying; `jelly` particles keep per-particle grate pass-through
+(`pass_grates`) until returning near home clear of grates. Added
+`schemas\examples\campaign-2\level-4.scene.json` ("La rejilla fluida") combining
+all 4 abilities: headless campaign wins at 342/514/529/678 steps and fails idle
+or when `melt`, `heavy` or `stick` is removed; live Vulkan capture
+(`docs\album\2026-12-12-melt-grates-level-4.png`, 354 frames, 640x360) wins at
+step 682.
+
+Follow-up (2026-12-12, Diorama PBR + TASK-022/024): added opt-in render-only
+`"theme": "diorama"` (`--theme classic|diorama`) and per-body/platform `"material"`
+presets (`stone`, `moss_stone`, `wood_crate`, `iron_crate`, `brass`, `grate`) with
+bit-identical physics (`Classic` default unchanged): procedural beveled PBR masonry
+with normal perturbation, riveted crates, gunmetal grates, 2048x2048 3x3 PCF
+shadow map, `Rgba16Float` 4x MSAA HDR, half-res Bloom, ACES tone mapping, contact
+AO, translucent pickup auras, 3D shrine goal, 2.5D parallax ruins, and compact
+Wyvill metaball liquid mesh for melted `jelly`. Captured TASK-022 replay APNG
+(`docs\album\2026-12-12-blob-spring-cluster.png`, 301 frames, 640x360),
+TASK-024 full 4-level campaign-2 APNG
+(`docs\album\2026-12-12-ability-campaign-diorama.png`, 192 frames, 400x225;
+live goal steps 348/520/534/826), and Diorama v2 Level 4 APNG
+(`docs\album\2026-12-12-diorama-pbr-v2-level-4.png`, 151 frames, 400x225). Human
+keyboard acceptance (`TASK-023`) remains open, so status stays `In progress`.
 
 ## 3. Alternatives
 

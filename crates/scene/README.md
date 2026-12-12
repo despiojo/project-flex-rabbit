@@ -256,6 +256,7 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   transparencia, animación ni soporte de las extensiones opcionales de
   materiales glTF; las primitivas se dibujan por ambas caras.
 - No hay paso de tiempo ni extensiones de escena en v1.
+- Tema visual y materiales opt-in (solo render, nunca alteran la física ni los pasos de Replay): `"theme"` acepta `"classic"` (predeterminado, conserva el render plano diagnóstico) o `"diorama"` (PBR procedural HDR con sombras, bloom, ACES, cristales/portal 3D, ruinas parallax 2.5D y `jelly` translúcido). Dentro de `bodies[]` y `platforms[]`, `"material"` acepta opcionalmente `"stone"`, `"moss_stone"`, `"wood_crate"`, `"iron_crate"`, `"brass"` o `"grate"`; los valores inválidos fallan la validación con JSON Pointer y omitirlo conserva la heurística del tema. La prueba `material_presets_round_trip_validate_and_leave_physics_unchanged` verifica el estado físico idéntico tras 60 pasos frente a la escena sin `material`.
 
 Ejemplo de iluminación opt-in:
 

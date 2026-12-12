@@ -676,3 +676,12 @@ Límites: no se graba el juego en tiempo real sin pausa, la grabación se pierde
 si la aplicación termina antes de `stop`, y la cámara usa la proporción de la
 ventana (redimensionarla durante una grabación deforma los fotogramas). No se
 midió en release ni a 1920 px.
+
+### Tema diorama PBR y capturas de cierre TASK-022 / TASK-024 — 2026-12-12
+
+En la misma GPU (NVIDIA GeForce RTX 4090, driver 621.47, `+1.99.1-x86_64-pc-windows-msvc`), la ruta live por pipe `--agent-pipe` verifica el tema visual opt-in `"theme": "diorama"` y los preajustes `"material"` sin modificar la física de `classic`:
+
+- `diorama_theme_renders_level_4_in_vulkan_and_supports_depth_capture` confirma `frame_capture` con color diorama no plano y profundidad `Depth32Float`, además de generar `2026-12-12-diorama-pbr-v2-level-4.png` (APNG 400×225, 151 fotogramas, 26,5 MB).
+- `diorama_theme_renders_all_campaign_2_levels` comprueba `frame_capture` con profundidad cubierta y colores diorama en los niveles 1–4 de `campaign-2`.
+- `campaign_2_scripted_route_records_diorama_apng` completa los 4 niveles por pipe (victorias observadas en pasos 348, 520, 534 y 826) y graba [`2026-12-12-ability-campaign-diorama.png`](album/2026-12-12-ability-campaign-diorama.png) (APNG 400×225, 192 fotogramas, 32,5 MB).
+- `spring_cluster_trace_replay_renders_and_records_apng` reproduce la traza headless de `crates\blob-experiment` (`901` fotogramas exportados) con `--scene schemas\examples\trace-replay.scene.json --trace ...` y graba [`2026-12-12-blob-spring-cluster.png`](album/2026-12-12-blob-spring-cluster.png) (APNG 640×360, 301 fotogramas, 2,1 MB).

@@ -213,6 +213,8 @@ La implementación y los límites medidos están en
 El ensayo aislado de muelles y sus límites están en
 [`crates/blob-experiment/README.md`](crates/blob-experiment/README.md).
 
+En render, la segunda campaña usa `"theme": "diorama"` (PBR procedural en bloque biselado con mapa de sombras 2048×2048 PCF, HDR `Rgba16Float` con 4× MSAA, bloom, tone mapping ACES, ruinas parallax 2.5D, cristales/portal 3D y `jelly` translúcido con fluido metaball compacto). Con `--theme classic|diorama` puedes forzar el tema visual en cualquier escena sin alterar un solo bit de la física (`classic` sigue siendo el predeterminado).
+
 Para el laboratorio aislado anterior, con presión SPH en 2D e independiente
 de la campaña:
 

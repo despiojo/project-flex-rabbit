@@ -855,7 +855,7 @@ fn diorama_theme_renders_level_4_in_vulkan_and_supports_depth_capture() {
     if let Some(name) = &record_name {
         call(
             "frame_record",
-            json!({"action": "start", "path": name, "every_steps": 4, "max_side": 640}),
+            json!({"action": "start", "path": name, "every_steps": 6, "max_side": 400}),
         );
     }
 
@@ -994,4 +994,213 @@ fn diorama_theme_renders_all_campaign_2_levels() {
         }
     }
     drop(_app);
+}
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn campaign_2_scripted_route_records_diorama_apng() {
+    let pipe = format!("flex-campaign2-{}", std::process::id());
+    let record_name = std::env::var("FLEX_CAMPAIGN2_RECORD").ok();
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let level1 = manifest_dir.join("schemas/examples/campaign-2/level-1.scene.json");
+    let work_dir = if record_name.is_some() {
+        manifest_dir.join("docs").join("album")
+    } else {
+        manifest_dir.to_path_buf()
+    };
+    let _app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))
+        .args([
+            "--agent-pipe",
+            &pipe,
+            "--start-paused",
+            "--scene",
+            level1.to_str().unwrap(),
+        ])
+        .current_dir(&work_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "aplicación live no disponible");
+        thread::sleep(Duration::from_millis(100));
+    }
+    let call = |tool: &str, arguments: Value| {
+        let result = request(&pipe, tool, arguments).unwrap();
+        assert!(error_code(&result).is_none(), "{tool}: {result}");
+        result
+    };
+    loop {
+        let result = request(&pipe, "frame_capture", json!({"max_side": 128})).unwrap();
+        match error_code(&result).as_deref() {
+            None => break,
+            Some("window_not_visible") if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Some(code) => panic!("captura inicial falló con {code}: {result}"),
+        }
+    }
+    if let Some(name) = &record_name {
+        call(
+            "frame_record",
+            json!({"action": "start", "path": name, "every_steps": 12, "max_side": 400}),
+        );
+    }
+
+    for level in 1..=4_usize {
+        if level > 1 {
+            let path = manifest_dir.join(format!("schemas/examples/campaign-2/level-{level}.scene.json"));
+            let doc: Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).expect("valid level json");
+            call("sim_load_scene", json!({"scene": doc}));
+        }
+        let max_steps = if level == 4 { 1200_u32 } else { 700_u32 };
+        let mut won_step = None;
+        for step in (0..max_steps).step_by(2) {
+            let state = text(&call("sim_state", json!({})), 0);
+            let px = state["boxes"][0]["pose"]["translation"][0].as_f64().unwrap() as f32;
+            let py = state["boxes"][0]["pose"]["translation"][1].as_f64().unwrap() as f32;
+            let (move_x, jump, squeeze, heavy, melt) = if level == 4 {
+                let bx = state["boxes"][1]["pose"]["translation"][0].as_f64().unwrap() as f32;
+                if px < 7.0 {
+                    (1.0, false, false, false, false)
+                } else if px < 9.5 && py > 2.0 {
+                    (1.0, false, false, false, true)
+                } else if py > 2.0 && px < 19.0 && bx < 15.6 {
+                    (1.0, (px - 12.7).abs() < 0.05, false, true, false)
+                } else if py > 2.0 && px < 19.0 {
+                    (
+                        if px > 13.8 { -1.0 } else { 0.0 },
+                        false,
+                        false,
+                        false,
+                        px <= 14.3,
+                    )
+                } else if px < 23.8 {
+                    (1.0, false, false, false, true)
+                } else {
+                    (1.0, (step % 72) < 36, false, false, false)
+                }
+            } else {
+                let jump = match level {
+                    2 => step >= 160 && (step - 160) % 64 < 24,
+                    3 => step >= 250 && (step - 250) % 72 < 36,
+                    _ => false,
+                };
+                (1.0, jump, true, true, false)
+            };
+            call(
+                "sim_control",
+                json!({
+                    "move_x": move_x,
+                    "jump": jump,
+                    "squeeze": squeeze,
+                    "heavy": heavy,
+                    "melt": melt
+                }),
+            );
+            call("sim_step", json!({"steps": 2}));
+            let state = text(&call("sim_state", json!({})), 0);
+            let px = state["boxes"][0]["pose"]["translation"][0].as_f64().unwrap() as f32;
+            let py = state["boxes"][0]["pose"]["translation"][1].as_f64().unwrap() as f32;
+            let in_goal = match level {
+                1 => px >= 28.2 && py <= 1.6,
+                2 | 3 => px >= 28.2 && py >= 2.3,
+                _ => px >= 31.7 && py >= 2.7,
+            };
+            if in_goal {
+                won_step = Some(step + 2);
+                break;
+            }
+        }
+        assert!(
+            won_step.is_some(),
+            "nivel {level} de campaign-2 no alcanzó la meta en {max_steps} pasos"
+        );
+        eprintln!("campaign-2 live level {level}: won_step={}", won_step.unwrap());
+        call("sim_control", json!({"move_x": 0.0, "jump": false}));
+        call("sim_step", json!({"steps": 16}));
+    }
+
+    if record_name.is_some() {
+        call("frame_record", json!({"action": "stop"}));
+    }
+}
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn spring_cluster_trace_replay_renders_and_records_apng() {
+    let trace_path = std::env::var_os("FLEX_SPRING_TRACE_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(r"F:\Temp\Gemini\blob-springs-2026-12-12.flex-trace.json")
+        });
+    if !trace_path.exists() {
+        eprintln!("omitiendo replay spring-cluster: falta {}", trace_path.display());
+        return;
+    }
+    let pipe = format!("flex-spring-trace-{}", std::process::id());
+    let record_name = std::env::var("FLEX_SPRING_TRACE_RECORD").ok();
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scene_path = manifest_dir.join("schemas/examples/trace-replay.scene.json");
+    let work_dir = if record_name.is_some() {
+        manifest_dir.join("docs").join("album")
+    } else {
+        manifest_dir.to_path_buf()
+    };
+    let _app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))
+        .args([
+            "--agent-pipe",
+            &pipe,
+            "--start-paused",
+            "--scene",
+            scene_path.to_str().unwrap(),
+            "--trace",
+            trace_path.to_str().unwrap(),
+        ])
+        .current_dir(&work_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "aplicación live no disponible");
+        thread::sleep(Duration::from_millis(100));
+    }
+    let call = |tool: &str, arguments: Value| {
+        let result = request(&pipe, tool, arguments).unwrap();
+        assert!(error_code(&result).is_none(), "{tool}: {result}");
+        result
+    };
+    loop {
+        let result = request(
+            &pipe,
+            "frame_capture",
+            json!({"max_side": 256, "include_depth": true}),
+        )
+        .unwrap();
+        match error_code(&result).as_deref() {
+            None => {
+                let summary = text(&result, 1);
+                assert!(summary["depth"]["covered_pixels"].as_u64().unwrap() > 100);
+                break;
+            }
+            Some("window_not_visible") if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Some(code) => panic!("captura spring-cluster falló con {code}: {result}"),
+        }
+    }
+    if let Some(name) = &record_name {
+        call(
+            "frame_record",
+            json!({"action": "start", "path": name, "every_steps": 3, "max_side": 640}),
+        );
+        for _ in 0..15 {
+            call("sim_step", json!({"steps": 60}));
+        }
+        call("frame_record", json!({"action": "stop"}));
+    }
 }
