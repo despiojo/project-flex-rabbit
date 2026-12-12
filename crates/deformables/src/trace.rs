@@ -4,7 +4,8 @@
 //! top-down XZ panel to make the Z drift visible.
 
 use crate::destruction::{
-    BondedFrame, FRAGMENT_HALF, PROJECTILE_HALF, measure_bonded_impact_observed,
+    BondedFrame, FRAGMENT_HALF, PROJECTILE_HALF, WALL_BREAK_THRESHOLD, WALL_IMPACT_SPEED,
+    measure_bonded_impact_observed, measure_wall_impact_observed,
 };
 use crate::lateral::measure_rigid_impact_observed;
 use rapier3d::prelude::*;
@@ -243,46 +244,63 @@ fn bonded_row(
     let shift = |p: Vector| Vector::new(p.x + BONDED_DX, p.y + dy, p.z);
     let mut frames = Vec::new();
     measure_bonded_impact_observed(speed, threshold, &mut |f: BondedFrame<'_>| {
-        let mut frame = Frame::default();
-        for &handle in f.fragments {
-            let body = &f.world.bodies[handle];
-            frame.boxes.push((
-                shift(body.translation()),
-                quaternion(body),
-                FRAGMENT_HALF,
-                color,
-            ));
-        }
-        let projectile = &f.world.bodies[f.projectile];
+        frames.push(bonded_frame(f, color, shift));
+    })?;
+    Ok(frames)
+}
+
+fn bonded_frame(f: BondedFrame<'_>, color: Rgba, shift: impl Fn(Vector) -> Vector) -> Frame {
+    let mut frame = Frame::default();
+    for &handle in f.fragments {
+        let body = &f.world.bodies[handle];
         frame.boxes.push((
-            shift(projectile.translation()),
-            quaternion(projectile),
-            PROJECTILE_HALF,
-            YELLOW,
+            shift(body.translation()),
+            quaternion(body),
+            FRAGMENT_HALF,
+            color,
         ));
-        // Bonds drawn on the front face (+Z): white while intact, red once broken.
-        let h = FRAGMENT_HALF;
-        let front = h + 0.01;
-        for (i, bond) in f.bonds.iter().enumerate() {
-            let lower = &f.world.bodies[f.fragments[i]];
-            let upper = &f.world.bodies[f.fragments[i + 1]];
-            let face = |body: &RigidBody, y: f32| {
-                (
-                    shift(*body.position() * Vector::new(-h, y, front)),
-                    shift(*body.position() * Vector::new(h, y, front)),
-                )
-            };
-            if bond.is_some() {
-                let (a, b) = face(lower, h);
-                frame.line(WHITE, a, b);
-            } else {
-                for (a, b) in [face(lower, h), face(upper, -h)] {
-                    frame.line(RED, a, b);
-                }
+    }
+    let projectile = &f.world.bodies[f.projectile];
+    frame.boxes.push((
+        shift(projectile.translation()),
+        quaternion(projectile),
+        PROJECTILE_HALF,
+        YELLOW,
+    ));
+    // Front face (+Z): white while intact, red on both sides after fracture.
+    let h = FRAGMENT_HALF;
+    let front = Vector::Z * (h + 0.01);
+    for bond in f.bonds {
+        let tangent = bond.local_anchors[0].cross(Vector::Z).normalize() * h;
+        let face = |i: usize| {
+            let body = &f.world.bodies[f.fragments[i]];
+            let anchor = bond.local_anchors[i].normalize() * h + front;
+            (
+                shift(*body.position() * (anchor - tangent)),
+                shift(*body.position() * (anchor + tangent)),
+            )
+        };
+        if bond.joint.is_some() {
+            let (a, b) = face(0);
+            frame.line(WHITE, a, b);
+        } else {
+            for (a, b) in [face(0), face(1)] {
+                frame.line(RED, a, b);
             }
         }
-        frames.push(frame);
-    })?;
+    }
+    frame
+}
+
+/// Records the calibrated wall impact, including its initial frame.
+pub fn wall_frames() -> Result<Vec<Frame>, String> {
+    let mut frames = Vec::new();
+    measure_wall_impact_observed(
+        WALL_IMPACT_SPEED,
+        Some(WALL_BREAK_THRESHOLD),
+        true,
+        &mut |f| frames.push(bonded_frame(f, [1.0, 0.5, 0.1, 1.0], |p| p)),
+    )?;
     Ok(frames)
 }
 

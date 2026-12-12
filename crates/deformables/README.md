@@ -306,6 +306,70 @@ vista lateral oculta Z, por lo que la traza del impacto añade un panel cenital
 XZ. Las capturas del [álbum](../../docs/album/README.md) son reproducciones de
 estos datos, no simulación live.
 
+### Muro unido: CCD y fractura calibrada — 2026-12-12
+
+El nuevo ensayo conserva la columna anterior y añade un muro libre de
+2 columnas × 3 hileras: seis cubos de 0,50 m y 1 kg, separados por 2 mm,
+con siete juntas fijas entre caras vecinas. Sin suelo, gravedad, azar ni
+piel de contacto; solo se permite la rotación Z. El proyectil cúbico de
+0,40 m y 1 kg parte a 0,55 m de la cara izquierda y golpea la hilera
+superior. Se toman 240 pasos de 1/60 s (4 s).
+
+La configuración CCD activa el barrido de los siete cuerpos (máximo de un
+subpaso CCD) y la predicción de contactos a 0,25 m. El control discreto
+desactiva ambos sin cambiar geometría, timestep ni umbral. Al final de cada
+paso se elimina cada junta cuya norma del impulso lineal del solver supere
+estrictamente **0,20 N·s**. Los colliders y la masa no cambian y se permite
+el contacto entre los vecinos de la junta eliminada. El umbral se eligió
+tras comparar los picos sin rotura a 0,4 y 6 m/s; no es una propiedad del
+material. Con 0,25 N·s solo se rompió una junta y la hilera superior quedó
+unida por el otro lado; con 0,20 N·s se desprende.
+
+| Velocidad | CCD | Umbral (N·s) | Pico de junta (N·s) | Penetración máxima (mm) | Roturas / juntas restantes |
+|----------:|:---:|--------------:|--------------------:|------------------------:|---------------------------:|
+| 0 m/s | Sí | 0,20 | 0 | Sin manifold | 0 / 7 |
+| 0,4 m/s | Sí | Sin rotura | 0,02846 | 0 | 0 / 7 |
+| 0,4 m/s | Sí | 0,20 | 0,02846 | 0 | 0 / 7 |
+| 6 m/s | Sí | Sin rotura | 0,42635 | 0,01748 | 0 / 7 |
+| 6 m/s | Sí | 0,20 | 0,42635 | **0,08939** | 3 / 4 |
+| 6 m/s | No | 0,20 | 0,17528 | 49,99955 | 0 / 7 |
+
+A 6 m/s con CCD y umbral, las juntas 2, 3 y 5 se rompieron en el tick 6
+(0,23306, 0,42635 y 0,23257 N·s). El error máximo de anclaje antes de
+retirar juntas fue 5,320 mm, la separación entre anclajes rotos llegó a
+4,037 m, y se conservaron los seis colliders y los 6 kg del muro. Hubo
+contactos activos del proyectil en 16 pasos y de al menos un vecino roto
+en 234 pasos (incluyen contactos predictivos, no implican 234 pasos de
+solape). La deriva Z máxima fue inferior a 0,001 mm y la variación de
+momento X del conjunto fue inferior a 0,00001 N·s.
+
+El máximo de penetración es `max(0, -dist)` sobre los contactos más
+profundos de todos los pares devueltos al finalizar cada paso, incluidos
+los pares entre bloques. El resultado queda por debajo de 10 mm en este
+ensayo; no acota el solape entre muestras ni separa el efecto del barrido
+del de la predicción. No se midieron otros ángulos, velocidades, gravedad,
+geometrías, plataformas, paso temporal ni rendimiento. La fractura elimina
+juntas predefinidas; no corta la geometría de los bloques.
+
+Procedencia: base `eee35a51e3fdb32205083fcf0a830f51098ab28e` más este
+cambio, perfil debug sin features adicionales, `rustc 1.99.1 (58cf8f9c3)`,
+Windows 11 Pro build 26300, Ryzen 9 5950X y Rapier parcheado (base
+`3406750a38286a0d3c7d0f4be2f9d53153e81d90`, diff
+`20b183b1edfa643ef73a43d3eee29fcb5c0eac06`). Las pruebas reconstruyen el
+caso de fractura dos veces y comparan mediciones y estado final.
+
+Con el fork preparado según la sección de instalación, desde la raíz:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\deformables\Cargo.toml -j 1
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked --manifest-path crates\deformables\Cargo.toml -j 1 --example wall_trace -- crates\deformables\target\bonded-wall-ccd.trace.json
+```
+
+El ejemplo imprime los controles y exporta el caso calibrado en `flex-trace`
+v1 (241 fotogramas; juntas intactas blancas, rotas rojas). No sobrescribe
+el archivo de destino. La [traza medida](traces/bonded-wall-ccd.trace.json)
+se puede reproducir con `--trace`; este ensayo no valida el render live.
+
 ### TEST-010: destrucción general y fluidos
 
 El corte anterior es destrucción **de soft body**, no fractura de sólidos
