@@ -98,6 +98,21 @@ Los informes JSON se guardan sin sobrescribir en `measurements` junto al
 ejecutable; `FLEX_MEASUREMENTS_DIR` permite elegir otro directorio. Los tiempos
 de presentación son intervalos de CPU, no tiempos de pantalla ni GPU.
 
+### Playground 3D soft-body XPBD (`--soft-playground`)
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground
+```
+
+Escena interactiva en **perspectiva 3D real** acoplada con [`crates/softbody`](crates/softbody/README.md):
+criatura volumétrica XPBD a 240 Hz (42 nodos, presión de gas 3D, fibras
+musculares antipodales, malla Loop subdividida con absorción Beer-Lambert y ojos
+físicos 3D proyectados sobre la superficie) frente a rampas, balancín con
+contrapeso, túnel de `0,48 m` (`C`/`Ctrl`), cajas dinámicas apiladas, puerta
+articulada, muro adherente (`E`/`Shift`) y péndulo 3D (`Q`/`V` alterna primer
+plano, `B` muestra músculos y enlaces). Las revisiones visuales de cada hito se
+registran en [`docs/visual-reviews/README.md`](docs/visual-reviews/README.md).
+
 ### Plugins nativos opt-in
 
 ```powershell
