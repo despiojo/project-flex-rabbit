@@ -507,16 +507,16 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         ao = s.metal_ao.y;
         n = mix(s.normal, base_n, trim * 0.48);
     } else if mat_id == 7u {
-        // GoalCore: shimmering emerald energy portal
+        // GoalCore: shimmering jewel crystal tinted by prop color (golden in playground, emerald in scenes)
         let ndv = max(dot(base_n, v), 0.0);
         let wave = 0.5 + 0.5 * sin(in.world_pos.y * 9.5 - time * 3.5 + in.world_pos.x * 4.0);
         let wisp = fbm2(vec2<f32>(in.world_pos.x * 4.0, in.world_pos.y * 3.0 - time * 1.4));
-        albedo = vec3<f32>(0.05, 0.88, 0.38);
+        albedo = in.color.rgb;
         metallic = 0.0;
         roughness = 0.12;
         let beam = 0.72 + 0.50 * wave * wisp + 0.55 * pow(ndv, 1.3);
-        emissive = mix(vec3<f32>(0.04, 0.85, 0.34), vec3<f32>(0.32, 1.0, 0.58), wave * wisp)
-            * (in.params.x * beam);
+        let core_hi = min(in.color.rgb * 1.35 + vec3<f32>(0.18), vec3<f32>(1.4));
+        emissive = mix(in.color.rgb * 0.88, core_hi, wave * wisp) * (in.params.x * beam);
     } else if mat_id == 8u {
         // RuinStone backdrop masonry (cooler/mistier separation behind foreground)
         let s = stone_masonry_sample(
@@ -667,10 +667,10 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
     let ambient_col = mix(frame.hemi_ground.rgb, frame.hemi_sky.rgb, hemi_t);
     let ambient = ambient_col * albedo * (1.0 - metallic * 0.45) * ao * contact_ao;
 
-    // Sunlit warm-amber rim fill on foreground props so stone/crates separate cleanly from chasm mist
+    // Sunlit warm-amber rim fill on foreground props weighted by crevice AO so mortar stays deep
     let fg_mask = select(1.0, 0.0, mat_id >= 8u);
     let rim = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), 3.0);
-    let rim_light = vec3<f32>(0.98, 0.86, 0.60) * rim * (0.14 + 0.18 * max(n.y, 0.0)) * contact_ao * fg_mask;
+    let rim_light = vec3<f32>(0.98, 0.86, 0.60) * rim * (0.14 + 0.18 * max(n.y, 0.0)) * ao * contact_ao * fg_mask;
 
     // Up to 4 local dynamic point lights (pickups + emerald goal)
     var local_lights = vec3<f32>(0.0);
@@ -694,7 +694,7 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
     let dist_behind = max(0.0, -in.world_pos.z - 1.5);
     let fog = clamp(1.0 - exp(-dist_behind * 0.095) + in.params.y * 0.16, 0.0, 0.84);
     let fog_color = mix(frame.sky_mid.rgb, frame.sky_top.rgb, clamp((in.world_pos.y + 1.0) / 8.0, 0.0, 1.0)) * frame.sun_color.w;
-    color = mix(color, fog_color, fog * step(2.0, -in.world_pos.z));
+    color = mix(color, fog_color, fog * smoothstep(1.4, 3.2, -in.world_pos.z));
 
     return vec4<f32>(color, 1.0);
 }
@@ -734,14 +734,25 @@ fn fs_diorama_aura(in: DioramaOut) -> @location(0) vec4<f32> {
     }
 
     let ndv = clamp(dot(n, v), 0.0, 1.0);
-    let fresnel = pow(1.0 - ndv, 1.85);
     let swirl = 0.5 + 0.5 * sin(in.local_pos.y * 10.0 - time * 4.5 + in.local_pos.x * 6.0);
     let shimmer = fbm2(in.world_pos.xy * 6.5 - vec2<f32>(time * 0.8, time * 1.1));
-    let rim_glow = fresnel * (1.25 + 0.55 * swirl);
-    let core_haze = pow(ndv, 2.2) * (0.20 + 0.25 * shimmer);
-    let energy = (rim_glow + core_haze) * max(in.params.x, 1.0);
-    let alpha = clamp(fresnel * 0.72 + core_haze * 0.30, 0.05, 0.78);
-    let col = in.color.rgb * energy + vec3<f32>(0.55, 0.85, 1.0) * (fresnel * 0.45);
+    if in.extents_mat.x > 2.2 {
+        // Volumetric wind vortex: layered helical ribbons with smooth silhouette fade (zero solid bubble shell)
+        let angle = atan2(in.local_pos.z, in.local_pos.x);
+        let h1 = 0.5 + 0.5 * sin(angle * 3.0 + in.local_pos.y * 11.0 - time * 5.2 + shimmer * 1.8);
+        let h2 = 0.5 + 0.5 * sin(angle * 2.0 - in.local_pos.y * 7.5 - time * 3.6);
+        let ribbon = pow(h1, 3.2) * 0.78 + pow(h2, 2.4) * 0.36;
+        let edge_fade = smoothstep(0.0, 0.34, ndv) * smoothstep(0.98, 0.24, ndv);
+        let cap_fade = 1.0 - smoothstep(0.30, 0.49, abs(in.local_pos.y));
+        let tint = mix(vec3<f32>(0.16, 0.42, 0.96), in.color.rgb * 1.45, clamp(ribbon + 0.2, 0.0, 1.0));
+        let alpha = clamp(ribbon * edge_fade * cap_fade * 0.68, 0.0, 0.58);
+        let col = tint * (0.95 + 0.70 * ribbon) * max(in.params.x, 1.0);
+        return vec4<f32>(col, alpha);
+    }
+    // Soft radial goal/pickup energy halo fading smoothly toward the silhouette edge
+    let halo = pow(ndv, 1.9) * smoothstep(0.0, 0.45, ndv) * (0.45 + 0.25 * shimmer);
+    let alpha = clamp(halo * 0.62, 0.0, 0.52);
+    let col = in.color.rgb * (0.85 + 0.55 * swirl) * max(in.params.x, 1.0);
     return vec4<f32>(col, alpha);
 }
 
@@ -786,27 +797,29 @@ fn fs_diorama_jelly(in: JellyOut) -> @location(0) vec4<f32> {
     let is_liquid = in.params.w > 0.5 && in.params.w < 1.5;
     let is_heavy = in.params.w >= 1.5;
 
-    // Beer-Lambert translucent gel SSS: rich absorbing interior core -> bright refracted edge & internal caustics
+    // Beer-Lambert exponential subsurface gel absorption + per-creature Fresnel rim
     let base = in.color.rgb;
     let caustic_uv = in.local_pos.xy * 4.2 + vec2<f32>(frame.camera_pos.w * 0.45, -frame.camera_pos.w * 0.25);
     let inner_caustic = smoothstep(0.42, 0.82, fbm2(caustic_uv));
     let thickness = pow(ndv, 1.15);
-    let absorbed_core = mix(base * 1.18, base * vec3<f32>(0.22, 0.44, 0.30), thickness);
+    let sigma = max(vec3<f32>(1.0) - base, vec3<f32>(0.08)) * 3.2;
+    let absorbed_core = base * exp(-sigma * (0.20 + thickness * 1.55));
     let n_dot_l = max(dot(n, l_sun), 0.0);
     let wrap_diffuse = clamp((dot(n, l_sun) + 0.55) / 1.55, 0.0, 1.0);
     let back_sss = pow(clamp(dot(v, -normalize(l_sun + n * 0.45)), 0.0, 1.0), 3.0);
 
-    var color = absorbed_core * (frame.hemi_sky.rgb * 0.95 + frame.sun_color.rgb * wrap_diffuse * shadow_vis * 0.52);
-    color += base * (inner_caustic * 0.24 * (1.0 - thickness * 0.4) + back_sss * 0.55);
+    var color = absorbed_core * (frame.hemi_sky.rgb * 0.72 + frame.sun_color.rgb * wrap_diffuse * shadow_vis * 0.36);
+    color += base * (inner_caustic * 0.22 * (1.0 - thickness * 0.4) + back_sss * 0.46);
 
     // Wet clearcoat specular highlight (crisp primary sun pill + soft secondary highlight)
     let h = normalize(v + l_sun);
     let clearcoat = pow(max(dot(n, h), 0.0), 155.0) * 2.5 + pow(max(dot(n, h), 0.0), 28.0) * 0.20;
     color += frame.sun_color.rgb * clearcoat * shadow_vis;
 
-    // Fresnel sunlit/cyan rim glow
+    // Fresnel sunlit rim derived from creature tint
+    let normal_rim = clamp(base * 1.65 + vec3<f32>(0.08), vec3<f32>(0.0), vec3<f32>(1.15));
     let rim_color = select(
-        select(vec3<f32>(0.28, 0.96, 0.46), vec3<f32>(1.0, 0.72, 0.24), is_heavy),
+        select(normal_rim, vec3<f32>(1.0, 0.72, 0.24), is_heavy),
         vec3<f32>(0.22, 0.86, 1.0),
         is_liquid,
     );

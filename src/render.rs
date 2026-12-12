@@ -1064,7 +1064,7 @@ impl Renderer {
         let mut objects = Vec::with_capacity(poses.len() + 1);
         let mut mesh_objects = Vec::new();
         let mut mesh_draws = Vec::new();
-        let mut blob_data: Option<BlobPoseData> = None;
+        let mut blobs_data: Vec<BlobPoseData> = Vec::new();
         let mut diorama_props: Vec<crate::diorama::DioramaProp> = Vec::new();
         self.meshes.retain(|_, buffer| {
             buffer.source.strong_count() != 0
@@ -1151,9 +1151,6 @@ impl Renderer {
                 (lighting.is_some() || is_diorama) && pose.render_mesh.is_some(),
             )?;
             if let Some(blob) = &pose.blob {
-                if blob_data.is_some() {
-                    return Err("Solo se admite un blob de jugador en la escena".into());
-                }
                 if blob.vertices.is_empty()
                     || blob.vertices.iter().any(|vertex| {
                         !vertex
@@ -1166,7 +1163,7 @@ impl Renderer {
                 {
                     return Err("Geometría o color del blob inválido".into());
                 }
-                blob_data = Some(BlobPoseData {
+                blobs_data.push(BlobPoseData {
                     blob: blob.clone(),
                     position: pose.position,
                     rotation: pose.rotation,
@@ -1251,60 +1248,67 @@ impl Renderer {
             .collect::<Result<Vec<_>, _>>()?;
         objects.extend(mesh_objects);
         let mut classic_blob = None;
-        let mut diorama_blob = None;
-        if let Some(BlobPoseData {
-            blob,
-            position,
-            rotation,
-            half_extents,
-            scale,
-        }) = blob_data
-        {
-            if is_diorama {
+        let mut diorama_blobs = Vec::new();
+        if is_diorama {
+            for BlobPoseData {
+                blob,
+                position,
+                rotation,
+                half_extents,
+                ..
+            } in blobs_data
+            {
                 let model = Mat4::from_scale_rotation_translation(
                     Vec3::from_array(half_extents),
                     Quat::from_array(rotation),
                     Vec3::from_array(position),
                 );
-                diorama_blob = Some((blob, model, half_extents));
-            } else {
-                let model = Mat4::from_scale_rotation_translation(
-                    Vec3::from_array(scale),
-                    Quat::from_array(rotation),
-                    Vec3::from_array(position),
-                );
-                let light = Vec3::new(0.3, 0.8, 0.5).normalize();
-                let vertices = blob
-                    .vertices
-                    .iter()
-                    .map(|vertex| Vertex {
-                        position: vertex.position,
-                        shade: 0.45
-                            + 0.55
-                                * Vec3::from_array(vertex.normal)
-                                    .normalize_or_zero()
-                                    .dot(light)
-                                    .abs(),
-                    })
-                    .collect::<Vec<_>>();
-                let vertex_count =
-                    u32::try_from(vertices.len()).map_err(|_| "Blob con demasiados vértices")?;
-                if vertices.len() > self.blob_vertex_capacity {
-                    self.blob_vertex_capacity = vertices.len().next_power_of_two();
-                    self.blob_vertices = dynamic_buffer::<Vertex>(
-                        &self.device,
-                        "blob vertices",
-                        self.blob_vertex_capacity,
-                    );
-                }
-                self.queue
-                    .write_buffer(&self.blob_vertices, 0, bytemuck::cast_slice(&vertices));
-                let instance_index = box_count
-                    .checked_add(mesh_count)
-                    .ok_or("Demasiadas instancias")?;
-                objects.push(Instance::new(model, blob.color, false)?);
-                classic_blob = Some((vertex_count, instance_index));
+                diorama_blobs.push((blob, model, half_extents));
             }
+        } else if let Some(BlobPoseData {
+            blob,
+            position,
+            rotation,
+            scale,
+            ..
+        }) = blobs_data.into_iter().next()
+        {
+            let model = Mat4::from_scale_rotation_translation(
+                Vec3::from_array(scale),
+                Quat::from_array(rotation),
+                Vec3::from_array(position),
+            );
+            let light = Vec3::new(0.3, 0.8, 0.5).normalize();
+            let vertices = blob
+                .vertices
+                .iter()
+                .map(|vertex| Vertex {
+                    position: vertex.position,
+                    shade: 0.45
+                        + 0.55
+                            * Vec3::from_array(vertex.normal)
+                                .normalize_or_zero()
+                                .dot(light)
+                                .abs(),
+                })
+                .collect::<Vec<_>>();
+            let vertex_count =
+                u32::try_from(vertices.len()).map_err(|_| "Blob con demasiados vértices")?;
+            if vertices.len() > self.blob_vertex_capacity {
+                self.blob_vertex_capacity = vertices.len().next_power_of_two();
+                self.blob_vertices = dynamic_buffer::<Vertex>(
+                    &self.device,
+                    "blob vertices",
+                    self.blob_vertex_capacity,
+                );
+            }
+            self.queue
+                .write_buffer(&self.blob_vertices, 0, bytemuck::cast_slice(&vertices));
+            let instance_index = box_count
+                .checked_add(mesh_count)
+                .ok_or("Demasiadas instancias")?;
+            objects.push(Instance::new(model, blob.color, false)?);
+            classic_blob = Some((vertex_count, instance_index));
         }
         if visuals.perspective.is_some() && self.size.width > 0 && self.size.height > 0 {
             let (cam_mat, _) = view_proj_for(
@@ -1328,7 +1332,7 @@ impl Renderer {
                 &self.device,
                 &self.queue,
                 &diorama_props,
-                diorama_blob,
+                diorama_blobs,
                 visuals,
                 self.size,
                 self.camera_focus_x,
@@ -1780,12 +1784,14 @@ impl Renderer {
                     );
                 }
             }
-            if let Some((vertex_count, instance)) = diorama_counts.blob {
+            if !diorama_counts.blobs.is_empty() {
                 shadow_pass.set_pipeline(&d.shadow_blob_pipeline);
                 shadow_pass.set_bind_group(0, &d.shadow_bind_group, &[]);
                 shadow_pass.set_vertex_buffer(0, d.blob_vertices.slice(..));
                 shadow_pass.set_vertex_buffer(1, d.instances.slice(..));
-                shadow_pass.draw(0..vertex_count, instance..instance + 1);
+                for &(first_v, v_count, instance) in &diorama_counts.blobs {
+                    shadow_pass.draw(first_v..first_v + v_count, instance..instance + 1);
+                }
             }
         }
 
@@ -1867,13 +1873,15 @@ impl Renderer {
                 }
             }
 
-            // Glossy translucent jelly player + cohesive metaball liquid
-            if let Some((vertex_count, instance)) = diorama_counts.blob {
+            // Glossy translucent jelly player + companion / cohesive metaball liquid
+            if !diorama_counts.blobs.is_empty() {
                 pass.set_pipeline(&d.jelly_pipeline);
                 pass.set_bind_group(0, frame_bg, &[]);
                 pass.set_vertex_buffer(0, d.blob_vertices.slice(..));
                 pass.set_vertex_buffer(1, d.instances.slice(..));
-                pass.draw(0..vertex_count, instance..instance + 1);
+                for &(first_v, v_count, instance) in &diorama_counts.blobs {
+                    pass.draw(first_v..first_v + v_count, instance..instance + 1);
+                }
             }
 
             // Translucent glowing energy auras around ability pickups
@@ -2020,12 +2028,14 @@ impl Renderer {
                 );
             }
         }
-        if let Some((vertex_count, instance)) = diorama_counts.blob {
+        if !diorama_counts.blobs.is_empty() {
             pass.set_pipeline(&d.shadow_blob_pipeline);
             pass.set_bind_group(0, camera_uniform_bg, &[]);
             pass.set_vertex_buffer(0, d.blob_vertices.slice(..));
             pass.set_vertex_buffer(1, d.instances.slice(..));
-            pass.draw(0..vertex_count, instance..instance + 1);
+            for &(first_v, v_count, instance) in &diorama_counts.blobs {
+                pass.draw(first_v..first_v + v_count, instance..instance + 1);
+            }
         }
     }
 
@@ -2591,7 +2601,7 @@ struct DioramaCounts {
     shapes: [ShapeRange; 4],
     aura_spheres: Option<(u32, u32)>,
     water_boxes: Option<(u32, u32)>,
-    blob: Option<(u32, u32)>,
+    blobs: Vec<(u32, u32, u32)>,
     occluders: [[f32; 4]; 4],
 }
 
@@ -3626,7 +3636,7 @@ impl DioramaRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         props: &[crate::diorama::DioramaProp],
-        blob: Option<(BlobMesh, Mat4, [f32; 3])>,
+        blobs: Vec<(BlobMesh, Mat4, [f32; 3])>,
         visuals: RenderVisuals<'_>,
         size: PhysicalSize<u32>,
         focus_x: f32,
@@ -3711,27 +3721,58 @@ impl DioramaRenderer {
             None
         };
 
-        let blob_draw = if let Some((blob_mesh, model, scale)) = blob {
-            let bpos = model.w_axis.truncate();
-            occluders[0] = if blob_mesh.no_shader_eyes && !blob_mesh.vertices.is_empty() {
-                let min_y = blob_mesh
-                    .vertices
-                    .iter()
-                    .map(|v| v.position[1])
-                    .fold(f32::INFINITY, f32::min);
-                [bpos.x, bpos.y + min_y, bpos.z, 0.72]
-            } else {
-                [
-                    bpos.x,
-                    bpos.y - scale[1],
-                    bpos.z,
-                    (scale[0] * 1.45).max(0.28),
-                ]
-            };
-            let vertex_count = u32::try_from(blob_mesh.vertices.len())
-                .map_err(|_| "Blob diorama con demasiados vértices")?;
-            if blob_mesh.vertices.len() > self.blob_vertex_capacity {
-                self.blob_vertex_capacity = blob_mesh.vertices.len().next_power_of_two();
+        let mut blob_draws = Vec::with_capacity(blobs.len());
+        if !blobs.is_empty() {
+            let total_verts: usize = blobs.iter().map(|(b, _, _)| b.vertices.len()).sum();
+            let mut combined_vertices = Vec::with_capacity(total_verts);
+            for (blob_idx, (blob_mesh, model, scale)) in blobs.into_iter().enumerate() {
+                let bpos = model.w_axis.truncate();
+                let occ_entry = if blob_mesh.no_shader_eyes && !blob_mesh.vertices.is_empty() {
+                    let min_y = blob_mesh
+                        .vertices
+                        .iter()
+                        .map(|v| v.position[1])
+                        .fold(f32::INFINITY, f32::min);
+                    [bpos.x, bpos.y + min_y, bpos.z, 0.72]
+                } else {
+                    [
+                        bpos.x,
+                        bpos.y - scale[1],
+                        bpos.z,
+                        (scale[0] * 1.45).max(0.28),
+                    ]
+                };
+                if blob_idx == 0 {
+                    occluders[0] = occ_entry;
+                } else if next_occ < 4 {
+                    occluders[next_occ] = occ_entry;
+                    next_occ += 1;
+                }
+                let first_v = u32::try_from(combined_vertices.len())
+                    .map_err(|_| "Blob diorama con demasiados vértices")?;
+                let v_count = u32::try_from(blob_mesh.vertices.len())
+                    .map_err(|_| "Blob diorama con demasiados vértices")?;
+                combined_vertices.extend_from_slice(&blob_mesh.vertices);
+                let mode_flag = if blob_mesh.liquid {
+                    1.0
+                } else if blob_mesh.heavy {
+                    2.0
+                } else {
+                    0.0
+                };
+                let no_shader_eyes = if blob_mesh.no_shader_eyes { 1.0 } else { 0.0 };
+                let inst_idx =
+                    u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
+                all_instances.push(DioramaInstance::from_mat(
+                    model,
+                    blob_mesh.color,
+                    [scale[0], scale[1], scale[2], 0.0],
+                    [0.0, no_shader_eyes, blob_mesh.facing_x, mode_flag],
+                )?);
+                blob_draws.push((first_v, v_count, inst_idx));
+            }
+            if combined_vertices.len() > self.blob_vertex_capacity {
+                self.blob_vertex_capacity = combined_vertices.len().next_power_of_two();
                 self.blob_vertices = dynamic_buffer::<BlobVertex>(
                     device,
                     "diorama blob vertices",
@@ -3741,27 +3782,9 @@ impl DioramaRenderer {
             queue.write_buffer(
                 &self.blob_vertices,
                 0,
-                bytemuck::cast_slice(&blob_mesh.vertices),
+                bytemuck::cast_slice(&combined_vertices),
             );
-            let mode_flag = if blob_mesh.liquid {
-                1.0
-            } else if blob_mesh.heavy {
-                2.0
-            } else {
-                0.0
-            };
-            let no_shader_eyes = if blob_mesh.no_shader_eyes { 1.0 } else { 0.0 };
-            let inst_idx = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
-            all_instances.push(DioramaInstance::from_mat(
-                model,
-                blob_mesh.color,
-                [scale[0], scale[1], scale[2], 0.0],
-                [0.0, no_shader_eyes, blob_mesh.facing_x, mode_flag],
-            )?);
-            Some((vertex_count, inst_idx))
-        } else {
-            None
-        };
+        }
 
         if all_instances.len() > self.instance_capacity {
             self.instance_capacity = all_instances.len().next_power_of_two();
@@ -3798,7 +3821,7 @@ impl DioramaRenderer {
             shapes,
             aura_spheres,
             water_boxes,
-            blob: blob_draw,
+            blobs: blob_draws,
             occluders,
         })
     }

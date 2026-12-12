@@ -1454,11 +1454,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return physical_playground::run();
     }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--soft-playground")
-    {
-        return soft_playground::run();
+    if let Some(arg) = std::env::args_os().nth(1) {
+        if arg == "--soft-playground" {
+            return soft_playground::run(false);
+        }
+        if arg == "--soft-campaign" {
+            return soft_playground::run(true);
+        }
     }
     let options = scene_file::Options::parse(std::env::args_os().skip(1))?;
     let agent_pipe_name = options.agent_pipe;

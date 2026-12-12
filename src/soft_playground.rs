@@ -8,7 +8,8 @@ use std::{
 };
 
 use flex_softbody::{
-    BodyKind, CreatureInput, STEP_DT, SoftPlaygroundWorld,
+    BodyKind, CreatureInput, EyePose, STAGE_COUNT, STEP_DT, SoftMeshVertex, SoftPlaygroundWorld,
+    VORTEX_CENTER,
 };
 use glam::{Quat, Vec3};
 use winit::{
@@ -36,17 +37,21 @@ enum Mode {
     Record(PathBuf),
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(campaign: bool) -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     let mode = parse_mode(&args)?;
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
-    let sim = SoftPlaygroundWorld::new();
+    let mut sim = SoftPlaygroundWorld::new();
+    if campaign {
+        sim.load_stage(0);
+    }
     let com = sim.com().to_array();
     let mut app = SoftPlayground {
         proxy: event_loop.create_proxy(),
         window: None,
         renderer: None,
         sim,
+        campaign,
         input: CreatureInput::default(),
         left: false,
         right: false,
@@ -61,6 +66,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         accumulator: 0.0,
         mode,
         recorder: None,
+        record_steps: 0,
         shots_done: false,
         error: None,
     };
@@ -81,7 +87,8 @@ fn parse_mode(args: &[std::ffi::OsString]) -> Result<Mode, String> {
             Ok(Mode::Record(valid))
         }
         _ => Err(
-            "Uso: --soft-playground [--capture-dir DIR | --record ruta-nueva.png]".into(),
+            "Uso: --soft-playground | --soft-campaign [--capture-dir DIR | --record ruta-nueva.png]"
+                .into(),
         ),
     }
 }
@@ -99,6 +106,72 @@ fn body_style(kind: BodyKind) -> (SurfaceMaterial, [f32; 4]) {
         BodyKind::Pendulum => (SurfaceMaterial::IronCrate, [0.28, 0.33, 0.40, 1.0]),
         BodyKind::Gate => (SurfaceMaterial::Crate, [0.70, 0.44, 0.22, 1.0]),
         BodyKind::FragileBrick => (SurfaceMaterial::PlainStone, [0.56, 0.40, 0.30, 1.0]),
+        BodyKind::BridgePlank => (SurfaceMaterial::Crate, [0.58, 0.38, 0.22, 1.0]),
+        BodyKind::WoodFloat => (SurfaceMaterial::Crate, [0.80, 0.58, 0.28, 1.0]),
+        BodyKind::RubberBuoy => (SurfaceMaterial::PlainStone, [0.92, 0.24, 0.32, 1.0]),
+        BodyKind::IronAnchor => (SurfaceMaterial::IronCrate, [0.22, 0.26, 0.32, 1.0]),
+        BodyKind::Wavemaker => (SurfaceMaterial::BouncePad, [0.16, 0.74, 0.86, 1.0]),
+        BodyKind::VortexDebris => (SurfaceMaterial::RuinBrass, [0.78, 0.64, 0.38, 1.0]),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_soft_body_and_eyes(
+    poses: &mut Vec<BoxPose>,
+    mesh: Vec<SoftMeshVertex>,
+    com: [f32; 3],
+    eyes: [EyePose; 2],
+    color: [f32; 4],
+    liquid: bool,
+    heavy: bool,
+    facing_x: f32,
+) {
+    let vertices: Vec<BlobVertex> = mesh
+        .into_iter()
+        .map(|v| BlobVertex {
+            position: [
+                v.position[0] - com[0],
+                v.position[1] - com[1],
+                v.position[2] - com[2],
+            ],
+            normal: v.normal,
+        })
+        .collect();
+    poses.push(BoxPose {
+        position: com,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        half_extents: [1.0, 1.0, 1.0],
+        blob: Some(BlobMesh {
+            vertices,
+            color,
+            liquid,
+            heavy,
+            facing_x,
+            no_shader_eyes: true,
+        }),
+        ..Default::default()
+    });
+    for eye in eyes {
+        let r = eye.radius;
+        poses.push(BoxPose {
+            position: eye.sclera_pos,
+            half_extents: [r, r, r],
+            color: Some([0.96, 0.97, 0.99, 1.0]),
+            material: SurfaceMaterial::EyeSclera,
+            shape: DioramaShape::Sphere,
+            casts_shadow: false,
+            ..Default::default()
+        });
+        let pr = r * 0.56;
+        poses.push(BoxPose {
+            position: eye.pupil_pos,
+            half_extents: [pr, pr, pr],
+            color: Some([0.02, 0.02, 0.03, 1.0]),
+            material: SurfaceMaterial::EyePupil,
+            shape: DioramaShape::Sphere,
+            casts_shadow: false,
+            ..Default::default()
+        });
     }
 }
 
@@ -208,19 +281,28 @@ fn build_scene_geometry(
         ..Default::default()
     });
 
-    // Deformed volumetric creature mesh centered on COM
-    let mesh = sim.render_mesh(alpha);
-    let vertices: Vec<BlobVertex> = mesh
-        .into_iter()
-        .map(|v| BlobVertex {
-            position: [
-                v.position[0] - com[0],
-                v.position[1] - com[1],
-                v.position[2] - com[2],
-            ],
-            normal: v.normal,
-        })
-        .collect();
+    // Visual brass suspension cables linking Zone 7 bridge planks
+    for seg in sim.bridge_joint_lines(alpha) {
+        let sa = Vec3::from_array(seg.start);
+        let sb = Vec3::from_array(seg.end);
+        let delta = sb - sa;
+        let len = delta.length();
+        if len > 0.02 {
+            let rot = Quat::from_rotation_arc(Vec3::Y, delta / len);
+            poses.push(BoxPose {
+                position: ((sa + sb) * 0.5).to_array(),
+                rotation: rot.to_array(),
+                half_extents: [0.028, len * 0.5 + 0.03, 0.028],
+                color: Some([0.84, 0.64, 0.28, 1.0]),
+                material: SurfaceMaterial::RuinBrass,
+                shape: DioramaShape::Cylinder,
+                casts_shadow: false,
+                ..Default::default()
+            });
+        }
+    }
+
+    // Deformed volumetric player + autonomous coral-magenta companion soft-body
     let (blob_color, liquid, heavy) = if input.soften {
         ([0.04, 0.44, 0.88, 1.0], true, false)
     } else if input.inflate {
@@ -233,44 +315,27 @@ fn build_scene_geometry(
     } else {
         1.0
     };
-    poses.push(BoxPose {
-        position: com,
-        rotation: [0.0, 0.0, 0.0, 1.0],
-        half_extents: [1.0, 1.0, 1.0],
-        blob: Some(BlobMesh {
-            vertices,
-            color: blob_color,
-            liquid,
-            heavy,
-            facing_x,
-            no_shader_eyes: true,
-        }),
-        ..Default::default()
-    });
-
-    // Physical 3D eyes ray-casted onto the deforming membrane surface
-    for eye in sim.eye_poses(alpha) {
-        let r = eye.radius;
-        poses.push(BoxPose {
-            position: eye.sclera_pos,
-            half_extents: [r, r, r],
-            color: Some([0.96, 0.97, 0.99, 1.0]),
-            material: SurfaceMaterial::EyeSclera,
-            shape: DioramaShape::Sphere,
-            casts_shadow: false,
-            ..Default::default()
-        });
-        let pr = r * 0.56;
-        poses.push(BoxPose {
-            position: eye.pupil_pos,
-            half_extents: [pr, pr, pr],
-            color: Some([0.02, 0.02, 0.03, 1.0]),
-            material: SurfaceMaterial::EyePupil,
-            shape: DioramaShape::Sphere,
-            casts_shadow: false,
-            ..Default::default()
-        });
-    }
+    push_soft_body_and_eyes(
+        &mut poses,
+        sim.render_mesh(alpha),
+        com,
+        sim.eye_poses(alpha),
+        blob_color,
+        liquid,
+        heavy,
+        facing_x,
+    );
+    let comp_com = sim.companion_com();
+    push_soft_body_and_eyes(
+        &mut poses,
+        sim.companion_render_mesh(alpha),
+        comp_com,
+        sim.companion_eye_poses(alpha),
+        [0.92, 0.14, 0.46, 1.0],
+        false,
+        false,
+        if com[0] >= comp_com[0] { 1.0 } else { -1.0 },
+    );
 
     let mut lines = Vec::new();
     // Physical 3D volumetric sticky tendrils & glowing contact menisci on wall/ceiling/pendulum
@@ -339,6 +404,50 @@ fn build_scene_geometry(
         }
     }
 
+    // Zone 8 helical wind vortex currents + drifting glowing dust motes (zero solid shell)
+    let (vc, vr, _) = sim.vortex_info();
+    let sim_t = sim.telemetry().steps as f32 * STEP_DT;
+    let vortex_y = vc[1] + 0.30;
+    poses.push(BoxPose {
+        position: [vc[0], vortex_y, vc[2]],
+        half_extents: [vr * 0.52, vr * 0.42, vr * 0.52],
+        color: Some([0.22, 0.74, 1.0, 0.22]),
+        material: SurfaceMaterial::PickupAura,
+        shape: DioramaShape::Sphere,
+        emissive: 1.35,
+        casts_shadow: false,
+        ..Default::default()
+    });
+    poses.push(BoxPose {
+        position: [vc[0], vortex_y, vc[2]],
+        half_extents: [vr * 0.34, vr * 0.30, vr * 0.34],
+        color: Some([0.48, 0.94, 1.0, 0.26]),
+        material: SurfaceMaterial::PickupAura,
+        shape: DioramaShape::Sphere,
+        emissive: 1.55,
+        casts_shadow: false,
+        ..Default::default()
+    });
+    for mote in 0..5_usize {
+        let frac = mote as f32 / 5.0;
+        let angle = sim_t * 3.4 + frac * std::f32::consts::TAU;
+        let orbit_r = 1.1 + 1.15 * (frac * 2.3 + sim_t * 0.6).sin().abs();
+        poses.push(BoxPose {
+            position: [
+                vc[0] + orbit_r * angle.cos(),
+                vortex_y + 0.95 * (angle * 0.5 + frac * 3.0).sin(),
+                0.75 * (angle * 1.5).sin(),
+            ],
+            half_extents: [0.055, 0.055, 0.055],
+            color: Some([0.62, 0.96, 1.0, 1.0]),
+            material: SurfaceMaterial::GoalCore,
+            shape: DioramaShape::Sphere,
+            emissive: 1.85,
+            casts_shadow: false,
+            ..Default::default()
+        });
+    }
+
     let blob_light_col = if input.soften {
         [0.14, 0.64, 1.0]
     } else if input.inflate {
@@ -346,12 +455,19 @@ fn build_scene_geometry(
     } else {
         [0.18, 0.88, 0.36]
     };
-    let zone_light = if com[0] > 41.0 {
+    let zone_light = if com[0] > 64.0 {
+        PointLight {
+            position: [VORTEX_CENTER[0], VORTEX_CENTER[1], 1.6],
+            radius: 9.0,
+            color: [0.42, 0.88, 1.0],
+            intensity: 1.85,
+        }
+    } else if com[0] > 41.0 {
         PointLight {
             position: [52.0, 2.2, 1.4],
-            radius: 7.5,
+            radius: 8.5,
             color: [0.24, 0.86, 0.96],
-            intensity: 1.6,
+            intensity: 1.65,
         }
     } else {
         PointLight {
@@ -376,10 +492,10 @@ fn build_scene_geometry(
         },
         zone_light,
         PointLight {
-            position: [30.2, 3.6, 1.4],
-            radius: 6.0,
-            color: [0.42, 0.92, 0.66],
-            intensity: 1.4,
+            position: [comp_com[0], comp_com[1] + 0.55, 1.25],
+            radius: 5.5,
+            color: [0.96, 0.24, 0.58],
+            intensity: 0.55,
         },
     ];
 
@@ -407,46 +523,61 @@ fn camera_for(cam_x: f32, cam_y: f32, closeup: bool) -> PerspectiveCamera {
 }
 
 fn scripted_record_input(step: u64, sim: &mut SoftPlaygroundWorld) -> Option<CreatureInput> {
-    if step == 110 {
+    if step == 85 {
         sim.place_creature([9.4, 2.2, 0.0]);
-    } else if step == 180 {
+    } else if step == 145 {
         sim.place_creature([16.5, 2.0, 0.0]);
-    } else if step == 250 {
+    } else if step == 205 {
         sim.place_creature([29.35, 2.0, 0.0]);
-    } else if step == 320 {
+    } else if step == 265 {
         sim.place_creature([42.2, 0.85, 0.0]);
-    } else if step == 380 {
+    } else if step == 325 {
         sim.place_creature([50.2, 1.4, 0.0]);
+    } else if step == 400 {
+        sim.place_creature([61.5, 3.0, 0.0]);
+    } else if step == 470 {
+        sim.load_stage(2);
+        sim.place_creature([70.6, 2.45, 0.0]);
     }
     let input = match step {
-        0..=35 => CreatureInput::default(),
-        36..=109 => CreatureInput {
+        0..=28 => CreatureInput::default(),
+        29..=84 => CreatureInput {
             move_x: 1.0,
             ..Default::default()
         },
-        110..=179 => CreatureInput {
+        85..=144 => CreatureInput {
             move_x: 1.0,
-            inflate: step >= 135,
+            inflate: step >= 105,
             ..Default::default()
         },
-        180..=249 => CreatureInput {
+        145..=204 => CreatureInput {
             move_x: 1.0,
             soften: true,
             ..Default::default()
         },
-        250..=319 => CreatureInput {
+        205..=264 => CreatureInput {
             move_x: 1.0,
             move_y: 1.0,
             sticky: true,
             ..Default::default()
         },
-        320..=379 => CreatureInput {
+        265..=324 => CreatureInput {
             move_x: 1.0,
             inflate: true,
             ..Default::default()
         },
-        _ => CreatureInput {
+        325..=399 => CreatureInput {
             move_x: 1.0,
+            soften: true,
+            ..Default::default()
+        },
+        400..=469 => CreatureInput {
+            move_x: 0.4,
+            inflate: true,
+            ..Default::default()
+        },
+        _ => CreatureInput {
+            move_x: 0.65,
             soften: true,
             ..Default::default()
         },
@@ -464,6 +595,7 @@ struct SoftPlayground {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     sim: SoftPlaygroundWorld,
+    campaign: bool,
     input: CreatureInput,
     left: bool,
     right: bool,
@@ -478,11 +610,29 @@ struct SoftPlayground {
     accumulator: f64,
     mode: Mode,
     recorder: Option<flex_agent::media::Recorder>,
+    record_steps: u64,
     shots_done: bool,
     error: Option<String>,
 }
 
 impl SoftPlayground {
+    fn select_stage(&mut self, stage: usize) {
+        self.sim.load_stage(stage);
+        self.reset_camera_and_input();
+    }
+
+    fn reset_camera_and_input(&mut self) {
+        let com = self.sim.com().to_array();
+        self.cam_x = com[0];
+        self.cam_y = com[1];
+        self.input = CreatureInput::default();
+        self.left = false;
+        self.right = false;
+        self.up = false;
+        self.down = false;
+        self.accumulator = 0.0;
+    }
+
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
         eprintln!("{error}");
         self.error = Some(error);
@@ -496,6 +646,7 @@ impl SoftPlayground {
 
         struct ShotSpec {
             filename: &'static str,
+            stage: Option<usize>,
             start: Option<[f32; 3]>,
             steps: usize,
             input: CreatureInput,
@@ -509,6 +660,7 @@ impl SoftPlayground {
         let shots = [
             ShotSpec {
                 filename: "01_landing_bulge.png",
+                stage: None,
                 start: Some([-2.0, 2.6, 0.0]),
                 steps: 42,
                 input: CreatureInput::default(),
@@ -520,6 +672,7 @@ impl SoftPlayground {
             },
             ShotSpec {
                 filename: "02_seesaw_tilt.png",
+                stage: None,
                 start: Some([9.5, 2.2, 0.0]),
                 steps: 90,
                 input: CreatureInput {
@@ -535,6 +688,7 @@ impl SoftPlayground {
             },
             ShotSpec {
                 filename: "03_funnel_squeeze.png",
+                stage: None,
                 start: Some([16.5, 2.0, 0.0]),
                 steps: 38,
                 input: CreatureInput {
@@ -550,6 +704,7 @@ impl SoftPlayground {
             },
             ShotSpec {
                 filename: "04_crate_gate_smash.png",
+                stage: None,
                 start: Some([22.8, 0.55, 0.0]),
                 steps: 22,
                 input: CreatureInput {
@@ -565,6 +720,7 @@ impl SoftPlayground {
             },
             ShotSpec {
                 filename: "05_sticky_climb_pendulum.png",
+                stage: None,
                 start: Some([29.35, 2.0, 0.0]),
                 steps: 125,
                 input: CreatureInput {
@@ -581,6 +737,7 @@ impl SoftPlayground {
             },
             ShotSpec {
                 filename: "06_brick_wall_shatter.png",
+                stage: None,
                 start: Some([42.2, 0.85, 0.0]),
                 steps: 105,
                 input: CreatureInput {
@@ -596,6 +753,7 @@ impl SoftPlayground {
             },
             ShotSpec {
                 filename: "07_water_basin_dive.png",
+                stage: None,
                 start: Some([50.2, 1.4, 0.0]),
                 steps: 44,
                 input: CreatureInput {
@@ -609,10 +767,60 @@ impl SoftPlayground {
                 eye_offset: [-1.3, 1.65, 6.4],
                 target_offset: [0.4, -0.1, 0.0],
             },
+            ShotSpec {
+                filename: "08_wavemaker_buoyancy.png",
+                stage: Some(1),
+                start: Some([50.2, 1.45, 0.0]),
+                steps: 165,
+                input: CreatureInput {
+                    inflate: true,
+                    ..Default::default()
+                },
+                closeup: false,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [1.1, 1.45, 7.6],
+                target_offset: [2.0, -0.15, 0.0],
+            },
+            ShotSpec {
+                filename: "09_tearable_bridge.png",
+                stage: Some(1),
+                start: Some([61.5, 3.0, 0.0]),
+                steps: 68,
+                input: CreatureInput {
+                    move_x: 0.4,
+                    inflate: true,
+                    ..Default::default()
+                },
+                closeup: false,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [-1.2, 2.0, 8.6],
+                target_offset: [0.3, -0.1, 0.0],
+            },
+            ShotSpec {
+                filename: "10_vortex_companion_shrine.png",
+                stage: Some(2),
+                start: Some([70.9, 2.75, 0.0]),
+                steps: 28,
+                input: CreatureInput {
+                    move_x: 0.05,
+                    soften: true,
+                    ..Default::default()
+                },
+                closeup: false,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [1.4, 2.1, 11.4],
+                target_offset: [2.2, 0.35, 0.0],
+            },
         ];
 
         for shot in shots {
             self.sim.reset();
+            if let Some(st) = shot.stage {
+                self.sim.load_stage(st);
+            }
             if let Some(pos) = shot.start {
                 self.sim.place_creature(pos);
             }
@@ -646,7 +854,7 @@ impl SoftPlayground {
                 theme: flex_scene::VisualTheme::Diorama,
                 time_seconds: self.sim.telemetry().steps as f32 * STEP_DT,
                 point_lights: &lights,
-                bounds_x: [-8.0, 60.0],
+                bounds_x: [-12.0, 86.0],
                 perspective: Some(cam),
             };
             let cap = renderer
@@ -656,14 +864,15 @@ impl SoftPlayground {
             write_png(&out_path, CAPTURE_SHOT_SIZE[0], CAPTURE_SHOT_SIZE[1], &cap.rgba)?;
             let t = self.sim.telemetry();
             println!(
-                "Captura {} | com=({:.2}, {:.2}, {:.2}) | vol={:.3} | z_span={:.3} | bonds={}",
+                "Captura {} | com=({:.2}, {:.2}, {:.2}) | bridge_broken={} | vortex={} | comp=({:.2},{:.2})",
                 out_path.display(),
                 t.com[0],
                 t.com[1],
                 t.com[2],
-                t.volume_ratio,
-                t.z_half_span,
-                t.bond_count
+                t.broken_bridge_links,
+                t.vortex_active_nodes,
+                t.companion_com[0],
+                t.companion_com[1],
             );
         }
         Ok(())
@@ -700,7 +909,7 @@ impl SoftPlayground {
                 theme: flex_scene::VisualTheme::Diorama,
                 time_seconds: 0.0,
                 point_lights: &lights,
-                bounds_x: [-8.0, 60.0],
+                bounds_x: [-12.0, 86.0],
                 perspective: Some(cam),
             };
             let renderer = self.renderer.as_mut().ok_or("Renderer no inicializado")?;
@@ -712,7 +921,7 @@ impl SoftPlayground {
                 flex_agent::media::Recorder::new(
                     record_path,
                     RECORD_SIZE,
-                    3,
+                    4,
                     f64::from(STEP_DT),
                     0,
                     &first.rgba,
@@ -723,19 +932,22 @@ impl SoftPlayground {
 
         if !self.paused {
             self.accumulator += if recording {
-                3.0 * f64::from(STEP_DT)
+                4.0 * f64::from(STEP_DT)
             } else {
                 elapsed
             };
             while self.accumulator >= f64::from(STEP_DT) {
-                let tick = self.sim.telemetry().steps;
                 if recording
-                    && let Some(script_in) = scripted_record_input(tick, &mut self.sim)
+                    && let Some(script_in) =
+                        scripted_record_input(self.record_steps, &mut self.sim)
                 {
                     self.input = script_in;
                 }
                 self.sim.set_input(self.input);
                 self.sim.step()?;
+                if recording {
+                    self.record_steps += 1;
+                }
                 if let Some(recorder) = &mut self.recorder {
                     recorder.advanced(1);
                 }
@@ -771,7 +983,7 @@ impl SoftPlayground {
             theme: flex_scene::VisualTheme::Diorama,
             time_seconds: t.steps as f32 * STEP_DT,
             point_lights: &lights,
-            bounds_x: [-8.0, 60.0],
+            bounds_x: [-12.0, 86.0],
             perspective: Some(cam),
         };
         let renderer = self.renderer.as_mut().ok_or("Renderer no inicializado")?;
@@ -787,24 +999,36 @@ impl SoftPlayground {
             recorder.push(&frame.rgba).map_err(|e| e.message)?;
         }
 
-        if recording && t.steps >= 450 {
+        if recording && self.record_steps >= 560 {
             let summary = self
                 .recorder
                 .take()
                 .ok_or("Grabación ausente")?
-                .finish(t.steps)
+                .finish(self.record_steps)
                 .map_err(|e| e.message)?;
             println!("{summary}");
             return Ok(true);
         }
 
         if let Some(window) = &self.window {
+            let stage_tag = if self.campaign {
+                let st = self.sim.stage_info();
+                let won = if self.sim.stage_won() {
+                    " | ¡META! (Enter: siguiente)"
+                } else {
+                    ""
+                };
+                format!("[Fase {}/{}: {}]{} | ", st.index + 1, STAGE_COUNT, st.title, won)
+            } else {
+                String::new()
+            };
             window.set_title(&format!(
-                "Softbody XPBD 3D | x={:.2} y={:.2} | vol={:.2} | enlaces={} | {:.0} us/sub{}",
+                "{}Softbody XPBD 3D | x={:.2} y={:.2} | enlaces={} puente_roto={} | {:.0} us/sub{}",
+                stage_tag,
                 t.com[0],
                 t.com[1],
-                t.volume_ratio,
                 t.bond_count,
+                t.broken_bridge_links,
                 t.substep_us,
                 if self.paused { " | PAUSA" } else { "" }
             ));
@@ -889,17 +1113,22 @@ impl ApplicationHandler<AppEvent> for SoftPlayground {
                         self.closeup = !self.closeup;
                     }
                     PhysicalKey::Code(KeyCode::KeyP) if down => self.paused = !self.paused,
+                    PhysicalKey::Code(KeyCode::Digit1) if down && self.campaign => {
+                        self.select_stage(0);
+                    }
+                    PhysicalKey::Code(KeyCode::Digit2) if down && self.campaign => {
+                        self.select_stage(1);
+                    }
+                    PhysicalKey::Code(KeyCode::Digit3) if down && self.campaign => {
+                        self.select_stage(2);
+                    }
+                    PhysicalKey::Code(KeyCode::Enter) if down && self.campaign && self.sim.stage_won() => {
+                        let next = (self.sim.current_stage() + 1) % STAGE_COUNT;
+                        self.select_stage(next);
+                    }
                     PhysicalKey::Code(KeyCode::KeyR) if down => {
                         self.sim.reset();
-                        let com = self.sim.com().to_array();
-                        self.cam_x = com[0];
-                        self.cam_y = com[1];
-                        self.input = CreatureInput::default();
-                        self.left = false;
-                        self.right = false;
-                        self.up = false;
-                        self.down = false;
-                        self.accumulator = 0.0;
+                        self.reset_camera_and_input();
                     }
                     PhysicalKey::Code(KeyCode::Escape) if down => event_loop.exit(),
                     _ => {}
