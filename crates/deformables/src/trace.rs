@@ -33,7 +33,65 @@ impl Frame {
             None => self.lines.push((color, vec![segment])),
         }
     }
+}
 
+/// Records actual bridge worlds in two vertically separated comparison rows.
+pub fn bridge_frames() -> Result<Vec<Frame>, String> {
+    use crate::bridge::{
+        BREAK_TENSION, Bridge, Config, HEAVY_MASS, LIGHT_MASS, PLANK_HALF, SPHERE_RADIUS,
+    };
+    let mut rows = Vec::new();
+    for (mass, dy) in [(LIGHT_MASS, 4.0), (HEAVY_MASS, -4.0)] {
+        let mut frames = Vec::new();
+        Bridge::new(Config {
+            mass,
+            break_tension: Some(BREAK_TENSION),
+            drive: true,
+        })?
+        .run(&mut |bridge| {
+            let mut frame = Frame::default();
+            let offset = Vector::new(0.0, dy, 0.0);
+            for &handle in &bridge.planks {
+                let body = &bridge.world.bodies[handle];
+                let corners: [Vector; 8] = std::array::from_fn(|i| {
+                    let sign = |bit| if i & bit == 0 { -1.0 } else { 1.0 };
+                    *body.position() * (PLANK_HALF * Vector::new(sign(1), sign(2), sign(4)))
+                        + offset
+                });
+                for (a, b) in CUBE_EDGES {
+                    frame.line(YELLOW, corners[a], corners[b]);
+                }
+            }
+            for link in &bridge.links {
+                let [a, b] = bridge.endpoints(link);
+                frame.line(if link.intact { GREY } else { RED }, a + offset, b + offset);
+            }
+            let sphere = &bridge.world.bodies[bridge.sphere];
+            for axis in 0..3 {
+                for i in 0..24 {
+                    let point = |i: usize| {
+                        let angle = i as f32 * std::f32::consts::TAU / 24.0;
+                        let mut v = [0.0; 3];
+                        v[(axis + 1) % 3] = SPHERE_RADIUS * angle.cos();
+                        v[(axis + 2) % 3] = SPHERE_RADIUS * angle.sin();
+                        *sphere.position() * Vector::from(v) + offset
+                    };
+                    frame.line(BLUE, point(i), point(i + 1));
+                }
+            }
+            frame.line(
+                GREY,
+                Vector::new(-6.0, -2.0 + dy, 0.0),
+                Vector::new(6.0, -2.0 + dy, 0.0),
+            );
+            frames.push(frame);
+        })?;
+        rows.push(frames);
+    }
+    combine(rows, &[])
+}
+
+impl Frame {
     fn merge(&mut self, other: Frame) {
         self.boxes.extend(other.boxes);
         for (color, segments) in other.lines {

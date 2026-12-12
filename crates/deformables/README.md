@@ -420,3 +420,108 @@ acoplamiento bidireccional simultáneo ni estabilidad: latencia de un tick,
 duplicación de contactos, tratamiento de masas, CCD, fuerzas/pares,
 conservación de momento, rollback y coste de copiar mallas requieren diseño y
 pruebas antes de incorporar un solver externo.
+
+## Puente 3D de cuerda con carga rodante (2026-12-12)
+
+`bridge` es otro experimento headless, aislado de la aplicación: 11 tablones
+dinámicos de 1 kg entre dos tablones fijos, separados 0,8 m en X. Cada
+tablón mide 0,7 × 0,2 × 1,8 m. Dos filas de anclajes en Z=±0,8 m forman
+24 enlaces `SpringJoint` nativos de Rapier, con integración implícita,
+longitud de reposo de 0,02 m, rigidez de 2.000 N/m y amortiguamiento de
+8 N·s/m. Los soportes están en X=±4,8 m, Y=3 m. No se bloquean ejes ni
+se proyectan posiciones: cuerpos y contactos son 3D.
+
+La esfera tiene radio de 0,3 m, masa de 1 o 25 kg, fricción de 0,8 y CCD.
+Parte en (-4,8; 3,41; 0) m. Después del asentamiento recibe un par físico
+Z de `-0,3 × masa` N·m mientras X<5,1 m e Y>-1,3 m; no se prescribe su
+trayectoria ni su velocidad. Tiene amortiguamiento lineal de 0,1 s⁻¹.
+Un suelo con cara superior en Y=-2 m recibe las piezas caídas. El
+experimento es propietario de las fuerzas/pares y los limpia cada paso.
+
+La tensión medida es `max(0, impulso_axial_del_motor) / dt`, en N, a partir
+del writeback de `joint.data.motors[0].impulse`: es fuerza media resuelta
+en el paso, **no** una fuerza instantánea ni `rigidez × elongación`.
+El resorte puede ejercer compresión; esta no cuenta para romper. Después
+de resolver todos los enlaces, se eliminan los que exceden estrictamente
+**65 N**, en orden de índice, conservando cuerpos, colliders y extremos.
+Cada evento guarda tick, enlace, tensión y contacto activo con el tablero.
+No hay animación de rotura ni desactivación de la rotura durante el arranque.
+
+### Procedimiento y mediciones
+
+Windows 11 Pro 10.0.26300, Ryzen 9 5950X, Rust MSVC 1.99.1,
+perfil debug/dev, features predeterminadas del crate. Base del repositorio:
+`6e93f4baab70d7b35ea669e5fd8303d9fe7d6717`; blob Git de `src\bridge.rs`
+medido: `819e233d78638712ae129e4057007b27c67af509`.
+Fork Rapier: `3406750a38286a0d3c7d0f4be2f9d53153e81d90`;
+huella del diff binario: `20b183b1edfa643ef73a43d3eee29fcb5c0eac06`.
+Sin aleatoriedad ni semilla: orden fijo de inserción y eliminación.
+Cada mundo avanza 360 pasos de asentamiento y 1.800 pasos de ensayo a
+1/120 s: 3+15 s, comprobando finitud y cuarentena después de **cada** paso.
+
+Se compararon controles sin rotura antes de fijar el umbral, luego los
+mismos mundos con 65 N. En el control sin carga la esfera permanece sobre
+el soporte, sin par y sin contacto con los tablones dinámicos. La flecha
+es el máximo descenso del **centro** de un tablón respecto a Y=3 m; no
+mide la superficie ni la elongación de un enlace. La columna de flecha
+abarca los 1.800 pasos, incluida la caída posterior a la rotura.
+
+| Caso | Pico de tensión del ensayo | Flecha máxima | Pasos con contacto esfera-tablero | Enlaces finales | Cruce |
+|---|---:|---:|---:|---:|---|
+| Sin carga, sin rotura o con 65 N | 49,0319 N | 0,606287 m | 0 | 24 | No se impulsa |
+| Ligera, sin rotura o con 65 N | 49,0319 N | 0,606287 m | 404 | 24 | Tick 946 |
+| Pesada, sin rotura | 79,90275 N | 1,604647 m | 422 | 24 | Tick 971 |
+| Pesada, con 65 N | 66,525604 N | 4,688559 m | 172 | 22 | No |
+
+El pico del asentamiento fue 46,542538 N y la flecha al tick 360 fue
+0,178118 m en los cuatro casos. Ese instante **no** representa equilibrio:
+el control sin carga continúa oscilando y alcanza 0,606287 m después.
+Por eso no se atribuye esa diferencia a la carga ligera. La carga pesada
+sin rotura añade 0,998360 m de flecha máxima respecto al control sin carga.
+La flecha máxima mientras existe contacto es 0,604377 m para la ligera,
+1,604647 m para la pesada intacta y 4,637128 m para la pesada rota.
+
+Con carga pesada se rompen el enlace 9 al tick 613 (65,03081 N) y el
+enlace 8 al tick 617 (66,525604 N), ambos con contacto activo. Permanecen
+14 cuerpos y 15 colliders; los enlaces rotos no reaparecen. Se continúa
+hasta el tick 2.160, con separación máxima entre sus extremos de
+12,655278 m y velocidad lineal máxima de 10,487984 m/s, sin NaN ni
+cuarentena. El cruce exige X>5,1 m e Y>2,6 m: caer y desplazarse por el
+suelo bajo el puente no cuenta como cruce.
+
+Los tests comparan ambos casos con rotura activada antes/después de
+`reset`, reconstruyendo el mundo completo. Se comparan `to_bits` de poses,
+velocidades, impulsos de motores, tensiones, métricas y eventos en cada
+uno de los 2.161 límites de paso. Esto demuestra repetición bit a bit
+en este build, no determinismo entre plataformas, toolchains o forks.
+Los tests también verifican controles sin rotura, ausencia de contactos
+en el control sin carga, eliminación única de joints y continuidad tras
+la rotura. La observación para exportar no cambia las mediciones.
+
+### Reproducción y flex-trace
+
+Desde la raíz, con el fork preparado y al menos 3 GiB de memoria física
+libre antes de cada comando:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\deformables\Cargo.toml -j 2
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --manifest-path crates\deformables\Cargo.toml --all-targets -j 2 -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked --manifest-path crates\deformables\Cargo.toml -j 2 --example bridge_trace -- crates\deformables\target\bridge-new.trace.json
+```
+
+El ejemplo imprime los controles y exporta 2.161 frames `flex-trace` v1,
+incluido el estado inicial. Arriba se ve la carga ligera, abajo la pesada;
+tablones amarillos, esfera azul con círculos que siguen su rotación,
+enlaces intactos grises y rotos rojos. Usa `create_new` y nunca sobrescribe.
+La traza medida (48.636.852 bytes) queda como artefacto de esta sesión,
+no como archivo grande versionado; se puede regenerar con el comando.
+Se analizó el JSON exportado: coordenadas finitas, segmentos de seis
+componentes y primera aparición del rojo en el tick 613.
+
+La validación dio 26 tests aprobados y clippy sin warnings en todos los
+targets. No se midieron rendimiento, conservación de energía,
+autocolisiones de cuerda, fatiga, FEM ni comportamiento con otras masas
+o pasos. La traza permite replay opt-in con `--trace`, pero este ensayo
+no ejecutó la ventana, no validó el render live ni produjo una captura
+del motor o revisión gráfica. El álbum y la documentación global quedan
+fuera del alcance de este cambio limitado al crate.
