@@ -1,4 +1,7 @@
-use flex_model::{MAX_MODEL_BYTES, MAX_VERTICES, Mesh, Model, ModelError, load_file, parse};
+use flex_model::{
+    CenterOfMassKind, DiagnosticsConfig, MAX_MODEL_BYTES, MAX_VERTICES, Mesh, Model, ModelError,
+    Winding, load_file, parse,
+};
 use image::ImageEncoder;
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -1033,6 +1036,21 @@ fn cube_fixture_loads_from_file() {
     assert_eq!(cube.triangles.len(), 12);
     assert_eq!(cube.bounds(), Some(([-0.5; 3], [0.5; 3])));
     assert_outward(cube);
+}
+
+#[test]
+fn cube_fixture_passes_diagnostics() {
+    let model = load_file(&fixture_path()).unwrap();
+    let report = model.diagnose(&DiagnosticsConfig::default());
+    assert!(report.warnings.is_empty());
+    let cube = &report.meshes[0];
+    assert!(cube.is_clean(), "{:?}", cube.warnings);
+    assert_eq!(cube.winding, Winding::Outward);
+    assert!((cube.signed_volume - 1.0).abs() < 1e-6);
+    assert_eq!(cube.normals_checked, 8);
+    let (center, kind) = cube.center_of_mass.unwrap();
+    assert_eq!(kind, CenterOfMassKind::Solid);
+    assert!(center.iter().all(|v| v.abs() < 1e-6), "{center:?}");
 }
 
 /// Regenerates `tests/fixtures/cube.glb`; refuses to overwrite an existing file.

@@ -1,8 +1,8 @@
 # flex-model
 
-> Validado el 2026-11-30: 29 pruebas ok y 1 ignorada (`-j 1`,
-> `--test-threads=1`). La prueba Vulkan de TASK-038 y las
-> medidas están en `crates\scene\README.md`.
+> Validado el 2026-12-12: 12 pruebas unitarias (11 de diagnóstico) y 29 de
+> integración ok, 1 ignorada; `clippy --all-targets -- -D warnings` sin avisos.
+> La prueba Vulkan de TASK-038 y las medidas están en `crates\scene\README.md`.
 
 Importa modelos exportados desde Blender como glTF 2.0 y conserva por separado
 la geometría de triángulos para física y los atributos/materiales por primitiva
@@ -85,9 +85,55 @@ que **no se aplica ninguna conversión de ejes**.
   triángulos. Por modelo completo: 16 veces esos valores.
 - Profundidad máxima de la jerarquía: 64. Un nodo alcanzable dos veces (ciclo
   o nodo compartido) es un error.
-- No se deduplican vértices ni se eliminan triángulos degenerados.
+- No se deduplican vértices ni se eliminan triángulos degenerados al cargar;
+  `Mesh::diagnose` los informa (ver abajo).
 - Los errores de lectura del fichero principal en `load_file` se devuelven como
   `ModelError::Buffer`.
+
+## Diagnóstico de geometría
+
+Opt-in y de solo lectura: `Mesh::diagnose(&cfg)` y `Model::diagnose(&cfg)`
+devuelven un informe sin modificar la malla ni el comportamiento de carga.
+Es determinista: suma en `f64` en orden de triángulos, con coordenadas
+relativas al centro de la caja envolvente, y recorre las aristas en orden.
+
+```rust
+let report = model.diagnose(&flex_model::DiagnosticsConfig::default());
+for mesh in &report.meshes {
+    assert!(mesh.is_clean(), "{}: {:?}", mesh.name, mesh.warnings);
+}
+```
+
+Comprobaciones por malla (`MeshDiagnostics`):
+
+- **Triángulos degenerados** (`degenerate`, con índice y primer motivo):
+  índice fuera de rango, índice repetido, posición no finita o área
+  ≤ `area_epsilon` (1e-12 m² por defecto). Se excluyen del resto de cálculos.
+- **Topología y orientación** (`winding`): arista dirigida usada dos veces →
+  `Inconsistent`; aristas de borde o usadas por más de dos caras → `Open`;
+  cerrada con |volumen| ≤ `volume_epsilon` (1e-12 m³) → `ZeroVolume`; si no,
+  el signo del volumen da `Outward` (antihorario visto desde fuera) o `Inward`.
+- **Normales de render**: longitud fuera de 1 ± `normal_tolerance` (1e-3) o no
+  finitas, índices sin normal y esquinas cuya normal forma ≥90° con la cara
+  (producto escalar ≤ 0). La normal de la primitiva `k` empieza en la suma de
+  normales de las anteriores, como las genera el importador y `Model::merged`.
+- **Caja envolvente** (`bounds`, igual que `Mesh::bounds`), área y
+  **centro de masas**: centroide del sólido (densidad uniforme) si la malla
+  es cerrada y orientada; si no, centroide de superficie ponderado por área.
+- **Presupuesto de triángulos**: aviso si una malla supera
+  `mesh_triangle_budget` (32 768 por defecto) o el modelo supera
+  `model_triangle_budget` (131 072); `None` desactiva cada uno.
+
+Medido en las pruebas: el cubo unidad da volumen 1, área 6 y centro de masas
+(0,5; 0,5; 0,5) con error < 1e-12; trasladado a x = 1000 m conserva el
+centroide con error < 1e-9; invertido da volumen −1, `Inward` y 36 esquinas
+con normal opuesta; `tests\fixtures\cube.glb` pasa sin avisos (volumen 1,
+centro en el origen con error < 1e-6).
+
+Límites: no detecta autointersecciones, componentes anidadas ni vértices
+duplicados por posición (la topología usa índices, así que una malla con
+costuras de UV sin soldar aparece `Open`). El centro de masas supone densidad
+uniforme y, para mallas `Inconsistent` u `Open`, es solo de superficie.
 
 ## API
 
