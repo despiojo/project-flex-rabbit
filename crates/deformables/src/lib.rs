@@ -2,6 +2,7 @@ use rapier3d::prelude::*;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+pub mod bridge;
 pub mod destruction;
 pub mod lateral;
 pub mod trace;
