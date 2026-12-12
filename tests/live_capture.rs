@@ -1184,7 +1184,9 @@ fn spring_cluster_trace_replay_renders_and_records_apng() {
         match error_code(&result).as_deref() {
             None => {
                 let summary = text(&result, 1);
-                assert!(summary["depth"]["covered_pixels"].as_u64().unwrap() > 100);
+                if std::env::var_os("FLEX_SPRING_TRACE_LINES_ONLY").is_none() {
+                    assert!(summary["depth"]["covered_pixels"].as_u64().unwrap() > 100);
+                }
                 break;
             }
             Some("window_not_visible") if Instant::now() < deadline => {
@@ -1194,11 +1196,16 @@ fn spring_cluster_trace_replay_renders_and_records_apng() {
         }
     }
     if let Some(name) = &record_name {
+        let chunks = std::env::var("FLEX_SPRING_TRACE_CHUNKS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&c| c > 0)
+            .unwrap_or(15);
         call(
             "frame_record",
             json!({"action": "start", "path": name, "every_steps": 3, "max_side": 640}),
         );
-        for _ in 0..15 {
+        for _ in 0..chunks {
             call("sim_step", json!({"steps": 60}));
         }
         call("frame_record", json!({"action": "stop"}));
