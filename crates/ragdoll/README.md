@@ -25,6 +25,83 @@ las mediciones. Perfil `dev` en Windows MSVC, Rust 1.99.1, feature
 `enhanced-determinism`, sin feature `parallel`; no se ha probado identidad
 entre plataformas, compiladores, perfiles o versiones.
 
+## Marcha procedimental con punto de captura — 2026-12-12
+
+`SpatialExperiment::with_gait` (en `src\gait.rs`) reutiliza el escenario de
+equilibrio asistido: el `BalanceController` gestiona la caída y el reposo
+durante 240 pasos, y después `GaitController` camina hacia +X sin
+fotogramas clave. En cada paso se calcula el centro de masas (COM) de los
+ocho cuerpos y su punto de captura `x_cp = x_com + v_com / ω`, con
+`ω = √(g / h_com)`. El pie en vuelo aterriza en
+`x_cp − capture_bias + speed_gain · (v − v_objetivo)`, limitado a
+[−0,15, +0,40] m respecto a su cadera, siguiendo una trayectoria suavizada
+con 7 cm de elevación. Una cinemática inversa plana de dos eslabones
+(0,46 + 0,46 m) convierte los objetivos del pie en vuelo y de la cadera de
+apoyo en ángulos de los motores PD `ForceBased` de cadera, rodilla y
+tobillo, limitados a **16, 16 y 12 N·m**. La cadera de apoyo apunta a 1,0 m
+de altura y se adelanta `0,5 s · (v_objetivo − v)` (como máximo ±8 cm). Se
+cambia de pie cuando el pie en vuelo recibe un impulso de contacto superior
+a 0,01 N·s tras el 60 % de `step_time`, o al llegar a 2·`step_time`.
+
+Asistencia externa durante la marcha: únicamente un par sobre el torso hacia
+la orientación neutra (máximo **32 N·m**) y una fuerza en profundidad Z sobre
+el torso (máximo **32 N**). No se aplican fuerzas externas en X ni en Y, de
+modo que el avance procede del contacto con el suelo provocado por los
+motores. Las piernas solo tienen bisagras Z: sin ese par no hay control
+articular de alabeo ni de guiñada. La pelvis es el cuerpo del torso, del que
+cuelgan las caderas.
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\ragdoll\Cargo.toml -j 2 gait -- --nocapture
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked --manifest-path crates\ragdoll\Cargo.toml -j 2 -- --gait-sweep
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked --manifest-path crates\ragdoll\Cargo.toml -j 2 -- --gait-trace crates\ragdoll\target\procedural-gait.flex-trace.json
+```
+
+La [traza medida](2026-12-12-procedural-gait.flex-trace.json) es `flex-trace`
+v1 con 841 fotogramas de ocho cuerpos: el estado inicial, 240 de reposo y
+600 de marcha. El exportador no sobrescribe archivos existentes (devuelve un
+error si el destino ya existe). Dos exportaciones coincidieron byte a byte
+(SHA-256
+`4066052a890272ab74b94a62232ca64c346c9092c2569420c8e8f53db34099dc`).
+
+Medición headless sobre `6e93f4b` más los cambios de esta sección, con el
+perfil `dev`, Rust 1.99.1 MSVC y el Rapier y las features indicados arriba.
+Semilla 24301, suelo plano y 600 pasos de 1/60 s (10 s) tras el reposo.
+Parámetros por defecto: `GaitParams::DEFAULT`.
+
+| Métrica (600 pasos de marcha) | Valor |
+|---|---|
+| Avance del COM en X | **2,420 m** (0,242 m/s de media; objetivo 0,3 m/s) |
+| Mínimo de `up.y` de la pelvis | 0,985 (umbral del test: 0,9) |
+| Altura mínima del centro de la pelvis | 1,265 m |
+| Apoyos / longitud media entre apoyos | 21 / 0,117 m |
+| Máximo de \|Z\| de cualquier cuerpo | 0,0091 m |
+| Pico del par del torso / de la fuerza Z | 10,14 N·m / 1,11 N |
+
+En toda la ejecución, incluida la caída inicial de 0,34 m, se midió una
+penetración en el suelo de 0,0101 m, una separación de unión de 0,0296 m y
+una velocidad máxima de 2,58 m/s, alcanzada en la caída. Tras `reset()`, el
+estado completo coincide paso a paso con el de una instancia nueva
+(240 + 120 pasos). Las semillas 1–8 recorren entre 2,420 y 2,424 m: la
+semilla solo cambia un pequeño impulso inicial que el reposo absorbe.
+
+Límites medidos con `--gait-sweep`, variando un solo factor respecto al
+valor por defecto. Se considera estable si recorre al menos 1,5 m y
+mantiene `up.y ≥ 0,9` en todos los pasos.
+
+| Factor | Estable | Falla |
+|---|---|---|
+| Velocidad objetivo | 0,3 m/s → 2,42 m; 0,4 m/s → 3,58 m | 0,1 y 0,2 m/s (0,50 y 1,41 m, en pie); ≥ 0,5 m/s cae (`up.y` ≈ 0,73) |
+| `step_time` | 0,35–0,60 s (2,36–2,75 m) | 0,30 s cae |
+| Altura de cadera de apoyo | 0,98–1,02 m | ≤ 0,96 m: las rodillas ceden y cae |
+| Límite de par de cadera/rodilla | 12–20 N·m dan el mismo resultado (el límite no se alcanza) | — |
+| Impulso X en el torso (paso 300 de marcha) | −6 a +4 N·s | −8 N·s (se para y cae); +6 N·s cae hacia delante |
+
+La velocidad máxima sostenida que se ha medido es 0,358 m/s, con un objetivo
+de 0,4 m/s. Por encima de ese objetivo el paso, limitado a +0,40 m y con
+`step_time` fijo, no basta para capturar el COM. No se ha probado terreno
+irregular, pendientes, giros ni marcha sin el par asistido del torso.
+
 ## Equilibrio asistido de pie — 2026-12-12
 
 `SpatialExperiment::with_standing_balance` añade dos pies dinámicos con
