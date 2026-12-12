@@ -45,7 +45,7 @@ pub enum Capability {
     ReadDiagnostics,
     /// `SetGravity`.
     CommandWorld,
-    /// `SetBoxProperties` and `SetBoxLocks`.
+    /// `SetBoxProperties`, `SetBoxLocks` and `ApplyBoxImpulse`.
     CommandBodies,
     /// `AddBox`.
     SpawnBodies,
@@ -152,6 +152,10 @@ pub enum PluginCommand {
         id: BoxId,
         locks: AxisLocks,
     },
+    ApplyBoxImpulse {
+        id: BoxId,
+        impulse: [f32; 3],
+    },
     AddBox(BoxSpec),
 }
 
@@ -159,7 +163,9 @@ impl PluginCommand {
     pub const fn required_capability(&self) -> Capability {
         match self {
             Self::SetGravity(_) => Capability::CommandWorld,
-            Self::SetBoxProperties { .. } | Self::SetBoxLocks { .. } => Capability::CommandBodies,
+            Self::SetBoxProperties { .. }
+            | Self::SetBoxLocks { .. }
+            | Self::ApplyBoxImpulse { .. } => Capability::CommandBodies,
             Self::AddBox(_) => Capability::SpawnBodies,
         }
     }
@@ -169,6 +175,7 @@ impl PluginCommand {
             Self::SetGravity(_) => "set_gravity",
             Self::SetBoxProperties { .. } => "set_box_properties",
             Self::SetBoxLocks { .. } => "set_box_locks",
+            Self::ApplyBoxImpulse { .. } => "apply_box_impulse",
             Self::AddBox(_) => "add_box",
         }
     }

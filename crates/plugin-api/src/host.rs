@@ -565,6 +565,9 @@ fn apply(sim: &mut Simulation, command: &PluginCommand) -> Result<Option<BoxId>,
             sim.set_box_properties(*id, *properties).map(|()| None)
         }
         PluginCommand::SetBoxLocks { id, locks } => sim.set_box_locks(*id, *locks).map(|()| None),
+        PluginCommand::ApplyBoxImpulse { id, impulse } => {
+            sim.apply_box_impulse(*id, *impulse).map(|()| None)
+        }
         PluginCommand::AddBox(spec) => sim.add_box(spec.clone()).map(Some),
     }
 }
