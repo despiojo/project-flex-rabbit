@@ -9,6 +9,7 @@ mod physical_playground;
 mod render;
 mod scene;
 mod scene_file;
+mod soft_playground;
 mod trace;
 
 /// AG-32 example controller, shared verbatim with its headless evaluation.
@@ -444,6 +445,7 @@ impl App {
             time_seconds: scene.visual_time_seconds(),
             point_lights: &point_lights,
             bounds_x: scene.visual_bounds_x(),
+            perspective: None,
         };
         let output = renderer
             .capture_with_visuals(&poses, floor, &lines, visuals, output_size, include_depth)
@@ -852,6 +854,7 @@ impl App {
                 .scene
                 .as_ref()
                 .map_or([-16.0, 16.0], PhysicalScene::visual_bounds_x),
+            perspective: None,
         };
         let result = renderer.render_with_visuals(&boxes, floor, &lines, visuals, |encoder, view| {
             if let (Some(tools), Some(snapshot)) = (&mut self.tools, &snapshot) {
@@ -1450,6 +1453,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .is_some_and(|arg| arg == "--physics-blob")
     {
         return physical_playground::run();
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--soft-playground")
+    {
+        return soft_playground::run();
     }
     let options = scene_file::Options::parse(std::env::args_os().skip(1))?;
     let agent_pipe_name = options.agent_pipe;

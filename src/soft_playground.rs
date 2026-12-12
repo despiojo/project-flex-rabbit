@@ -1,0 +1,826 @@
+//! Playground 3D interactivo para criatura deformable XPBD volumétrica (`--soft-playground`).
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
+
+use flex_softbody::{
+    BodyKind, CreatureInput, STEP_DT, SoftPlaygroundWorld,
+};
+use glam::{Quat, Vec3};
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::{ElementState, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{Window, WindowId},
+};
+
+use crate::{
+    AppEvent,
+    diorama::{DioramaShape, PointLight, SurfaceMaterial},
+    render::{BlobMesh, BlobVertex, BoxPose, DebugLine, PerspectiveCamera, RenderVisuals, Renderer},
+};
+
+const TITLE: &str = "Softbody XPBD 3D | A/D: rodar | W/S: trepar | Espacio: saltar | E/Shift: pegar | C: ablandar | X: inflar | B: músculos | Q: cámara | R: reiniciar";
+const RECORD_SIZE: [u32; 2] = [400, 225];
+const CAPTURE_SHOT_SIZE: [u32; 2] = [1280, 720];
+
+enum Mode {
+    Interactive,
+    CaptureDir(PathBuf),
+    Record(PathBuf),
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(2).collect();
+    let mode = parse_mode(&args)?;
+    let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
+    let sim = SoftPlaygroundWorld::new();
+    let com = sim.com().to_array();
+    let mut app = SoftPlayground {
+        proxy: event_loop.create_proxy(),
+        window: None,
+        renderer: None,
+        sim,
+        input: CreatureInput::default(),
+        left: false,
+        right: false,
+        up: false,
+        down: false,
+        paused: false,
+        show_debug: false,
+        closeup: false,
+        cam_x: com[0],
+        cam_y: com[1],
+        last: Instant::now(),
+        accumulator: 0.0,
+        mode,
+        recorder: None,
+        shots_done: false,
+        error: None,
+    };
+    event_loop.run_app(&mut app)?;
+    if let Some(error) = app.error {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn parse_mode(args: &[std::ffi::OsString]) -> Result<Mode, String> {
+    match args {
+        [] => Ok(Mode::Interactive),
+        [flag, path] if flag == "--capture-dir" => Ok(Mode::CaptureDir(PathBuf::from(path))),
+        [flag, path] if flag == "--record" => {
+            let raw = path.to_str().ok_or("Ruta no Unicode")?;
+            let valid = flex_agent::media::output_path(raw).map_err(|e| e.message)?;
+            Ok(Mode::Record(valid))
+        }
+        _ => Err(
+            "Uso: --soft-playground [--capture-dir DIR | --record ruta-nueva.png]".into(),
+        ),
+    }
+}
+
+fn body_style(kind: BodyKind) -> (SurfaceMaterial, [f32; 4]) {
+    match kind {
+        BodyKind::Floor => (SurfaceMaterial::StoneFloor, [0.24, 0.22, 0.19, 1.0]),
+        BodyKind::Stone => (SurfaceMaterial::PlainStone, [0.43, 0.41, 0.38, 1.0]),
+        BodyKind::MossStone => (SurfaceMaterial::StonePlatform, [0.36, 0.45, 0.34, 1.0]),
+        BodyKind::Ramp => (SurfaceMaterial::PlainStone, [0.48, 0.44, 0.38, 1.0]),
+        BodyKind::WoodCrate => (SurfaceMaterial::Crate, [0.66, 0.44, 0.24, 1.0]),
+        BodyKind::HeavyCrate => (SurfaceMaterial::IronCrate, [0.24, 0.28, 0.34, 1.0]),
+        BodyKind::Brass => (SurfaceMaterial::RuinBrass, [0.78, 0.58, 0.25, 1.0]),
+        BodyKind::Seesaw => (SurfaceMaterial::Crate, [0.74, 0.50, 0.24, 1.0]),
+        BodyKind::Pendulum => (SurfaceMaterial::IronCrate, [0.28, 0.33, 0.40, 1.0]),
+        BodyKind::Gate => (SurfaceMaterial::Crate, [0.70, 0.44, 0.22, 1.0]),
+    }
+}
+
+fn build_scene_geometry(
+    sim: &SoftPlaygroundWorld,
+    alpha: f32,
+    input: CreatureInput,
+    show_muscles: bool,
+    show_adhesion: bool,
+) -> (Vec<BoxPose>, BoxPose, Vec<DebugLine>, Vec<PointLight>) {
+    let com = sim.com().to_array();
+    let vel = sim.com_vel().to_array();
+    let mut poses = Vec::with_capacity(64);
+    let mut floor_pose = BoxPose {
+        position: [18.5, -0.5, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        half_extents: [26.0, 0.5, 2.2],
+        color: Some([0.24, 0.22, 0.19, 1.0]),
+        material: SurfaceMaterial::StoneFloor,
+        casts_shadow: false,
+        ..Default::default()
+    };
+
+    for body in sim.bodies(alpha) {
+        if body.kind == BodyKind::Floor {
+            floor_pose.position = body.position;
+            floor_pose.rotation = body.rotation;
+            floor_pose.half_extents = body.half_extents;
+            continue;
+        }
+        let (material, color) = body_style(body.kind);
+        poses.push(BoxPose {
+            position: body.position,
+            rotation: body.rotation,
+            half_extents: body.half_extents,
+            color: Some(color),
+            material,
+            shape: DioramaShape::BeveledBox,
+            ..Default::default()
+        });
+    }
+
+    // Visual brass tether linking the swinging 3D pendulum to the overhead beam
+    let joint = sim.pendulum_pivot_line();
+    let a = Vec3::from_array(joint.anchor_a);
+    let b = Vec3::from_array(joint.anchor_b);
+    let delta = b - a;
+    let len = delta.length();
+    if len > 0.05 {
+        let dir = delta / len;
+        let rot = Quat::from_rotation_arc(Vec3::Y, dir);
+        poses.push(BoxPose {
+            position: ((a + b) * 0.5).to_array(),
+            rotation: rot.to_array(),
+            half_extents: [0.045, len * 0.5, 0.045],
+            color: Some([0.78, 0.58, 0.25, 1.0]),
+            material: SurfaceMaterial::RuinBrass,
+            shape: DioramaShape::Cylinder,
+            casts_shadow: false,
+            ..Default::default()
+        });
+    }
+
+    // Goal shrine props on the final overhang ledge
+    let (goal_center, goal_half) = sim.goal_bounds();
+    let gx = goal_center[0];
+    let base_y = goal_center[1] - goal_half[1];
+    poses.push(BoxPose {
+        position: [gx - 0.65, base_y + 0.9, -0.55],
+        half_extents: [0.16, 0.9, 0.16],
+        color: Some([0.82, 0.68, 0.34, 1.0]),
+        material: SurfaceMaterial::GoalFrame,
+        ..Default::default()
+    });
+    poses.push(BoxPose {
+        position: [gx + 0.65, base_y + 0.9, -0.55],
+        half_extents: [0.16, 0.9, 0.16],
+        color: Some([0.82, 0.68, 0.34, 1.0]),
+        material: SurfaceMaterial::GoalFrame,
+        ..Default::default()
+    });
+    poses.push(BoxPose {
+        position: [gx, base_y + 1.85, -0.55],
+        half_extents: [0.85, 0.16, 0.20],
+        color: Some([0.82, 0.68, 0.34, 1.0]),
+        material: SurfaceMaterial::GoalFrame,
+        ..Default::default()
+    });
+    poses.push(BoxPose {
+        position: [gx, goal_center[1], 0.0],
+        half_extents: [0.34, 0.52, 0.34],
+        color: Some([0.96, 0.86, 0.34, 1.0]),
+        material: SurfaceMaterial::GoalCore,
+        shape: DioramaShape::Crystal,
+        emissive: 1.85,
+        casts_shadow: false,
+        ..Default::default()
+    });
+    poses.push(BoxPose {
+        position: [gx, goal_center[1], 0.0],
+        half_extents: [0.75, 0.75, 0.75],
+        color: Some([0.96, 0.82, 0.30, 0.24]),
+        material: SurfaceMaterial::PickupAura,
+        shape: DioramaShape::Sphere,
+        emissive: 0.9,
+        casts_shadow: false,
+        ..Default::default()
+    });
+
+    // Deformed volumetric creature mesh centered on COM
+    let mesh = sim.render_mesh(alpha);
+    let vertices: Vec<BlobVertex> = mesh
+        .into_iter()
+        .map(|v| BlobVertex {
+            position: [
+                v.position[0] - com[0],
+                v.position[1] - com[1],
+                v.position[2] - com[2],
+            ],
+            normal: v.normal,
+        })
+        .collect();
+    let (blob_color, liquid, heavy) = if input.soften {
+        ([0.04, 0.44, 0.88, 1.0], true, false)
+    } else if input.inflate {
+        ([0.88, 0.36, 0.05, 1.0], false, true)
+    } else {
+        ([0.06, 0.58, 0.18, 1.0], false, false)
+    };
+    let facing_x = if vel[0].abs() > 0.15 {
+        vel[0].signum()
+    } else {
+        1.0
+    };
+    poses.push(BoxPose {
+        position: com,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        half_extents: [1.0, 1.0, 1.0],
+        blob: Some(BlobMesh {
+            vertices,
+            color: blob_color,
+            liquid,
+            heavy,
+            facing_x,
+            no_shader_eyes: true,
+        }),
+        ..Default::default()
+    });
+
+    // Physical 3D eyes ray-casted onto the deforming membrane surface
+    for eye in sim.eye_poses(alpha) {
+        let r = eye.radius;
+        poses.push(BoxPose {
+            position: eye.sclera_pos,
+            half_extents: [r, r, r],
+            color: Some([0.96, 0.97, 0.99, 1.0]),
+            material: SurfaceMaterial::EyeSclera,
+            shape: DioramaShape::Sphere,
+            casts_shadow: false,
+            ..Default::default()
+        });
+        let pr = r * 0.56;
+        poses.push(BoxPose {
+            position: eye.pupil_pos,
+            half_extents: [pr, pr, pr],
+            color: Some([0.02, 0.02, 0.03, 1.0]),
+            material: SurfaceMaterial::EyePupil,
+            shape: DioramaShape::Sphere,
+            casts_shadow: false,
+            ..Default::default()
+        });
+    }
+
+    let mut lines = Vec::new();
+    if show_muscles {
+        for seg in sim.muscle_lines(alpha) {
+            lines.push(DebugLine {
+                start: seg.start,
+                end: seg.end,
+                color: seg.color,
+            });
+        }
+    }
+    if show_muscles || show_adhesion {
+        for seg in sim.adhesion_lines(alpha) {
+            lines.push(DebugLine {
+                start: seg.start,
+                end: seg.end,
+                color: seg.color,
+            });
+        }
+    }
+
+    let blob_light_col = if input.soften {
+        [0.14, 0.64, 1.0]
+    } else if input.inflate {
+        [1.0, 0.54, 0.14]
+    } else {
+        [0.18, 0.88, 0.36]
+    };
+    let lights = vec![
+        PointLight {
+            position: [com[0], com[1] + 0.55, 1.35],
+            radius: 4.5,
+            color: blob_light_col,
+            intensity: 0.95,
+        },
+        PointLight {
+            position: [gx, goal_center[1] + 0.2, 0.8],
+            radius: 6.5,
+            color: [1.0, 0.82, 0.34],
+            intensity: 2.2,
+        },
+        PointLight {
+            position: [11.4, 2.5, 1.5],
+            radius: 6.0,
+            color: [0.98, 0.76, 0.42],
+            intensity: 1.3,
+        },
+        PointLight {
+            position: [30.2, 3.6, 1.4],
+            radius: 6.0,
+            color: [0.42, 0.92, 0.66],
+            intensity: 1.4,
+        },
+    ];
+
+    (poses, floor_pose, lines, lights)
+}
+
+fn camera_for(cam_x: f32, cam_y: f32, closeup: bool) -> PerspectiveCamera {
+    if closeup {
+        PerspectiveCamera {
+            eye: [cam_x - 1.25, (cam_y + 1.05).max(1.1), 4.1],
+            target: [cam_x + 0.15, cam_y + 0.05, 0.0],
+            fov_y_radians: 38.0_f32.to_radians(),
+        }
+    } else {
+        PerspectiveCamera {
+            eye: [cam_x - 2.2, (cam_y + 2.4).max(2.6), 8.2],
+            target: [cam_x + 0.7, cam_y + 0.25, 0.0],
+            fov_y_radians: 38.0_f32.to_radians(),
+        }
+    }
+}
+
+fn scripted_record_input(step: u64, sim: &mut SoftPlaygroundWorld) -> Option<CreatureInput> {
+    if step == 125 {
+        sim.place_creature([9.4, 2.2, 0.0]);
+    } else if step == 220 {
+        sim.place_creature([16.5, 2.0, 0.0]);
+    } else if step == 330 {
+        sim.place_creature([29.35, 2.0, 0.0]);
+    }
+    let input = match step {
+        0..=35 => CreatureInput::default(),
+        36..=124 => CreatureInput {
+            move_x: 1.0,
+            ..Default::default()
+        },
+        125..=219 => CreatureInput {
+            move_x: 1.0,
+            inflate: step >= 155,
+            ..Default::default()
+        },
+        220..=329 => CreatureInput {
+            move_x: 1.0,
+            soften: true,
+            ..Default::default()
+        },
+        330..=400 => CreatureInput {
+            move_x: 1.0,
+            move_y: 1.0,
+            sticky: true,
+            ..Default::default()
+        },
+        _ => CreatureInput {
+            move_x: 1.0,
+            jump: step < 410,
+            ..Default::default()
+        },
+    };
+    Some(input)
+}
+
+fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    let bytes = flex_agent::media::encode_png(width, height, rgba);
+    fs::write(path, bytes).map_err(|e| format!("Error escribiendo {}: {e}", path.display()))
+}
+
+struct SoftPlayground {
+    proxy: EventLoopProxy<AppEvent>,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    sim: SoftPlaygroundWorld,
+    input: CreatureInput,
+    left: bool,
+    right: bool,
+    up: bool,
+    down: bool,
+    paused: bool,
+    show_debug: bool,
+    closeup: bool,
+    cam_x: f32,
+    cam_y: f32,
+    last: Instant,
+    accumulator: f64,
+    mode: Mode,
+    recorder: Option<flex_agent::media::Recorder>,
+    shots_done: bool,
+    error: Option<String>,
+}
+
+impl SoftPlayground {
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
+        eprintln!("{error}");
+        self.error = Some(error);
+        event_loop.exit();
+    }
+
+    fn run_capture_dir(&mut self, dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(dir)
+            .map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
+        let renderer = self.renderer.as_mut().ok_or("Renderer no inicializado")?;
+
+        struct ShotSpec {
+            filename: &'static str,
+            start: Option<[f32; 3]>,
+            steps: usize,
+            input: CreatureInput,
+            closeup: bool,
+            show_muscles: bool,
+            show_adhesion: bool,
+            eye_offset: [f32; 3],
+            target_offset: [f32; 3],
+        }
+
+        let shots = [
+            ShotSpec {
+                filename: "01_landing_bulge.png",
+                start: Some([-2.0, 2.6, 0.0]),
+                steps: 42,
+                input: CreatureInput::default(),
+                closeup: true,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [-1.15, 0.75, 3.2],
+                target_offset: [0.05, -0.05, 0.0],
+            },
+            ShotSpec {
+                filename: "02_seesaw_tilt.png",
+                start: Some([9.5, 2.2, 0.0]),
+                steps: 90,
+                input: CreatureInput {
+                    move_x: 1.0,
+                    inflate: true,
+                    ..Default::default()
+                },
+                closeup: false,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [-1.8, 2.2, 7.2],
+                target_offset: [0.8, -0.2, 0.0],
+            },
+            ShotSpec {
+                filename: "03_funnel_squeeze.png",
+                start: Some([16.5, 2.0, 0.0]),
+                steps: 38,
+                input: CreatureInput {
+                    move_x: 1.0,
+                    soften: true,
+                    ..Default::default()
+                },
+                closeup: true,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [-0.65, 0.32, 4.15],
+                target_offset: [0.25, -0.04, 0.0],
+            },
+            ShotSpec {
+                filename: "04_crate_gate_smash.png",
+                start: Some([22.8, 0.55, 0.0]),
+                steps: 22,
+                input: CreatureInput {
+                    move_x: 1.0,
+                    inflate: true,
+                    ..Default::default()
+                },
+                closeup: false,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [-1.8, 1.6, 6.6],
+                target_offset: [1.3, 0.25, 0.0],
+            },
+            ShotSpec {
+                filename: "05_sticky_climb_pendulum.png",
+                start: Some([29.35, 2.0, 0.0]),
+                steps: 125,
+                input: CreatureInput {
+                    move_x: 1.0,
+                    move_y: 1.0,
+                    sticky: true,
+                    ..Default::default()
+                },
+                closeup: false,
+                show_muscles: false,
+                show_adhesion: true,
+                eye_offset: [-2.0, 2.2, 7.6],
+                target_offset: [1.4, 0.5, 0.0],
+            },
+        ];
+
+        for shot in shots {
+            self.sim.reset();
+            if let Some(pos) = shot.start {
+                self.sim.place_creature(pos);
+            }
+            self.sim.set_input(shot.input);
+            for _ in 0..shot.steps {
+                self.sim.step()?;
+            }
+            let com = self.sim.com().to_array();
+            let focus_x = com[0];
+            renderer.set_camera_focus_x(focus_x)?;
+            let mut cam = camera_for(focus_x, com[1], shot.closeup);
+            cam.eye = [
+                com[0] + shot.eye_offset[0],
+                (com[1] + shot.eye_offset[1]).max(0.85),
+                shot.eye_offset[2],
+            ];
+            cam.target = [
+                com[0] + shot.target_offset[0],
+                com[1] + shot.target_offset[1],
+                shot.target_offset[2],
+            ];
+            let (poses, floor, lines, lights) = build_scene_geometry(
+                &self.sim,
+                1.0,
+                shot.input,
+                shot.show_muscles,
+                shot.show_adhesion,
+            );
+            let visuals = RenderVisuals {
+                lighting: None,
+                theme: flex_scene::VisualTheme::Diorama,
+                time_seconds: self.sim.telemetry().steps as f32 * STEP_DT,
+                point_lights: &lights,
+                bounds_x: [-7.5, 44.5],
+                perspective: Some(cam),
+            };
+            let cap = renderer
+                .capture_with_visuals(&poses, Some(floor), &lines, visuals, CAPTURE_SHOT_SIZE, false)
+                .map_err(|e| format!("Captura {}: {e:?}", shot.filename))?;
+            let out_path = dir.join(shot.filename);
+            write_png(&out_path, CAPTURE_SHOT_SIZE[0], CAPTURE_SHOT_SIZE[1], &cap.rgba)?;
+            let t = self.sim.telemetry();
+            println!(
+                "Captura {} | com=({:.2}, {:.2}, {:.2}) | vol={:.3} | z_span={:.3} | bonds={}",
+                out_path.display(),
+                t.com[0],
+                t.com[1],
+                t.com[2],
+                t.volume_ratio,
+                t.z_half_span,
+                t.bond_count
+            );
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self) -> Result<bool, String> {
+        if let Mode::CaptureDir(dir) = &self.mode {
+            if !self.shots_done {
+                let dir = dir.clone();
+                self.run_capture_dir(&dir)?;
+                self.shots_done = true;
+            }
+            return Ok(true);
+        }
+
+        let recording = matches!(self.mode, Mode::Record(_));
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last).as_secs_f64().min(0.1);
+        self.last = now;
+
+        if recording && self.recorder.is_none() {
+            let record_path = match &self.mode {
+                Mode::Record(path) => path.clone(),
+                _ => unreachable!(),
+            };
+            let com = self.sim.com().to_array();
+            self.cam_x = com[0];
+            self.cam_y = com[1];
+            let cam = camera_for(self.cam_x, self.cam_y, false);
+            let (poses, floor, lines, lights) =
+                build_scene_geometry(&self.sim, 1.0, self.input, false, true);
+            let visuals = RenderVisuals {
+                lighting: None,
+                theme: flex_scene::VisualTheme::Diorama,
+                time_seconds: 0.0,
+                point_lights: &lights,
+                bounds_x: [-7.5, 44.5],
+                perspective: Some(cam),
+            };
+            let renderer = self.renderer.as_mut().ok_or("Renderer no inicializado")?;
+            renderer.set_camera_focus_x(self.cam_x)?;
+            let first = renderer
+                .capture_with_visuals(&poses, Some(floor), &lines, visuals, RECORD_SIZE, false)
+                .map_err(|e| format!("Captura inicial APNG: {e:?}"))?;
+            self.recorder = Some(
+                flex_agent::media::Recorder::new(
+                    record_path,
+                    RECORD_SIZE,
+                    3,
+                    f64::from(STEP_DT),
+                    0,
+                    &first.rgba,
+                )
+                .map_err(|e| e.message)?,
+            );
+        }
+
+        if !self.paused {
+            self.accumulator += if recording {
+                3.0 * f64::from(STEP_DT)
+            } else {
+                elapsed
+            };
+            while self.accumulator >= f64::from(STEP_DT) {
+                let tick = self.sim.telemetry().steps;
+                if recording
+                    && let Some(script_in) = scripted_record_input(tick, &mut self.sim)
+                {
+                    self.input = script_in;
+                }
+                self.sim.set_input(self.input);
+                self.sim.step()?;
+                if let Some(recorder) = &mut self.recorder {
+                    recorder.advanced(1);
+                }
+                self.accumulator -= f64::from(STEP_DT);
+            }
+        }
+
+        let com = self.sim.com().to_array();
+        if recording && (com[0] - self.cam_x).abs() > 3.0 {
+            self.cam_x = com[0];
+            self.cam_y = com[1];
+        } else {
+            self.cam_x += (com[0] - self.cam_x) * 0.14;
+            self.cam_y += (com[1] - self.cam_y) * 0.14;
+        }
+
+        let alpha = if self.paused || recording {
+            1.0
+        } else {
+            (self.accumulator / f64::from(STEP_DT)) as f32
+        };
+        let t = self.sim.telemetry();
+        let cam = camera_for(self.cam_x, self.cam_y, self.closeup);
+        let (poses, floor, lines, lights) = build_scene_geometry(
+            &self.sim,
+            alpha,
+            self.input,
+            self.show_debug,
+            self.show_debug || t.bond_count > 0,
+        );
+        let visuals = RenderVisuals {
+            lighting: None,
+            theme: flex_scene::VisualTheme::Diorama,
+            time_seconds: t.steps as f32 * STEP_DT,
+            point_lights: &lights,
+            bounds_x: [-7.5, 44.5],
+            perspective: Some(cam),
+        };
+        let renderer = self.renderer.as_mut().ok_or("Renderer no inicializado")?;
+        renderer.set_camera_focus_x(self.cam_x)?;
+        renderer.render_with_visuals(&poses, Some(floor.clone()), &lines, visuals, |_, _| {})?;
+
+        if let Some(recorder) = &mut self.recorder
+            && recorder.frame_due()
+        {
+            let frame = renderer
+                .capture_with_visuals(&poses, Some(floor), &lines, visuals, RECORD_SIZE, false)
+                .map_err(|e| format!("Captura APNG: {e:?}"))?;
+            recorder.push(&frame.rgba).map_err(|e| e.message)?;
+        }
+
+        if recording && t.steps >= 420 {
+            let summary = self
+                .recorder
+                .take()
+                .ok_or("Grabación ausente")?
+                .finish(t.steps)
+                .map_err(|e| e.message)?;
+            println!("{summary}");
+            return Ok(true);
+        }
+
+        if let Some(window) = &self.window {
+            window.set_title(&format!(
+                "Softbody XPBD 3D | x={:.2} y={:.2} | vol={:.2} | enlaces={} | {:.0} us/sub{}",
+                t.com[0],
+                t.com[1],
+                t.volume_ratio,
+                t.bond_count,
+                t.substep_us,
+                if self.paused { " | PAUSA" } else { "" }
+            ));
+        }
+        Ok(false)
+    }
+}
+
+impl ApplicationHandler<AppEvent> for SoftPlayground {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let result = (|| {
+            let window = Arc::new(
+                event_loop
+                    .create_window(
+                        Window::default_attributes()
+                            .with_title(TITLE)
+                            .with_inner_size(LogicalSize::new(1280, 720)),
+                    )
+                    .map_err(|e| e.to_string())?,
+            );
+            let renderer = pollster::block_on(Renderer::new(window.clone(), self.proxy.clone()))?;
+            self.window = Some(window);
+            self.renderer = Some(renderer);
+            self.last = Instant::now();
+            Ok::<_, String>(())
+        })();
+        if let Err(error) = result {
+            self.fail(event_loop, error);
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        if let AppEvent::RendererError(error) = event {
+            self.fail(event_loop, error);
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let interactive = matches!(self.mode, Mode::Interactive);
+        match event {
+            WindowEvent::CloseRequested => {
+                if !interactive {
+                    self.fail(event_loop, "Grabación o captura interrumpida".into());
+                } else {
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = &mut self.renderer
+                    && let Err(error) = renderer.resize(size)
+                {
+                    self.fail(event_loop, error);
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.left = false;
+                self.right = false;
+                self.up = false;
+                self.down = false;
+                self.input = CreatureInput::default();
+            }
+            WindowEvent::KeyboardInput { event, .. } if !event.repeat && interactive => {
+                let down = event.state == ElementState::Pressed;
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::KeyA | KeyCode::ArrowLeft) => self.left = down,
+                    PhysicalKey::Code(KeyCode::KeyD | KeyCode::ArrowRight) => self.right = down,
+                    PhysicalKey::Code(KeyCode::KeyW | KeyCode::ArrowUp) => self.up = down,
+                    PhysicalKey::Code(KeyCode::KeyS | KeyCode::ArrowDown) => self.down = down,
+                    PhysicalKey::Code(KeyCode::Space) => self.input.jump = down,
+                    PhysicalKey::Code(
+                        KeyCode::KeyE | KeyCode::ShiftLeft | KeyCode::ShiftRight,
+                    ) => self.input.sticky = down,
+                    PhysicalKey::Code(
+                        KeyCode::KeyC | KeyCode::ControlLeft | KeyCode::ControlRight,
+                    ) => self.input.soften = down,
+                    PhysicalKey::Code(KeyCode::KeyX | KeyCode::KeyF) => self.input.inflate = down,
+                    PhysicalKey::Code(KeyCode::KeyB) if down => self.show_debug = !self.show_debug,
+                    PhysicalKey::Code(KeyCode::KeyQ | KeyCode::KeyV) if down => {
+                        self.closeup = !self.closeup;
+                    }
+                    PhysicalKey::Code(KeyCode::KeyP) if down => self.paused = !self.paused,
+                    PhysicalKey::Code(KeyCode::KeyR) if down => {
+                        self.sim.reset();
+                        let com = self.sim.com().to_array();
+                        self.cam_x = com[0];
+                        self.cam_y = com[1];
+                        self.input = CreatureInput::default();
+                        self.left = false;
+                        self.right = false;
+                        self.up = false;
+                        self.down = false;
+                        self.accumulator = 0.0;
+                    }
+                    PhysicalKey::Code(KeyCode::Escape) if down => event_loop.exit(),
+                    _ => {}
+                }
+                self.input.move_x = f32::from(self.right) - f32::from(self.left);
+                self.input.move_y = f32::from(self.up) - f32::from(self.down);
+            }
+            WindowEvent::RedrawRequested => match self.draw() {
+                Ok(true) => event_loop.exit(),
+                Ok(false) => {}
+                Err(error) => self.fail(event_loop, error),
+            },
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + crate::FRAME_INTERVAL,
+        ));
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+}

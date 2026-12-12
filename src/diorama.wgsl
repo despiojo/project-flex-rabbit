@@ -583,6 +583,18 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         metallic = 0.88;
         roughness = mix(0.38, 0.22, rivet);
         ao = 1.0 - select(0.0, 0.2, in_frame);
+    } else if mat_id == 14u {
+        // EyeSclera (14): glossy wet eye white for physical 3D soft-body eyes
+        albedo = vec3<f32>(0.95, 0.96, 0.98);
+        metallic = 0.0;
+        roughness = 0.08;
+        ao = 1.0;
+    } else if mat_id == 15u {
+        // EyePupil (15): deep glossy obsidian pupil for physical 3D soft-body eyes
+        albedo = vec3<f32>(0.015, 0.02, 0.03);
+        metallic = 0.05;
+        roughness = 0.04;
+        ao = 1.0;
     } else {
         // PlainStone (13): carved ashlar blocks with minimal moss accent
         let s = stone_masonry_sample(
@@ -629,10 +641,10 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
     let ambient_col = mix(frame.hemi_ground.rgb, frame.hemi_sky.rgb, hemi_t);
     let ambient = ambient_col * albedo * (1.0 - metallic * 0.45) * ao * contact_ao;
 
-    // Gentle back-rim fill on foreground props so stone/crates separate cleanly from ruins
+    // Sunlit warm-amber rim fill on foreground props so stone/crates separate cleanly from chasm mist
     let fg_mask = select(1.0, 0.0, mat_id >= 8u);
     let rim = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), 3.0);
-    let rim_light = vec3<f32>(0.96, 0.87, 0.64) * rim * (0.09 + 0.12 * max(n.y, 0.0)) * contact_ao * fg_mask;
+    let rim_light = vec3<f32>(0.98, 0.86, 0.60) * rim * (0.14 + 0.18 * max(n.y, 0.0)) * contact_ao * fg_mask;
 
     // Up to 4 local dynamic point lights (pickups + emerald goal)
     var local_lights = vec3<f32>(0.0);
@@ -719,22 +731,31 @@ fn fs_diorama_jelly(in: JellyOut) -> @location(0) vec4<f32> {
     let is_liquid = in.params.w > 0.5 && in.params.w < 1.5;
     let is_heavy = in.params.w >= 1.5;
 
-    // Translucent gel subsurface shading: luminous warm inner core -> deeper saturated edge
+    // Beer-Lambert translucent gel SSS: rich absorbing interior core -> bright refracted edge & internal caustics
     let base = in.color.rgb;
-    let inner_glow = mix(base * 0.26, base * 1.20 + vec3<f32>(0.04, 0.10, 0.01), pow(ndv, 1.35));
+    let caustic_uv = in.local_pos.xy * 4.2 + vec2<f32>(frame.camera_pos.w * 0.45, -frame.camera_pos.w * 0.25);
+    let inner_caustic = smoothstep(0.42, 0.82, fbm2(caustic_uv));
+    let thickness = pow(ndv, 1.15);
+    let absorbed_core = mix(base * 1.18, base * vec3<f32>(0.22, 0.44, 0.30), thickness);
     let n_dot_l = max(dot(n, l_sun), 0.0);
     let wrap_diffuse = clamp((dot(n, l_sun) + 0.55) / 1.55, 0.0, 1.0);
+    let back_sss = pow(clamp(dot(v, -normalize(l_sun + n * 0.45)), 0.0, 1.0), 3.0);
 
-    var color = inner_glow * (frame.hemi_sky.rgb * 0.85 + frame.sun_color.rgb * wrap_diffuse * shadow_vis * 0.42);
+    var color = absorbed_core * (frame.hemi_sky.rgb * 0.95 + frame.sun_color.rgb * wrap_diffuse * shadow_vis * 0.52);
+    color += base * (inner_caustic * 0.24 * (1.0 - thickness * 0.4) + back_sss * 0.55);
 
     // Wet clearcoat specular highlight (crisp primary sun pill + soft secondary highlight)
     let h = normalize(v + l_sun);
-    let clearcoat = pow(max(dot(n, h), 0.0), 135.0) * 2.2 + pow(max(dot(n, h), 0.0), 28.0) * 0.22;
+    let clearcoat = pow(max(dot(n, h), 0.0), 155.0) * 2.5 + pow(max(dot(n, h), 0.0), 28.0) * 0.20;
     color += frame.sun_color.rgb * clearcoat * shadow_vis;
 
     // Fresnel sunlit/cyan rim glow
-    let rim_color = select(vec3<f32>(0.42, 0.92, 0.30), vec3<f32>(0.25, 0.85, 1.0), is_liquid);
-    color += rim_color * fresnel * (0.48 + 0.40 * n_dot_l);
+    let rim_color = select(
+        select(vec3<f32>(0.28, 0.96, 0.46), vec3<f32>(1.0, 0.72, 0.24), is_heavy),
+        vec3<f32>(0.22, 0.86, 1.0),
+        is_liquid,
+    );
+    color += rim_color * fresnel * (0.68 + 0.45 * n_dot_l);
 
     if is_liquid {
         // Extra bioluminescent inner radiance + shimmering water caustic for melted cobalt-cyan fluid
@@ -743,7 +764,7 @@ fn fs_diorama_jelly(in: JellyOut) -> @location(0) vec4<f32> {
     }
 
     // Minimal cute vertical oval eyes on the +Z front face in elastic emerald mode
-    if !is_liquid && !is_heavy && in.local_normal.z > 0.35 {
+    if in.params.y < 0.5 && !is_liquid && !is_heavy && in.local_normal.z > 0.35 {
         let facing = clamp(in.params.z, -1.0, 1.0);
         let center_x = facing * 0.16;
         let eye_y = 0.22;

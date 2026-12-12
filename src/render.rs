@@ -16,6 +16,13 @@ pub const PLATFORM_COLOR: [f32; 4] = [0.4, 0.25, 0.65, 1.0];
 pub const BOUNCE_PAD_COLOR: [f32; 4] = [1.0, 0.3, 0.08, 1.0];
 pub const GRATE_COLOR: [f32; 4] = [0.35, 0.72, 0.85, 1.0];
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PerspectiveCamera {
+    pub eye: [f32; 3],
+    pub target: [f32; 3],
+    pub fov_y_radians: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RenderVisuals<'a> {
     pub lighting: Option<&'a flex_scene::Lighting>,
@@ -23,6 +30,7 @@ pub struct RenderVisuals<'a> {
     pub time_seconds: f32,
     pub point_lights: &'a [crate::diorama::PointLight],
     pub bounds_x: [f32; 2],
+    pub perspective: Option<PerspectiveCamera>,
 }
 
 impl Default for RenderVisuals<'_> {
@@ -33,6 +41,7 @@ impl Default for RenderVisuals<'_> {
             time_seconds: 0.0,
             point_lights: &[],
             bounds_x: [-16.0, 16.0],
+            perspective: None,
         }
     }
 }
@@ -62,6 +71,7 @@ pub struct BlobMesh {
     pub liquid: bool,
     pub heavy: bool,
     pub facing_x: f32,
+    pub no_shader_eyes: bool,
 }
 
 impl Default for BlobMesh {
@@ -72,6 +82,7 @@ impl Default for BlobMesh {
             liquid: false,
             heavy: false,
             facing_x: 1.0,
+            no_shader_eyes: false,
         }
     }
 }
@@ -1295,6 +1306,19 @@ impl Renderer {
                 classic_blob = Some((vertex_count, instance_index));
             }
         }
+        if visuals.perspective.is_some() && self.size.width > 0 && self.size.height > 0 {
+            let (cam_mat, _) = view_proj_for(
+                self.size.width,
+                self.size.height,
+                self.camera_focus_x,
+                visuals.perspective,
+            );
+            self.queue.write_buffer(
+                &self.camera,
+                0,
+                bytemuck::cast_slice(&cam_mat.to_cols_array()),
+            );
+        }
         let diorama = if is_diorama {
             diorama_props.extend(crate::diorama::build_ruin_backdrop(
                 visuals.bounds_x,
@@ -2178,9 +2202,16 @@ impl Renderer {
         };
         let color = target("capture color", self.surface_format);
         let depth = target("capture depth", DEPTH_FORMAT);
-        // Same framing as the window: the projection follows the window aspect, not the
-        // rounded capture size.
-        let cam_mat = camera_matrix(self.size.width, self.size.height, self.camera_focus_x);
+        // Same framing as the window when orthographic: the projection follows the window aspect, not the
+        // rounded capture size. Perspective uses the capture dimensions directly.
+        let (cam_mat, _) = if visuals.perspective.is_some() {
+            view_proj_for(width, height, self.camera_focus_x, visuals.perspective)
+        } else {
+            (
+                camera_matrix(self.size.width, self.size.height, self.camera_focus_x),
+                [self.camera_focus_x, CAMERA_EYE[1], CAMERA_EYE[2]],
+            )
+        };
         let camera = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2402,6 +2433,29 @@ fn dynamic_buffer<T>(device: &wgpu::Device, label: &str, capacity: usize) -> wgp
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+fn view_proj_for(
+    width: u32,
+    height: u32,
+    focus_x: f32,
+    perspective: Option<PerspectiveCamera>,
+) -> (Mat4, [f32; 3]) {
+    if let Some(p) = perspective {
+        let aspect = width.max(1) as f32 / height.max(1) as f32;
+        let projection = Mat4::perspective_rh(p.fov_y_radians, aspect, 0.1, 140.0);
+        let view = Mat4::look_at_rh(
+            Vec3::from_array(p.eye),
+            Vec3::from_array(p.target),
+            Vec3::Y,
+        );
+        (projection * view, p.eye)
+    } else {
+        (
+            camera_matrix(width, height, focus_x),
+            [focus_x, CAMERA_EYE[1], CAMERA_EYE[2]],
+        )
+    }
 }
 
 fn camera_matrix(width: u32, height: u32, focus_x: f32) -> Mat4 {
@@ -3536,10 +3590,11 @@ impl DioramaRenderer {
             point_pos_rad[i] = [light.position[0], light.position[1], light.position[2], light.radius];
             point_col_int[i] = [light.color[0], light.color[1], light.color[2], light.intensity];
         }
+        let (_, cam_eye) = view_proj_for(16, 9, focus_x, visuals.perspective);
         FrameUniforms {
             view_proj: view_proj.to_cols_array_2d(),
             light_view_proj: light_vp.to_cols_array_2d(),
-            camera_pos: [focus_x, CAMERA_EYE[1], CAMERA_EYE[2], visuals.time_seconds],
+            camera_pos: [cam_eye[0], cam_eye[1], cam_eye[2], visuals.time_seconds],
             sun_dir: [sun.x, sun.y, sun.z, 1.0 / SHADOW_SIZE as f32],
             sun_color: [2.35, 1.98, 1.38, 1.0],
             sky_top: [0.62, 0.50, 0.30, 1.0],
@@ -3635,12 +3690,21 @@ impl DioramaRenderer {
 
         let blob_draw = if let Some((blob_mesh, model, scale)) = blob {
             let bpos = model.w_axis.truncate();
-            occluders[0] = [
-                bpos.x,
-                bpos.y - scale[1],
-                bpos.z,
-                (scale[0] * 1.45).max(0.28),
-            ];
+            occluders[0] = if blob_mesh.no_shader_eyes && !blob_mesh.vertices.is_empty() {
+                let min_y = blob_mesh
+                    .vertices
+                    .iter()
+                    .map(|v| v.position[1])
+                    .fold(f32::INFINITY, f32::min);
+                [bpos.x, bpos.y + min_y, bpos.z, 0.72]
+            } else {
+                [
+                    bpos.x,
+                    bpos.y - scale[1],
+                    bpos.z,
+                    (scale[0] * 1.45).max(0.28),
+                ]
+            };
             let vertex_count = u32::try_from(blob_mesh.vertices.len())
                 .map_err(|_| "Blob diorama con demasiados vértices")?;
             if blob_mesh.vertices.len() > self.blob_vertex_capacity {
@@ -3663,12 +3727,13 @@ impl DioramaRenderer {
             } else {
                 0.0
             };
+            let no_shader_eyes = if blob_mesh.no_shader_eyes { 1.0 } else { 0.0 };
             let inst_idx = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
             all_instances.push(DioramaInstance::from_mat(
                 model,
                 blob_mesh.color,
                 [scale[0], scale[1], scale[2], 0.0],
-                [0.0, 0.0, blob_mesh.facing_x, mode_flag],
+                [0.0, no_shader_eyes, blob_mesh.facing_x, mode_flag],
             )?);
             Some((vertex_count, inst_idx))
         } else {
@@ -3687,7 +3752,12 @@ impl DioramaRenderer {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&all_instances));
         }
 
-        let cam_mat = camera_matrix(size.width.max(1), size.height.max(1), focus_x);
+        let (cam_mat, _) = view_proj_for(
+            size.width.max(1),
+            size.height.max(1),
+            focus_x,
+            visuals.perspective,
+        );
         queue.write_buffer(
             &self.shadow_buf,
             0,

@@ -27,6 +27,8 @@ pub enum SurfaceMaterial {
     PickupAura = 11,
     IronCrate = 12,
     PlainStone = 13,
+    EyeSclera = 14,
+    EyePupil = 15,
 }
 
 impl SurfaceMaterial {

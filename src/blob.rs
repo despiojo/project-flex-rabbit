@@ -342,6 +342,7 @@ pub fn soft_body_mesh(
         liquid: soft.liquid,
         heavy,
         facing_x: 1.0,
+        no_shader_eyes: false,
     }
 }
 
@@ -459,6 +460,7 @@ pub fn soft_body_diorama_mesh(
         liquid: soft.liquid,
         heavy,
         facing_x,
+        no_shader_eyes: false,
     }
 }
 

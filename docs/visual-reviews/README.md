@@ -22,3 +22,4 @@ motor, siguiendo la misma filosofía de trazabilidad que el
 | Fecha | Hito | Captura base | Revisión | Resultado y decisión | Commit |
 |-------|------|--------------|----------|----------------------|--------|
 | 2026-12-12 | Rediseño gráfico inicial y giro a física 3D | [Nivel 4 clásico](../album/2026-12-12-melt-grates-level-4.png) | [Conceptos Diorama / Sci-Fi / Cel-PBR](2026-12-12-diorama-pbr-concepts.md) | 3 propuestas conceptuales; se implementó Dirección 1 (`59c1505`–`e354c0f`) y tras probarla en vivo se decidió pivotar a soft-body volumétrico 3D XPBD + cámara perspectiva real | Ver fila |
+| 2026-12-12 | Playground 3D XPBD + cámara perspectiva (`--soft-playground`) | [Captura adhesión en muro](2026-12-12-softbody-3d-playground/capture-original.png) | [Revisión Beer-Lambert y atmósfera 3D](2026-12-12-softbody-3d-playground.md) | Se aplicó absorción Beer-Lambert + cáusticas internas en `fs_diorama_jelly` y refuerzo del rim cálido de primer plano | Pendiente |
