@@ -1324,9 +1324,14 @@ impl Renderer {
             );
         }
         let diorama = if is_diorama {
+            let backdrop_parallax_x = if visuals.perspective.is_some() {
+                0.0
+            } else {
+                self.camera_focus_x
+            };
             diorama_props.extend(crate::diorama::build_ruin_backdrop(
                 visuals.bounds_x,
-                self.camera_focus_x,
+                backdrop_parallax_x,
             ));
             Some(self.diorama.prepare(
                 &self.device,

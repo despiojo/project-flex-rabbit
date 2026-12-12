@@ -509,15 +509,15 @@ fn show_debug_lines(show_muscles: bool, show_adhesion: bool) -> bool {
 fn camera_for(cam_x: f32, cam_y: f32, closeup: bool) -> PerspectiveCamera {
     if closeup {
         PerspectiveCamera {
-            eye: [cam_x - 1.25, (cam_y + 1.05).max(1.1), 4.1],
-            target: [cam_x + 0.15, cam_y + 0.05, 0.0],
-            fov_y_radians: 38.0_f32.to_radians(),
+            eye: [cam_x - 0.45, (cam_y + 0.90).max(1.0), 7.6],
+            target: [cam_x + 0.10, cam_y + 0.05, 0.0],
+            fov_y_radians: 26.0_f32.to_radians(),
         }
     } else {
         PerspectiveCamera {
-            eye: [cam_x - 2.2, (cam_y + 2.4).max(2.6), 8.2],
-            target: [cam_x + 0.7, cam_y + 0.25, 0.0],
-            fov_y_radians: 38.0_f32.to_radians(),
+            eye: [cam_x - 0.35, (cam_y + 1.55).max(1.8), 16.0],
+            target: [cam_x + 0.15, cam_y + 0.25, 0.0],
+            fov_y_radians: 24.0_f32.to_radians(),
         }
     }
 }
@@ -961,7 +961,7 @@ impl SoftPlayground {
             self.cam_y = com[1];
         } else {
             self.cam_x += (com[0] - self.cam_x) * 0.14;
-            self.cam_y += (com[1] - self.cam_y) * 0.14;
+            self.cam_y += (com[1] - self.cam_y) * 0.06;
         }
 
         let alpha = if self.paused || recording {
