@@ -1,5 +1,7 @@
 use rapier3d::prelude::*;
 
+pub mod waves;
+
 pub const DT: f32 = 1.0 / 240.0;
 const MASS: f32 = 0.1;
 const RADIUS: f32 = 0.04;
@@ -15,6 +17,98 @@ const MAX: Vec3 = Vec3::new(1.2, 1.5, 0.0);
 struct Particle {
     position: Vec3,
     velocity: Vec3,
+}
+
+fn particle_forces(particles: &[Particle]) -> (Vec<Vec3>, Vec<f32>) {
+    let kernel = |r2: f32| 4.0 / (std::f32::consts::PI * H.powi(8)) * (H * H - r2).max(0.0).powi(3);
+    let mut density = vec![0.0; particles.len()];
+    for (i, value) in density.iter_mut().enumerate() {
+        for other in particles {
+            *value += MASS * kernel((particles[i].position - other.position).length_squared());
+        }
+    }
+    let mut forces = vec![Vec3::ZERO; particles.len()];
+    for i in 0..particles.len() {
+        for j in i + 1..particles.len() {
+            let delta = particles[i].position - particles[j].position;
+            let distance = delta.length();
+            if distance > 1.0e-6 && distance < H {
+                let p_i = PRESSURE * (density[i] - REST_DENSITY).max(0.0);
+                let p_j = PRESSURE * (density[j] - REST_DENSITY).max(0.0);
+                let grad = -30.0 / (std::f32::consts::PI * H.powi(5)) * (H - distance).powi(2);
+                let pressure_force = -MASS
+                    * MASS
+                    * (p_i / density[i].powi(2) + p_j / density[j].powi(2))
+                    * grad
+                    * delta
+                    / distance;
+                let viscous_force = VISCOSITY
+                    * (particles[j].velocity - particles[i].velocity)
+                    * (1.0 - distance / H);
+                let force = pressure_force + viscous_force;
+                forces[i] += force;
+                forces[j] -= force;
+            }
+        }
+    }
+    (forces, density)
+}
+
+fn contain(
+    position: &mut Vec3,
+    velocity: &mut Vec3,
+    half: Vec3,
+    min: Vec3,
+    max: Vec3,
+    left_velocity: f32,
+) -> Vec3 {
+    let before = *velocity;
+    for axis in 0..2 {
+        let low = min[axis] + half[axis];
+        let high = max[axis] - half[axis];
+        if position[axis] <= low {
+            position[axis] = low;
+            velocity[axis] = velocity[axis].max(if axis == 0 { left_velocity } else { 0.0 });
+        } else if position[axis] >= high {
+            position[axis] = high;
+            velocity[axis] = velocity[axis].min(0.0);
+        }
+    }
+    *velocity - before
+}
+
+fn contact_face(
+    position: Vec3,
+    body_position: Vec3,
+    half: Vec3,
+    min: Vec3,
+    max: Vec3,
+    other_bodies: &[Vec3],
+) -> Option<(usize, f32)> {
+    let expanded = half + Vec3::splat(RADIUS);
+    let low = body_position - expanded;
+    let high = body_position + expanded;
+    if (0..2).any(|axis| position[axis] <= low[axis] || position[axis] >= high[axis]) {
+        return None;
+    }
+
+    // Near a wall, ejecting through the closest face can put a particle outside the tank.
+    [(1, high.y), (1, low.y), (0, high.x), (0, low.x)]
+        .into_iter()
+        .filter(|&(axis, face)| (min[axis] + RADIUS..=max[axis] - RADIUS).contains(&face))
+        .filter(|&(axis, face)| {
+            let mut candidate = position;
+            candidate[axis] = face;
+            other_bodies.iter().all(|&center| {
+                let offset = candidate - center;
+                offset.x.abs() >= expanded.x || offset.y.abs() >= expanded.y
+            })
+        })
+        .min_by(|&(axis_a, face_a), &(axis_b, face_b)| {
+            (face_a - position[axis_a])
+                .abs()
+                .total_cmp(&(face_b - position[axis_b]).abs())
+        })
 }
 
 #[derive(Clone, Debug)]
@@ -111,40 +205,10 @@ impl Experiment {
     fn step_inner(&mut self) -> Result<(), String> {
         self.check_state()?;
         let n = self.particles.len();
-        let kernel =
-            |r2: f32| 4.0 / (std::f32::consts::PI * H.powi(8)) * (H * H - r2).max(0.0).powi(3);
-        let mut density = vec![0.0; n];
-        for (i, value) in density.iter_mut().enumerate() {
-            for other in &self.particles {
-                *value +=
-                    MASS * kernel((self.particles[i].position - other.position).length_squared());
-            }
-            self.measurement.min_density_kg_m2 = self.measurement.min_density_kg_m2.min(*value);
-            self.measurement.max_density_kg_m2 = self.measurement.max_density_kg_m2.max(*value);
-        }
-        let mut forces = vec![Vec3::ZERO; n];
-        for i in 0..n {
-            for j in i + 1..n {
-                let delta = self.particles[i].position - self.particles[j].position;
-                let distance = delta.length();
-                if distance > 1.0e-6 && distance < H {
-                    let p_i = PRESSURE * (density[i] - REST_DENSITY).max(0.0);
-                    let p_j = PRESSURE * (density[j] - REST_DENSITY).max(0.0);
-                    let grad = -30.0 / (std::f32::consts::PI * H.powi(5)) * (H - distance).powi(2);
-                    let pressure_force = -MASS
-                        * MASS
-                        * (p_i / density[i].powi(2) + p_j / density[j].powi(2))
-                        * grad
-                        * delta
-                        / distance;
-                    let viscous_force = VISCOSITY
-                        * (self.particles[j].velocity - self.particles[i].velocity)
-                        * (1.0 - distance / H);
-                    let force = pressure_force + viscous_force;
-                    forces[i] += force;
-                    forces[j] -= force;
-                }
-            }
+        let (forces, density) = particle_forces(&self.particles);
+        for value in density {
+            self.measurement.min_density_kg_m2 = self.measurement.min_density_kg_m2.min(value);
+            self.measurement.max_density_kg_m2 = self.measurement.max_density_kg_m2.max(value);
         }
 
         let gravity = self.world.gravity;
@@ -255,19 +319,7 @@ impl Experiment {
     }
 
     fn contain(position: &mut Vec3, velocity: &mut Vec3, half: Vec3) -> Vec3 {
-        let before = *velocity;
-        for axis in 0..2 {
-            let low = MIN[axis] + half[axis];
-            let high = MAX[axis] - half[axis];
-            if position[axis] <= low {
-                position[axis] = low;
-                velocity[axis] = velocity[axis].max(0.0);
-            } else if position[axis] >= high {
-                position[axis] = high;
-                velocity[axis] = velocity[axis].min(0.0);
-            }
-        }
-        *velocity - before
+        contain(position, velocity, half, MIN, MAX, 0.0)
     }
 
     fn record_wall_impulse(total: &mut [f64; 2], delta: Vec3, mass: f32) {
@@ -277,22 +329,7 @@ impl Experiment {
     }
 
     fn contact_face(position: Vec3, body_position: Vec3) -> Option<(usize, f32)> {
-        let expanded = HALF + Vec3::splat(RADIUS);
-        let low = body_position - expanded;
-        let high = body_position + expanded;
-        if (0..2).any(|axis| position[axis] <= low[axis] || position[axis] >= high[axis]) {
-            return None;
-        }
-
-        // Near a wall, ejecting through the closest face can put a particle outside the tank.
-        [(1, high.y), (1, low.y), (0, high.x), (0, low.x)]
-            .into_iter()
-            .filter(|&(axis, face)| (MIN[axis] + RADIUS..=MAX[axis] - RADIUS).contains(&face))
-            .min_by(|&(axis_a, face_a), &(axis_b, face_b)| {
-                (face_a - position[axis_a])
-                    .abs()
-                    .total_cmp(&(face_b - position[axis_b]).abs())
-            })
+        contact_face(position, body_position, HALF, MIN, MAX, &[])
     }
 
     fn check_state(&self) -> Result<(), String> {

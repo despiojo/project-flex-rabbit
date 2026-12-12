@@ -189,3 +189,151 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --locked --manifest-path crates\fluids\
 La aplicación la reproduce con `--trace` (ver `crates\agent\README.md`); la
 captura del [álbum](../../docs/album/README.md) es esa reproducción, no una
 integración con el render ni una simulación live.
+
+## Pared oscilante y tres densidades simultáneas — 2026-12-12
+
+`waves::Basin` añade un ensayo independiente; `Experiment`, el binario
+original y `examples\trace.rs` conservan su comportamiento. La pregunta es
+si una pared móvil transmite impulso a través de las partículas y permite
+observar flotación, oscilación y hundimiento simultáneos sin una fuerza
+hidrostática prescrita.
+
+La nueva cámara ocupa X [−2,4; 2,4] e Y [−1,2; 1,5] m: se amplía solo este
+escenario para separar los tres sólidos, sin cambiar el recipiente original.
+Los cuboides tienen semiejes (0,30; 0,20; 0,10) m, centros iniciales
+X = −1,56; 0; 1,56 m e Y = −0,45 m, velocidades nulas, traslaciones XY
+libres y rotaciones bloqueadas. Sus densidades **superficiales ilustrativas**
+son 1,04, 2,5 y 8,33 kg/m² (madera, goma e hierro), frente a los 6 kg/m²
+de referencia del solver; sus masas son 0,2496, 0,6000 y 1,9992 kg.
+No son densidades materiales tridimensionales. Los contactos entre sólidos
+los resuelve Rapier, con fricción cero para no introducir soporte tangencial.
+
+La malla inicial tiene 36×12 posiciones, espaciado 0,13 m y origen
+(−2,275; −1,15) m. Se excluyen los rectángulos expandidos de los tres
+cuboides: quedan 360 partículas de 0,1 kg, inicialmente inmóviles.
+Se conservan los kernels, presión y viscosidad del ensayo original,
+con gravedad (0; −1; 0) m/s², `DT = 1/240 s` y 2.400 pasos (10 s).
+No hay aleatoriedad ni calentamiento previo.
+
+La pared izquierda cumple `x(t) = −2,4 + 0,06 × (1 − cos(πt))` m y
+`v(t) = 0,06π × sin(πt)` m/s: periodo 2 s, recorrido 0,12 m y velocidad
+máxima teórica 0,18850 m/s. Comienza en reposo. En cada paso se evalúan
+su posición y velocidad al final del intervalo y se limita la velocidad
+normal saliente **relativa a la pared**; una pared que retrocede no atrae
+partículas. El control usa exactamente el mismo estado inicial y mantiene
+la pared en X = −2,4 m.
+
+Los impulsos partícula-cuboide son iguales y opuestos. La proyección de una
+partícula descarta caras que la sacarían del recipiente o la introducirían
+en otro cuboide. Después de avanzar Rapier se contiene cada sólido.
+Se contabilizan los impulsos externos de todas las paredes y de gravedad
+para medir `|P(t) − P(0) − J_paredes − J_gravedad|`. Los impulsos publicados
+de la pared izquierda son **netos**, no su integral de valor absoluto; el
+control también recibe impulsos de su pared inmóvil.
+
+### Procedimiento y criterios
+
+Se fijaron los parámetros anteriores tras ensayos exploratorios de geometría,
+densidad y amplitud. Cámaras más estrechas producían contactos entre sólidos
+que alteraban la flotación; no se usan esos resultados como evidencia final.
+No se rebajaron los umbrales para aceptar el ensayo.
+
+Las pruebas exigen separaciones finales madera > goma > hierro de al menos
+0,05 m, madera a más de 0,30 m del fondo durante el último segundo y cruzando
+la superficie estimada al terminar, oscilación de goma > 0,005 m en ese
+segundo, hierro a menos de 0,02 m del fondo y bajo la superficie, contactos
+en los tres sólidos, escape post-paso exactamente cero, penetración previa
+< 0,02 m, velocidad < 10 m/s y error de momento < 0,001 kg·m/s. Se comprueban
+estados finitos y cuarentena de Rapier antes y después de cada paso.
+La superficie local es el percentil 90 de las alturas superiores de las
+partículas laterales a distancia horizontal entre 0,34 y 0,65 m del centro;
+no es una reconstrucción de superficie libre.
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\fluids\Cargo.toml -j 2
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --manifest-path crates\fluids\Cargo.toml -j 2 --all-targets -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked --manifest-path crates\fluids\Cargo.toml -j 2 --example waves_trace -- crates\fluids\target\waves-2026-12-12.json
+```
+
+Las 15 pruebas y Clippy pasaron, sin features adicionales, en perfiles `test`
+y `dev` sin optimización. Las siete pruebas nuevas cubren proyección de
+contactos sin introducir partículas en otro sólido, impulso analítico,
+transmisión antes de contacto directo con la pared, las dos cámaras completas,
+repetición y cuarentena/reset, traza determinista de 2.400 pasos y rechazo de
+sobrescritura. La exportación final ejecutó una muestra adicional de cada
+variante; la prueba de traza repitió dos veces la variante oscilante y obtuvo
+los mismos bytes y mediciones.
+
+### Valores medidos
+
+| Medida a 10 s | Pared inmóvil | Pared oscilante |
+|---|---:|---:|
+| Pasos completados | 2.400 | 2.400 |
+| Y final madera (m) | −0,497425 | −0,393871 |
+| Y final goma (m) | −0,565230 | −0,545850 |
+| Y final hierro (m) | −1,000000 | −1,000000 |
+| Rango Y madera, pasos 2.161–2.400 (m) | [−0,497425; −0,453541] | [−0,542621; −0,360380] |
+| Rango Y goma, pasos 2.161–2.400 (m) | [−0,572170; −0,554149] | [−0,655084; −0,545850] |
+| Rango Y hierro, pasos 2.161–2.400 (m) | [−1; −1] | [−1; −1] |
+| Superficie estimada junto a madera/goma/hierro (m) | −0,388803 / −0,352525 / −0,310229 | −0,242215 / −0,285968 / −0,305488 |
+| Velocidad Y final madera/goma/hierro (m/s) | −0,126929 / −0,026595 / 0 | −0,244789 / 0,108327 / 0 |
+| Contactos madera/goma/hierro | 40.493 / 45.768 / 51.126 | 38.936 / 45.587 / 48.778 |
+| Impulso X de pared izquierda a partículas (kg·m/s) | 36,535218 | 37,413949 |
+| Impulso X directo de pared izquierda a sólidos (kg·m/s) | 0 | 0 |
+| Error máximo de momento (kg·m/s) | 0,00006497321 | 0,00006497321 |
+| Penetración máxima antes de corregir (mm) | 3,488 | 3,506 |
+| Solapamiento residual máximo tras Rapier (mm) | 3,180 | 3,172 |
+| Velocidad máxima (m/s) | 1,755534 | 1,755534 |
+| Escape máximo partículas/sólidos tras cada paso (m) | 0 / 0 | 0 / 0 |
+| Primer paso con escape | Ninguno | Ninguno |
+
+Con la pared oscilante, la separación final madera–goma fue 0,151979 m y
+goma–hierro 0,454150 m. La madera cruza la superficie estimada; la goma
+oscila sumergida con recorrido vertical de 0,109234 m durante el último
+segundo, frente a 0,018021 m en el control. El hierro permanece en el fondo.
+No se alcanzó un equilibrio estático ni se validó una ley de flotación.
+
+Al paso 240 (1 s), antes de cualquier impulso directo pared-sólido,
+el impulso de pared a partículas fue 1,387277 kg·m/s, frente a 0,596599
+en el control. El impulso vertical acumulado de partículas a madera fue
+0,216462 frente a 0,209312 kg·m/s y su velocidad Y fue −0,132766 frente
+a −0,161409 m/s. Esa diferencia demuestra transmisión a través del fluido;
+el impulso directo a los sólidos siguió siendo cero en todo el ensayo.
+
+### Exportación y procedencia
+
+`examples\waves_trace.rs` escribe `flex-trace` v1 con 601 fotogramas,
+uno cada cuatro pasos (60 Hz), incluyendo el estado inicial y el final.
+Los tres sólidos tienen colores distintos; las partículas se dibujan como
+cruces de dos segmentos para respetar el límite del reproductor de 256 cajas
+por fotograma. Cada fotograma contiene 3 cajas y 724 segmentos, incluyendo
+las cuatro paredes y su posición oscilante real, con desplazamiento visual
+Y de +2,2 m. La API `waves::export_trace` permite también exportar el control
+con `driven = false` y abre siempre con `create_new`: nunca sobrescribe.
+
+La traza final se analizó con `ConvertFrom-Json` en PowerShell: formato,
+versión, 601 fotogramas, dimensiones y valores finitos de todos los arrays,
+colores, posiciones iniciales/finales y recorrido de pared comprobados.
+Ocupó 20.088.789 bytes, por debajo del límite de 64 MiB del reproductor.
+SHA-256: `1fd451eb57231491f73751919c8850e29296f945704718a49d60e507c73e9155`.
+Es evidencia headless reproducible, no una captura ni una revisión gráfica
+del motor; el álbum y la documentación global quedan a cargo de coordinación.
+
+Procedencia: base `6e93f4baab70d7b35ea669e5fd8303d9fe7d6717` con los
+cambios locales de esta sección, Rust `1.99.1 (58cf8f9c3 2026-10-13)`,
+Windows 11 Pro build 26300 y AMD Ryzen 9 5950X. No se usó GPU. Fork Rapier
+con base `3406750a38286a0d3c7d0f4be2f9d53153e81d90`, huella Git del diff
+binario `20b183b1edfa643ef73a43d3eee29fcb5c0eac06` y sin archivos sin
+seguimiento. Manifiesto y lockfile no cambian.
+
+| Fuente final | SHA-256 de bytes del árbol de trabajo |
+|---|---|
+| `src\lib.rs` | `bc9facf0df527c827a54e8319402648016a17d6e3c82cb1d221c532a47787f38` |
+| `src\waves.rs` | `8f63d59141ece7fd5c020b8c1549ec1b2ffecca06e86bc2318c5e4c7c26d326a` |
+| `examples\waves_trace.rs` | `f295ed440debd114acbbed9d20f997fd4b29048fed7e4b73873bf50bc3f4ac2c` |
+
+La contención se mide después de la corrección, no entre subpasos. Queda
+solapamiento residual de aproximadamente 3,2 mm; este ensayo no cumple un
+gate de penetración de 1 mm ni demuestra incompresibilidad, energía
+conservada, realismo material, flujo 3D o integración con el motor. Las
+conclusiones se limitan a estos parámetros y a diez segundos.
