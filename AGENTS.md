@@ -50,3 +50,4 @@ Ejecuta solo los crates afectados. Los tests de `crates\tools` con
   `docs\`; no afirmes lo que no se ha medido.
 - Actualiza `plan\architecture-engine-foundation-1.md` y `docs\agentic.md`
   cuando cambie el estado de una tarea.
+- En cada hito con cambios visuales o de render, revisa los gráficos en Nano Banana 3 a partir de una captura real del motor y persiste el prompt, las imágenes generadas y las sugerencias en `docs\visual-reviews\` (índice cronológico en `docs\visual-reviews\README.md`, sin sobrescribir revisiones previas).

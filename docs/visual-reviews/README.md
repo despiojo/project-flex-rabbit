@@ -1,0 +1,24 @@
+# Revisiones visuales con Nano Banana 3
+
+Registro cronológico e inmutable de las revisiones gráficas de cada hito del
+motor, siguiendo la misma filosofía de trazabilidad que el
+[álbum de evolución visual](../album/README.md).
+
+## Convención
+
+1. En cada hito con cambios visuales o de render, se parte de una captura real
+   en Vulkan guardada en `docs/album/` o en `F:\Temp\Gemini\`.
+2. Se solicita a **Nano Banana 3** una revisión visual o concepto objetivo
+   tomando esa captura como referencia.
+3. Las revisiones se guardan sin sobrescribir las anteriores:
+   - Documento de revisión: `docs/visual-reviews/AAAA-MM-DD-<hito>-<slug>.md`
+     con la captura base, el prompt literal enviado, las imágenes generadas, las
+     sugerencias extraídas y los cambios o decisiones de arquitectura resultantes.
+   - Imágenes generadas: `docs/visual-reviews/AAAA-MM-DD-<hito>-<slug>/*.jpg|png`.
+4. Cada revisión añade una fila al índice cronológico inferior.
+
+## Índice
+
+| Fecha | Hito | Captura base | Revisión | Resultado y decisión | Commit |
+|-------|------|--------------|----------|----------------------|--------|
+| 2026-12-12 | Rediseño gráfico inicial y giro a física 3D | [Nivel 4 clásico](../album/2026-12-12-melt-grates-level-4.png) | [Conceptos Diorama / Sci-Fi / Cel-PBR](2026-12-12-diorama-pbr-concepts.md) | 3 propuestas conceptuales; se implementó Dirección 1 (`59c1505`–`e354c0f`) y tras probarla en vivo se decidió pivotar a soft-body volumétrico 3D XPBD + cámara perspectiva real | Ver fila |
