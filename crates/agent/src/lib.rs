@@ -30,6 +30,7 @@ pub mod measurements;
 pub mod media;
 #[cfg(windows)]
 pub mod pipe;
+pub mod sweep;
 pub mod wasm;
 
 /// Supported MCP revisions, newest first.
