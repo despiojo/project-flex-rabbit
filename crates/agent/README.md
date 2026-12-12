@@ -17,6 +17,115 @@ cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\
 `.mcp.json` en la raíz registra el servidor como `flex-motor`. stdout solo
 contiene mensajes JSON-RPC, uno por línea; los diagnósticos van a stderr.
 
+## Barrido headless de parámetros (opt-in)
+
+`flex_agent::sweep::evaluate(&scene, &grid, steps)` evalúa el producto
+cartesiano de `Grid` sobre una escena `flex_scene::Scene` existente. No
+modifica la escena ni el mundo del servidor, plugins o grabaciones; no
+añade herramientas MCP. Cada candidato reconstruye su propia simulación
+con articulación, bloqueos y habilidades iniciales conservados.
+
+Los ejes son gravedad vectorial, damping común lineal/angular, restitución
+de todos los cuerpos dinámicos y substeps. No cambia los materiales del
+suelo, plataformas o mallas estáticas. Cada paso externo dura 1/60 s;
+substeps divide ese intervalo, no alarga la duración del ensayo. El ejemplo
+usa la escena incorporada `default` y escribe el informe JSON completo:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc run --quiet --locked --manifest-path crates\agent\Cargo.toml --example parameter_sweep -j 2
+```
+
+Límites validados antes de construir o avanzar física: cuatro ejes no
+vacíos, hasta 64 combinaciones, 1–3.600 pasos externos, 1–16 substeps,
+256 cuerpos por candidato y 1.000.000 body-substeps en total. El recuento
+incluye cuerpos dinámicos, plataformas, mallas estáticas y suelo. Una
+escena sin cuerpos dinámicos se rechaza porque no tiene COM definido.
+Gravedad debe ser finita, damping finito y no negativo, restitución en
+0..=1. Los duplicados se conservan.
+
+El informe versión 1 incluye `candidates` en orden de enumeración
+(gravedad, damping, restitución, substeps, con substeps como eje interno),
+`ranking` con sus índices de mejor a peor y `rank` de base 1 por candidato.
+Los candidatos completos, finitos y sin fallo preceden a los fallidos;
+se ordenan por menor penetración máxima, menor norma del desplazamiento
+final del COM y finalmente índice. Los fallidos se ordenan por índice.
+`wall_clock_microseconds` nunca participa en el ranking: mide construcción,
+configuración, avance y observaciones, sin serialización ni ordenación, y
+varía entre ejecuciones. Determinismo se refiere a parámetros, métricas y
+ranking en el mismo entorno, no a tiempos ni a igualdad entre plataformas.
+
+La penetración máxima combina la AABB inferior respecto al plano superior
+del suelo y distancias negativas de contactos Rapier, observando el estado
+inicial y cada substep. La medida de suelo es una referencia de plano, no
+una prueba de solape horizontal con su caja finita. Los contactos pueden
+reflejar el reciclado de manifolds del solver. También se informa deriva Z
+máxima y velocidad lineal máxima. El desplazamiento vectorial y su norma
+usan COM ponderado por las masas **iniciales**; esa ponderación se mantiene
+si el controlador cambia masa durante el ensayo.
+
+`status: "ok"` significa ejecución completa, métricas finitas y ausencia
+de fallo físico, no reposo ni garantía universal de estabilidad.
+`within_stability_limits` comprueba separadamente penetración ≤ 5 mm,
+deriva Z ≤ 1 mm y velocidad ≤ 50 m/s. En fallo es `null`; `fault` explica
+el error y `metrics` conserva la última observación finita, o `null` si
+ninguna fue válida. Los contadores de pasos/substeps y tiempo simulado
+permiten distinguir un ensayo parcial de uno completo.
+
+Validación enfocada:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\agent\Cargo.toml -j 2
+cargo +1.99.1-x86_64-pc-windows-msvc clippy --locked --manifest-path crates\agent\Cargo.toml --all-targets -j 2 -- -D warnings
+```
+
+### Mediciones del barrido (2026-12-12)
+
+Toolchain `1.99.1-x86_64-pc-windows-msvc`, perfil `dev` sin optimizar,
+Rapier `v0.36.1` con el parche local verificado; revisión base
+`6e93f4baab70d7b35ea669e5fd8303d9fe7d6717` más la implementación de este
+apartado. Comando: el ejemplo anterior, ejecutado dos veces, con memoria
+física libre ≥ 3 GiB antes de cada ejecución. Ambas ejecuciones dieron
+campos idénticos excepto `wall_clock_microseconds`.
+
+Cuadrícula: gravedad `[0,-9.81,0]` y `[0,-4,0]`, damping `[0,0.5]`,
+restitución `[0,0.5]`, substeps `[1,2]`; 600 pasos externos (10 s), 16
+candidatos, 2 cuerpos contabilizados por candidato y 28.800 body-substeps.
+Los 16 completaron sin fallo; 12 cumplieron los tres límites medidos.
+Ranking: `[7,3,5,1,2,0,13,15,9,11,12,14,8,10,4,6]`.
+Los tiempos siguientes corresponden solo a la primera ejecución; no son
+un benchmark ni una garantía de rendimiento.
+
+| Índice | Rank | Penetración máx. (mm) | Desplazamiento COM (m) | Tiempo (µs) | Dentro de límites |
+|---|---|---|---|---|---|
+| 0 | 6 | 0.042886 | 1.500086981 | 51245 | Sí |
+| 1 | 4 | 0.042558 | 1.500123345 | 101099 | Sí |
+| 2 | 5 | 0.042856 | 1.500743534 | 49623 | Sí |
+| 3 | 2 | 0.042498 | 1.500769579 | 98005 | Sí |
+| 4 | 15 | 24.633169 | 1.500047018 | 43002 | No |
+| 5 | 3 | 0.042558 | 1.500077604 | 83279 | Sí |
+| 6 | 16 | 24.633169 | 1.500410942 | 47750 | No |
+| 7 | 1 | 0.042409 | 1.500352814 | 103098 | Sí |
+| 8 | 13 | 5.836248 | 1.500019514 | 41175 | No |
+| 9 | 9 | 4.029781 | 1.500018842 | 79202 | Sí |
+| 10 | 14 | 5.836248 | 1.500301455 | 52652 | No |
+| 11 | 10 | 4.029781 | 1.500112907 | 100898 | Sí |
+| 12 | 11 | 4.954606 | 1.500019237 | 40543 | Sí |
+| 13 | 7 | 2.503663 | 1.500018532 | 75403 | Sí |
+| 14 | 12 | 4.954606 | 1.500075083 | 50259 | Sí |
+| 15 | 8 | 2.503663 | 1.500179993 | 100651 | Sí |
+
+Ganador por el ranking declarado: índice 7, gravedad `[0,-9.81,0]`,
+damping 0.5, restitución 0.5 y 2 substeps. Desplazamiento COM
+`[-0.030529549,-1.500042170,0]` m, deriva Z máxima 0 m y velocidad
+máxima 4.893523 m/s. No demuestra que sea la mejor configuración fuera
+de esta cuadrícula, escena y duración.
+
+Validación: 82 pruebas del crate aprobadas (7 nuevas del barrido) y
+`clippy --all-targets -- -D warnings` sin advertencias. Las pruebas cubren
+orden y desempates independientes del tiempo, duración común, límites,
+COM ponderado, métricas no finitas, penetración inicial y preservación de
+la escena/base y de la evolución de un mundo preexistente.
+
 ## Plugins nativos opt-in
 
 Por defecto no se registra ningún plugin. Para probar uno enlazado al
