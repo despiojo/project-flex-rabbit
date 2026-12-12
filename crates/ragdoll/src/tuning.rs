@@ -284,7 +284,7 @@ fn json_number(out: &mut String, value: f32) {
     out.push_str(&format!("{}", if rounded == 0.0 { 0.0 } else { rounded }));
 }
 
-fn json_array(out: &mut String, values: &[f32]) {
+pub(crate) fn json_array(out: &mut String, values: &[f32]) {
     out.push('[');
     for (i, &value) in values.iter().enumerate() {
         if i > 0 {
