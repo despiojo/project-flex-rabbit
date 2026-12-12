@@ -317,3 +317,81 @@ supera 5 mm en este ensayo aislado; estos valores no son una aceptación de
 TEST-004 ni prueban estabilidad general. Siguen pendientes objetivos con
 apoyos y alcance físicamente viables, recuperación postural, más condiciones
 de carga y contacto y evaluación visual de la expresividad.
+
+## Ensayo de alcance con el torso fijo
+
+El barrido anterior no separa el controlador de alcance de la caída inicial.
+Este ensayo fija el torso erguido desde la construcción, sin imponer
+transformaciones durante la simulación. Se conservan la gravedad, el suelo,
+las articulaciones y los segmentos dinámicos; no se aplican el impulso
+inicial, el PD del torso, los objetivos de aterrizaje ni el retroceso. Se usa
+la semilla 24301 como identificador de la configuración, sin perturbación
+aleatoria en esta variante.
+
+Se comparan dos ejecuciones de 360 pasos a 1/60 s: alcance activo y motores
+neutros. Tras 180 pasos de estabilización, ambas deben compartir el mismo
+estado y error inicial. En ambas se fija el mismo punto del mundo, sobre el
+suelo, a 0,46 m del ancla del hombro (distancia del ancla a la punta del
+brazo), con objetivos locales Y = +0,25 y Z = +0,45 rad según la convención
+del controlador. Solo el caso activo aplica los objetivos de alcance durante
+los 180 pasos restantes. Se mantienen la rigidez 20, el amortiguamiento 4,
+el par máximo de 8 N·m por eje y los objetivos limitados a ±0,7 rad.
+
+La salida compara los errores iniciales y finales y la diferencia final
+activo menos neutro. El criterio del ensayo es un error activo de ≤0,05 m
+al paso 360 y menor que el del control. Un alcance fallido se informa sin
+invalidar la ejecución; una cuarentena, estado no finito o velocidad superior
+a 50 m/s o 100 rad/s sí la detiene. Se informan por variante los máximos
+de velocidad, penetración geométrica, separación de anclas y `|z|` de los
+centros sobre todos los cuerpos y pasos. El ensayo no evalúa postura libre,
+equilibrio, aterrizaje, recuperación ni expresividad.
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml -- --test-threads=1
+cargo +1.99.1-x86_64-pc-windows-msvc run -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml --quiet -- --supported-reach
+```
+
+### Resultados observados — 2026-12-06
+
+Una ejecución del par activo/neutro (dos simulaciones de 360 pasos, 6 s
+cada una) terminó con código 0 y `reach criterion met=false`. El punto
+mundial fue `(0,57132906, 1,993864, -0,11380582)` m. El alcance no cumplió
+el umbral de 0,05 m ni mejoró al control:
+
+| Medida | Alcance activo | Motores neutros |
+|---|---:|---:|
+| Error inicial de la punta (m) | 0,542129 | 0,542129 |
+| Error final de la punta (m) | 0,542471 | 0,542129 |
+| Máximo `|z|` de centros (m) | 0,007774 | 0 |
+| Penetración geométrica máxima frente al suelo (m) | 0 | 0 |
+| Separación máxima de anclas (m) | 0,000305 | 0,000305 |
+| Velocidad lineal máxima (m/s) | 1,293641 | 1,293641 |
+| Velocidad angular máxima (rad/s) | 5,615180 | 5,615180 |
+
+La diferencia final activo menos neutro fue **+0,000342 m**: el error
+empeoró ligeramente. Ninguna de estas dos simulaciones disparó las guardas
+de estado, cuarentena o velocidad. Fijar el torso eliminó la caída como
+factor, pero no validó el alcance. No se ha diagnosticado la causa de esta
+respuesta ni medido recuperación, equilibrio, fuerzas de contacto o
+expresividad; no se ajustaron ganancias ni umbrales tras el resultado.
+TASK-018 y TASK-020 siguen parciales.
+
+Procedencia: base `81287ff1396b46faf3d7bdfeeb4767946e71f10c` más cambios
+locales sin confirmar del ensayo; Rust 1.99.1 (`58cf8f9c3`),
+`x86_64-pc-windows-msvc`, Windows 11 Pro 10.0.26300 y AMD Ryzen 9 5950X.
+Perfil `dev`, feature `enhanced-determinism`, sin `parallel`. Rapier:
+base `3406750a38286a0d3c7d0f4be2f9d53153e81d90` y huella del diff de
+fricción `20b183b1edfa643ef73a43d3eee29fcb5c0eac06`, con el procedimiento
+de *Reproducción*. No se midió repetición del informe en ejecuciones
+independientes ni identidad entre plataformas.
+
+Pasaron 17 pruebas y Clippy con advertencias tratadas como errores:
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml -- --test-threads=1
+cargo +1.99.1-x86_64-pc-windows-msvc clippy -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml --all-targets -- -D warnings
+cargo +1.99.1-x86_64-pc-windows-msvc run -j 1 --locked --manifest-path crates\ragdoll\Cargo.toml --quiet -- --supported-reach
+```
+
+La evidencia visual de este ensayo queda pendiente en el
+[álbum](../../docs/album/README.md); no se capturó una imagen ni vídeo.

@@ -6,6 +6,9 @@ const DT: f32 = 1.0 / 60.0;
 const MAX_MOTOR_TORQUE: f32 = 8.0;
 const MAX_BALANCE_TORQUE: f32 = 5.0;
 const TARGET_LIMIT: f32 = 0.7;
+const REACH_START: usize = 180;
+const REACH_END: usize = 360;
+const SUPPORTED_REACH_TOLERANCE_M: f32 = 0.05;
 const PARTS: [(Vec3, Vec3); 6] = [
     (Vec3::new(0.0, 1.65, 0.0), Vec3::new(0.17, 0.30, 0.10)),
     (Vec3::new(-0.10, 1.12, 0.0), Vec3::new(0.07, 0.23, 0.07)),
@@ -22,6 +25,12 @@ pub fn part_half_extents() -> impl Iterator<Item = Vec3> {
 const SHOULDER: Vec3 = Vec3::new(0.17, 0.15, 0.0);
 const ARM_INNER: Vec3 = Vec3::new(-0.23, 0.0, 0.0);
 const HAND: Vec3 = Vec3::new(0.23, 0.0, 0.0);
+
+fn supported_reach_offset() -> Vec3 {
+    let (y_sin, y_cos) = 0.25_f32.sin_cos();
+    let (z_sin, z_cos) = 0.45_f32.sin_cos();
+    SHOULDER + Vec3::new(y_cos * z_cos, y_cos * z_sin, -y_sin) * (HAND - ARM_INNER).length()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShoulderGains {
@@ -80,6 +89,7 @@ pub struct SpatialExperiment {
     reach_enabled: bool,
     balance_enabled: bool,
     landing_enabled: bool,
+    fixed_torso: bool,
     shoulder_gains: ShoulderGains,
     step: usize,
     first_foot_contact: Option<(usize, f32)>,
@@ -106,19 +116,23 @@ impl SpatialExperiment {
     }
 
     pub fn with_recoil(seed: u64, enabled: bool, recoil_impulse: bool) -> Self {
-        Self::with_options(seed, enabled, recoil_impulse, true, true, true)
+        Self::with_options(seed, enabled, recoil_impulse, true, true, true, false)
     }
 
     pub fn with_reach(seed: u64, enabled: bool, reach_enabled: bool) -> Self {
-        Self::with_options(seed, enabled, true, reach_enabled, true, true)
+        Self::with_options(seed, enabled, true, reach_enabled, true, true, false)
     }
 
     pub fn with_landing(seed: u64, landing_enabled: bool) -> Self {
-        Self::with_options(seed, true, true, true, true, landing_enabled)
+        Self::with_options(seed, true, true, true, true, landing_enabled, false)
     }
 
     pub fn with_balance(seed: u64, balance_enabled: bool) -> Self {
-        Self::with_options(seed, true, true, true, balance_enabled, true)
+        Self::with_options(seed, true, true, true, balance_enabled, true, false)
+    }
+
+    fn supported_reach(reach_enabled: bool) -> Self {
+        Self::with_options(SEED, true, false, reach_enabled, false, false, true)
     }
 
     pub(crate) fn with_shoulder_gains(
@@ -135,7 +149,7 @@ impl SpatialExperiment {
             "shoulder gains must be finite and positive"
         );
         let mut experiment =
-            Self::with_options(seed, true, recoil_impulse, reach_enabled, true, true);
+            Self::with_options(seed, true, recoil_impulse, reach_enabled, true, true, false);
         experiment.shoulder_gains = gains;
         experiment
     }
@@ -147,6 +161,7 @@ impl SpatialExperiment {
         reach_enabled: bool,
         balance_enabled: bool,
         landing_enabled: bool,
+        fixed_torso: bool,
     ) -> Self {
         let mut world = PhysicsWorld::new();
         world.integration_parameters.dt = DT;
@@ -162,9 +177,14 @@ impl SpatialExperiment {
         );
         let mut bodies = Vec::new();
         let mut colliders = Vec::new();
-        for (position, half) in PARTS {
-            let (body, collider) = world.insert(
+        for (index, (position, half)) in PARTS.into_iter().enumerate() {
+            let builder = if fixed_torso && index == 0 {
+                RigidBodyBuilder::fixed()
+            } else {
                 RigidBodyBuilder::dynamic()
+            };
+            let (body, collider) = world.insert(
+                builder
                     .translation(position)
                     .linear_damping(0.1)
                     .angular_damping(0.2)
@@ -231,12 +251,14 @@ impl SpatialExperiment {
         }
         let shoulder = world.insert_impulse_joint(bodies[0], bodies[5], spherical);
 
-        let mixed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let signed = |bits: u64| ((bits & 0xffff) as f32 / 65535.0) * 2.0 - 1.0;
-        world.bodies[bodies[0]].apply_impulse(
-            Vec3::new(0.3 * signed(mixed), 0.0, 0.1 * signed(mixed >> 16)),
-            true,
-        );
+        if !fixed_torso {
+            let mixed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let signed = |bits: u64| ((bits & 0xffff) as f32 / 65535.0) * 2.0 - 1.0;
+            world.bodies[bodies[0]].apply_impulse(
+                Vec3::new(0.3 * signed(mixed), 0.0, 0.1 * signed(mixed >> 16)),
+                true,
+            );
+        }
         Self {
             world,
             bodies,
@@ -250,6 +272,7 @@ impl SpatialExperiment {
             reach_enabled,
             balance_enabled,
             landing_enabled,
+            fixed_torso,
             shoulder_gains: ShoulderGains::BASELINE,
             step: 0,
             first_foot_contact: None,
@@ -280,6 +303,7 @@ impl SpatialExperiment {
             self.reach_enabled,
             self.balance_enabled,
             self.landing_enabled,
+            self.fixed_torso,
         );
         self.shoulder_gains = shoulder_gains;
     }
@@ -329,17 +353,18 @@ impl SpatialExperiment {
             return Err("experiment stopped; reset required");
         }
 
-        if self.step == 180 {
+        if self.step == REACH_START {
+            let offset = if self.fixed_torso {
+                supported_reach_offset()
+            } else {
+                Vec3::new(0.54, 0.30, 0.12)
+            };
             let torso = &self.world.bodies[self.bodies[0]];
-            self.reach_target = Some(
-                torso
-                    .position()
-                    .transform_point(Vec3::new(0.54, 0.30, 0.12)),
-            );
+            self.reach_target = Some(torso.position().transform_point(offset));
             self.reach_start_error = self.hand_error();
         }
         // The same impulse tests response and subsequent recovery in both configurations.
-        if self.step == 360 && self.recoil_impulse {
+        if self.step == REACH_END && self.recoil_impulse {
             self.world.bodies[self.bodies[5]].apply_impulse(Vec3::new(-0.6, 0.0, 0.15), true);
         }
 
@@ -376,7 +401,7 @@ impl SpatialExperiment {
             self.max_target_angle = self.max_target_angle.max(target.abs());
         }
         let mut shoulder_target = Vec3::ZERO;
-        if self.enabled && self.reach_enabled && (180..360).contains(&self.step) {
+        if self.enabled && self.reach_enabled && (REACH_START..REACH_END).contains(&self.step) {
             let torso = &self.world.bodies[self.bodies[0]];
             let local_target = torso
                 .position()
@@ -391,7 +416,7 @@ impl SpatialExperiment {
                     .atan2(local_target.x)
                     .clamp(-TARGET_LIMIT, TARGET_LIMIT);
             }
-        } else if self.enabled && (360..420).contains(&self.step) {
+        } else if self.enabled && !self.fixed_torso && (REACH_END..420).contains(&self.step) {
             shoulder_target.z = -0.35;
         }
         self.max_target_angle = self
@@ -403,7 +428,7 @@ impl SpatialExperiment {
             .get_mut(self.shoulder, true)
             .unwrap()
             .data;
-        let gains = if self.step >= 180 {
+        let gains = if self.step >= REACH_START {
             self.shoulder_gains
         } else {
             ShoulderGains::BASELINE
@@ -474,7 +499,7 @@ impl SpatialExperiment {
                 .transform_point(joint.data.local_anchor2());
             self.max_joint_gap = self.max_joint_gap.max((p1 - p2).length());
         }
-        if self.step == 360 {
+        if self.step == REACH_END {
             self.reach_end_error = self.hand_error();
         }
         let landing_sample = self
@@ -535,9 +560,105 @@ pub fn default_scenario(enabled: bool) -> SpatialExperiment {
     SpatialExperiment::new(SEED, enabled)
 }
 
+fn supported_reach_trial() -> Result<(SpatialReport, SpatialReport), String> {
+    let mut active = SpatialExperiment::supported_reach(true);
+    let mut neutral = SpatialExperiment::supported_reach(false);
+    let run = |trial: &mut SpatialExperiment, steps, label| {
+        trial
+            .run(steps)
+            .map_err(|error| format!("{label}, after {} completed steps: {error}", trial.step))
+    };
+    if run(&mut active, REACH_START, "active")?.final_state
+        != run(&mut neutral, REACH_START, "neutral")?.final_state
+    {
+        return Err("supported-reach runs diverged before the reach".into());
+    }
+    let active = run(&mut active, REACH_END - REACH_START, "active")?;
+    let neutral = run(&mut neutral, REACH_END - REACH_START, "neutral")?;
+    if !active.reach_target.is_some_and(|target| target.y > 0.0)
+        || active.reach_target != neutral.reach_target
+        || active.reach_start_error.is_none()
+        || active.reach_start_error != neutral.reach_start_error
+    {
+        return Err("supported-reach runs did not share a valid target and starting error".into());
+    }
+    Ok((active, neutral))
+}
+
+/// Run the opt-in comparison with the torso fixed from construction.
+pub fn run_supported_reach() -> Result<(), String> {
+    let (active, neutral) = supported_reach_trial()?;
+    let active_end = active
+        .reach_end_error
+        .ok_or("missing active final reach error")?;
+    let neutral_end = neutral
+        .reach_end_error
+        .ok_or("missing neutral final reach error")?;
+    let target = active
+        .reach_target
+        .ok_or("missing supported reach target")?;
+    println!("seed={SEED} steps={REACH_END} dt=1/60 s target={target:?} m");
+    for (label, report, end) in [
+        ("active", &active, active_end),
+        ("neutral", &neutral, neutral_end),
+    ] {
+        let start = report
+            .reach_start_error
+            .ok_or("missing initial reach error")?;
+        println!(
+            "{label}: start/end error={start:.6}/{end:.6} m; max |z|={:.6} m; floor penetration={:.6} m; joint gap={:.6} m; max speed={:.6} m/s; max angular speed={:.6} rad/s",
+            report.max_depth,
+            report.max_penetration,
+            report.max_joint_gap,
+            report.max_speed,
+            report.max_angular_speed,
+        );
+    }
+    println!(
+        "active minus neutral={:.6} m; reach criterion met={}",
+        active_end - neutral_end,
+        active_end <= SUPPORTED_REACH_TOLERANCE_M && active_end < neutral_end,
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supported_reach_pairs_a_geometrically_reachable_target_with_a_neutral_control() {
+        let (active, neutral) = supported_reach_trial().unwrap();
+        let target = active.reach_target.unwrap();
+        let direction = target - (PARTS[0].0 + SHOULDER);
+        assert!((direction.length() - (HAND - ARM_INNER).length()).abs() < 1.0e-6);
+        assert!(target.y > 0.0);
+        let target_y = (-direction.z).atan2(direction.x.hypot(direction.y));
+        let target_z = direction.y.atan2(direction.x);
+        assert!(target_y > 0.0 && target_y < TARGET_LIMIT);
+        assert!(target_z > 0.0 && target_z < TARGET_LIMIT);
+        assert!(active.reach_start_error.unwrap() > SUPPORTED_REACH_TOLERANCE_M);
+        assert_eq!(active.reach_target, neutral.reach_target);
+        assert_eq!(active.reach_start_error, neutral.reach_start_error);
+        assert!(active.max_target_angle > 0.0 && active.max_target_angle <= TARGET_LIMIT);
+        assert_eq!(neutral.max_target_angle, 0.0);
+        for report in [active, neutral] {
+            assert_eq!(report.final_state[0].position, PARTS[0].0);
+            assert_eq!(report.landing_control_steps, 0);
+            assert_eq!(report.max_balance_torque, 0.0);
+            assert!(report.reach_end_error.unwrap().is_finite());
+        }
+    }
+
+    #[test]
+    fn supported_reach_reset_repeats_both_trial_reports() {
+        for reach_enabled in [true, false] {
+            let mut experiment = SpatialExperiment::supported_reach(reach_enabled);
+            let first = experiment.run(REACH_END).unwrap();
+            experiment.reset();
+            assert_eq!(experiment.run(REACH_END).unwrap(), first);
+        }
+    }
 
     #[test]
     fn both_configurations_repeat_step_by_step_and_after_reset() {
