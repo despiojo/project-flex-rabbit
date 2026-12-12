@@ -387,6 +387,19 @@ fn define_imports(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
                 .queue(PluginCommand::SetBoxProperties { id, properties })
         },
     )?;
+    linker.func_wrap(
+        m,
+        "apply_box_impulse",
+        |mut c: Caller<'_, HostState>, index: i32, x: f32, y: f32, z: f32| {
+            let Some(id) = box_index(index) else {
+                return status::INVALID_ARGUMENT;
+            };
+            c.data_mut().queue(PluginCommand::ApplyBoxImpulse {
+                id,
+                impulse: [x, y, z],
+            })
+        },
+    )?;
     Ok(())
 }
 

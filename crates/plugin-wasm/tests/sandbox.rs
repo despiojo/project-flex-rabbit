@@ -2,9 +2,9 @@
 
 use std::time::Instant;
 
-use flex_physics::{BoxId, PhysicsError, Scenario, Simulation};
+use flex_physics::{BoxId, BoxSpec, PhysicsError, Scenario, Simulation};
 use flex_plugin_api::{
-    Capabilities, Capability, Fault, Hook, HostError, MAX_COMMANDS_PER_STEP, PluginCommand,
+    Capabilities, Capability, Fault, Hook, HostError, MAX_COMMANDS_PER_STEP, Plugin, PluginCommand,
     PluginError, PluginHost, PluginId, PluginState,
 };
 use flex_plugin_wasm::{LoadError, SandboxLimits, TrapKind, WasmPlugin};
@@ -14,6 +14,14 @@ const READ_BODIES: i32 = 2;
 const COMMAND_WORLD: i32 = 16;
 const COMMAND_BODIES: i32 = 32;
 const SPAWN_BODIES: i32 = 64;
+
+const WIND_BINARY: &[u8] = include_bytes!("..\\..\\..\\schemas\\examples\\plugins\\wasm-wind.wasm");
+const WIND_SOURCE: &str = include_str!("..\\..\\..\\schemas\\examples\\plugins\\wasm-wind.wat");
+
+#[test]
+fn wind_binary_matches_wat() {
+    assert_eq!(WIND_BINARY, wasm(WIND_SOURCE));
+}
 
 const IMPORTS: &str = r#"
   (import "flex" "gravity" (func $gravity (param i32) (result i32)))
@@ -26,6 +34,7 @@ const IMPORTS: &str = r#"
   (import "flex" "add_box" (func $add_box (param f32 f32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
   (import "flex" "set_box_locks" (func $set_box_locks (param i32 i32) (result i32)))
   (import "flex" "set_box_properties" (func $set_box_properties (param i32 f32 f32 f32 f32 i32) (result i32)))
+  (import "flex" "apply_box_impulse" (func $apply_box_impulse (param i32 f32 f32 f32) (result i32)))
 "#;
 
 const STEP_OK: &str = r#"(func (export "flex_on_step") (param i64) (result i32) (i32.const 0))"#;
@@ -202,6 +211,11 @@ fn denied_capabilities_return_status_and_change_nothing() {
         ),
         expect(ADD_BOX, -1, 105),
         expect("(call $set_box_locks (i32.const 0) (i32.const 1))", -1, 106),
+        expect(
+            "(call $apply_box_impulse (i32.const 0) (f32.const 1) (f32.const 0) (f32.const 0))",
+            -1,
+            107,
+        ),
     ]
     .concat();
     let mut sim = sim();
@@ -299,6 +313,16 @@ fn bad_pointers_and_arguments_return_status_without_trapping() {
             105,
         ),
         expect("(call $set_box_locks (i32.const 99) (i32.const 1))", 0, 106),
+        expect(
+            "(call $apply_box_impulse (i32.const -1) (f32.const 1) (f32.const 0) (f32.const 0))",
+            -4,
+            107,
+        ),
+        expect(
+            "(call $apply_box_impulse (i32.const 0) (f32.const nan) (f32.const 0) (f32.const 0))",
+            0,
+            108,
+        ),
     ]
     .concat();
     let mut sim = sim();
@@ -317,8 +341,12 @@ fn bad_pointers_and_arguments_return_status_without_trapping() {
     let report = host.pre_step(&mut sim).unwrap();
 
     assert!(report.faults.is_empty(), "{:?}", report.faults);
-    assert_eq!(report.outcomes.len(), 1);
+    assert_eq!(report.outcomes.len(), 2);
     assert_eq!(report.outcomes[0].result, Err(PhysicsError::UnknownBox));
+    assert_eq!(
+        report.outcomes[1].result,
+        Err(PhysicsError::InvalidConfiguration)
+    );
     assert_eq!(state(&host, ids[0]), PluginState::Active);
 }
 
@@ -997,4 +1025,202 @@ fn same_module_and_world_give_the_same_run() {
     assert_eq!(first.0.len(), 5);
     assert_eq!(first.1.len(), 6);
     assert_eq!(first, deterministic_run());
+}
+
+const WIND_CAPABILITIES: [Capability; 2] = [Capability::ReadBodies, Capability::CommandBodies];
+
+fn wind_limits() -> SandboxLimits {
+    SandboxLimits {
+        max_memory_bytes: 64 * 1024,
+        fuel_per_call: 10_000,
+        ..SandboxLimits::default()
+    }
+}
+
+fn wind_plugin(limits: SandboxLimits) -> WasmPlugin {
+    WasmPlugin::load(WIND_BINARY, limits, Capabilities::of(&WIND_CAPABILITIES)).unwrap()
+}
+
+fn wind_scenario(centers: impl IntoIterator<Item = [f32; 3]>) -> Scenario {
+    Scenario {
+        gravity: [0.0; 3],
+        boxes: centers
+            .into_iter()
+            .map(|center| BoxSpec {
+                center,
+                ..BoxSpec::default()
+            })
+            .collect(),
+        ..Scenario::default()
+    }
+}
+
+fn velocity(sim: &Simulation, index: usize) -> [f32; 3] {
+    sim.box_state(BoxId::from_index(index))
+        .unwrap()
+        .linear_velocity
+}
+
+#[test]
+fn wind_requires_both_capabilities_and_no_others() {
+    let limits = wind_limits();
+    for (allowed, missing) in [
+        (Capability::ReadBodies, Capability::CommandBodies),
+        (Capability::CommandBodies, Capability::ReadBodies),
+    ] {
+        assert_eq!(
+            WasmPlugin::load(WIND_BINARY, limits, Capabilities::of(&[allowed])).err(),
+            Some(LoadError::CapabilityNotAllowed(missing))
+        );
+    }
+
+    assert_eq!(
+        wind_plugin(limits).manifest().capabilities,
+        Capabilities::of(&WIND_CAPABILITIES)
+    );
+}
+
+#[test]
+fn wind_bounds_fuel_and_impulses_for_a_full_gust_cycle() {
+    let limits = wind_limits();
+    for count in [0, 1, 64, 80] {
+        let mut sim = Simulation::new(wind_scenario(
+            (0..count).map(|i| [0.0, 0.7, 2.0 * i as f32]),
+        ))
+        .unwrap();
+        let wind = wind_plugin(limits);
+        let stats = wind.stats();
+        let (mut host, _) = started(vec![wind], &sim);
+        let mut peak_impulse = 0.0_f32;
+        for tick in 0..=120 {
+            // Fixed positions exercise the clamped impulse path during the gust peak.
+            let report = host.pre_step(&mut sim).unwrap();
+            assert!(report.faults.is_empty(), "{:?}", report.faults);
+            assert_eq!(report.outcomes.len(), count.min(64));
+            for (index, outcome) in report.outcomes.into_iter().enumerate() {
+                assert_eq!(outcome.result, Ok(None));
+                let PluginCommand::ApplyBoxImpulse {
+                    id,
+                    impulse: [x, y, z],
+                } = outcome.command
+                else {
+                    panic!("unexpected command: {:?}", outcome.command);
+                };
+                assert_eq!(id.index(), index);
+                assert_eq!(z, 0.0);
+                let magnitude = x.hypot(y);
+                assert!(magnitude <= 0.100_001, "tick {tick}: {magnitude}");
+                peak_impulse = peak_impulse.max(magnitude);
+            }
+        }
+        let stats = *stats.lock().unwrap();
+        assert_eq!(stats.memory_bytes, limits.max_memory_bytes);
+        assert_eq!(stats.last_trap, None);
+        assert!(stats.max_fuel_used <= limits.fuel_per_call, "{stats:?}");
+        if count != 0 {
+            assert!(peak_impulse >= 0.099_99, "{peak_impulse}");
+        }
+        eprintln!(
+            "wind: {count} boxes, peak {} fuel/hook, peak impulse {peak_impulse:.6} N*s",
+            stats.max_fuel_used
+        );
+    }
+}
+
+#[test]
+fn fuel_starved_wind_discards_impulses_without_stopping_other_plugins() {
+    let first = [2.0, 3.0, 0.0];
+    let mut one_box = Simulation::new(wind_scenario([first])).unwrap();
+    let wind = wind_plugin(wind_limits());
+    let stats = wind.stats();
+    let (mut host, _) = started(vec![wind], &one_box);
+    assert_eq!(host.step(&mut one_box).unwrap().outcomes.len(), 1);
+    assert!(velocity(&one_box, 0)[1] > 0.0);
+    // Enough fuel to queue the first impulse, then too little for the remaining boxes.
+    let limits = SandboxLimits {
+        fuel_per_call: stats.lock().unwrap().last_fuel_used,
+        ..wind_limits()
+    };
+    let wind = wind_plugin(limits);
+    let wind_stats = wind.stats();
+    let steady = guest("wasm.wind-control", 0, STEP_OK).plugin();
+    let steady_stats = steady.stats();
+    let mut sim = Simulation::new(wind_scenario([first, [-2.0, 3.0, 0.0]])).unwrap();
+    let (mut host, ids) = started(vec![wind, steady], &sim);
+
+    let report = host.step(&mut sim).unwrap();
+    assert!(report.outcomes.is_empty());
+    assert_eq!(state(&host, ids[0]), step_failure("wasm_trap: out_of_fuel"));
+    assert_eq!(
+        wind_stats.lock().unwrap().last_trap,
+        Some(TrapKind::OutOfFuel)
+    );
+    assert_eq!(velocity(&sim, 0), [0.0; 3]);
+    assert_eq!(velocity(&sim, 1), [0.0; 3]);
+    assert!(host.step(&mut sim).unwrap().faults.is_empty());
+    assert_eq!(steady_stats.lock().unwrap().calls, 5);
+    eprintln!(
+        "wind: {} fuel/hook traps with two boxes",
+        limits.fuel_per_call
+    );
+}
+
+#[test]
+fn wind_changes_lateral_acceleration_and_vortex_direction() {
+    let scenario = wind_scenario([[8.0, 8.0, 0.0], [2.0, 3.0, 0.0], [-2.0, 3.0, 0.0]]);
+    let mut sim = Simulation::new(scenario.clone()).unwrap();
+    let mut control = Simulation::new(scenario).unwrap();
+    let (mut host, _) = started(vec![wind_plugin(wind_limits())], &sim);
+    let dt = sim.timestep_seconds() as f32;
+    let mut gust = [0.0_f32; 121];
+
+    let report = host.step(&mut sim).unwrap();
+    assert!(report.faults.is_empty());
+    assert_eq!(
+        report.outcomes.len(),
+        2,
+        "no impulse outside the vortex at tick 0"
+    );
+    assert!(report.outcomes.iter().all(|o| o.result == Ok(None)));
+    control.advance_steps(1).unwrap();
+    let right = velocity(&sim, 1);
+    let left = velocity(&sim, 2);
+    assert!(
+        (right[1] - velocity(&control, 1)[1] - 0.0375).abs() < 0.000_01,
+        "{right:?}"
+    );
+    assert!(
+        (left[1] - velocity(&control, 2)[1] + 0.0375).abs() < 0.000_01,
+        "{left:?}"
+    );
+    assert_eq!(right[2], 0.0);
+    assert_eq!(left[2], 0.0);
+    assert_eq!(velocity(&sim, 0), velocity(&control, 0));
+
+    for acceleration in gust.iter_mut().skip(1) {
+        let before = velocity(&sim, 0);
+        let control_before = velocity(&control, 0);
+        let report = host.step(&mut sim).unwrap();
+        assert!(report.faults.is_empty(), "{:?}", report.faults);
+        assert!(report.outcomes.iter().all(|o| o.result == Ok(None)));
+        control.advance_steps(1).unwrap();
+        let after = velocity(&sim, 0);
+        let control_after = velocity(&control, 0);
+        *acceleration = ((after[0] - before[0]) - (control_after[0] - control_before[0])) / dt;
+        assert!(acceleration.is_finite());
+        assert_eq!(after[1..], control_after[1..]);
+    }
+    for (tick, expected) in [(15, 3.4), (30, 4.8), (60, 0.0), (90, -4.8), (120, 0.0)] {
+        assert!(
+            (gust[tick] - expected).abs() < 0.02,
+            "tick {tick}: {} m/s^2",
+            gust[tick]
+        );
+    }
+    eprintln!(
+        "wind: lateral acceleration at ticks 15/30/60/90/120 = {:.4?} m/s^2; vortex dVy = {:+.5}/{:+.5} m/s",
+        [gust[15], gust[30], gust[60], gust[90], gust[120]],
+        right[1],
+        left[1]
+    );
 }
