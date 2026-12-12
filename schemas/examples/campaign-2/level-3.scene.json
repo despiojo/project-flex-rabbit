@@ -16,29 +16,34 @@
       "center": [14.0, 0.8, 0.0],
       "shape": { "type": "box", "half_extents": [0.9, 0.8, 0.8] },
       "mass": 40.0,
-      "friction": 0.9
+      "friction": 0.9,
+      "material": "iron_crate"
     }
   ],
   "platforms": [
     {
       "id": "tunnel_roof",
       "center": [6.0, 1.24, 0.0],
-      "half_extents": [2.5, 0.28, 1.5]
+      "half_extents": [2.5, 0.28, 1.5],
+      "material": "moss_stone"
     },
     {
       "id": "climb_wall",
       "center": [20.0, 1.6, 0.0],
-      "half_extents": [0.35, 1.6, 1.5]
+      "half_extents": [0.35, 1.6, 1.5],
+      "material": "stone"
     },
     {
       "id": "heavy_box_roof",
       "center": [14.0, 2.15, 0.0],
-      "half_extents": [2.4, 0.25, 1.5]
+      "half_extents": [2.4, 0.25, 1.5],
+      "material": "moss_stone"
     },
     {
       "id": "high_ledge",
       "center": [26.0, 2.25, 0.0],
-      "half_extents": [4.0, 0.25, 1.5]
+      "half_extents": [4.0, 0.25, 1.5],
+      "material": "moss_stone"
     }
   ],
   "player": {

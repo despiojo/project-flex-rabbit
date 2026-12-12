@@ -165,6 +165,8 @@ pub struct Scene {
     start_abilities: Abilities,
     body_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
     static_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
+    body_materials: Vec<Option<SurfaceMaterialPreset>>,
+    platform_materials: Vec<Option<SurfaceMaterialPreset>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +193,17 @@ pub enum VisualTheme {
     #[default]
     Classic,
     Diorama,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceMaterialPreset {
+    Stone,
+    MossStone,
+    WoodCrate,
+    IronCrate,
+    Brass,
+    Grate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -462,6 +475,12 @@ impl Scene {
     pub fn theme(&self) -> VisualTheme {
         self.theme
     }
+    pub fn body_material_at(&self, index: usize) -> Option<SurfaceMaterialPreset> {
+        self.body_materials.get(index).copied().flatten()
+    }
+    pub fn platform_material(&self, index: usize) -> Option<SurfaceMaterialPreset> {
+        self.platform_materials.get(index).copied().flatten()
+    }
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -583,6 +602,8 @@ struct PlatformDef {
     #[serde(deserialize_with = "lossy")]
     restitution: f32,
     permeable: bool,
+    #[serde(default)]
+    material: Option<SurfaceMaterialPreset>,
 }
 
 impl Default for PlatformDef {
@@ -596,6 +617,7 @@ impl Default for PlatformDef {
             friction: p.friction,
             restitution: p.restitution,
             permeable: p.permeable,
+            material: None,
         }
     }
 }
@@ -1109,6 +1131,8 @@ struct BodyDef {
     #[serde(deserialize_with = "lossy")]
     soft_ccd_prediction: f32,
     locks: Option<LocksDef>,
+    #[serde(default)]
+    material: Option<SurfaceMaterialPreset>,
 }
 
 impl Default for BodyDef {
@@ -1129,6 +1153,7 @@ impl Default for BodyDef {
             ccd: b.ccd,
             soft_ccd_prediction: b.soft_ccd_prediction,
             locks: None,
+            material: None,
         }
     }
 }
@@ -1413,7 +1438,9 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
     let mut body_index: HashMap<String, usize> = HashMap::new();
     let mut body_ids = Vec::with_capacity(file.bodies.len());
     let mut body_render_meshes = Vec::with_capacity(file.bodies.len());
+    let mut body_materials = Vec::with_capacity(file.bodies.len());
     for (i, b) in file.bodies.iter().enumerate() {
+        body_materials.push(b.material);
         let p = |field: &str| format!("/bodies/{i}/{field}");
         declare(&mut e, &b.id, p("id"), true);
         let id = b.id.clone().unwrap_or_default();
@@ -1580,7 +1607,9 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
     }
 
     let mut platforms = Vec::with_capacity(file.platforms.len());
+    let mut platform_materials = Vec::with_capacity(file.platforms.len());
     for (i, platform) in file.platforms.iter().enumerate() {
+        platform_materials.push(platform.material);
         let p = |field: &str| format!("/platforms/{i}/{field}");
         declare(&mut e, &platform.id, p("id"), false);
         e.finite(&platform.center, &p("center"));
@@ -1860,5 +1889,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         start_abilities,
         body_render_meshes,
         static_render_meshes,
+        body_materials,
+        platform_materials,
     })
 }

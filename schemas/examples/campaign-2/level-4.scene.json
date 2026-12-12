@@ -16,7 +16,8 @@
       "center": [13.7, 3.2, 0.0],
       "shape": { "type": "box", "half_extents": [0.9, 0.8, 0.8] },
       "mass": 40.0,
-      "friction": 0.9
+      "friction": 0.9,
+      "material": "wood_crate"
     }
   ],
   "platforms": [
@@ -28,7 +29,8 @@
     {
       "id": "lower_divider",
       "center": [11.5, 1.0, 0.0],
-      "half_extents": [0.5, 1.0, 1.5]
+      "half_extents": [0.5, 1.0, 1.5],
+      "material": "stone"
     },
     {
       "id": "vertical_grate",
@@ -60,17 +62,20 @@
     {
       "id": "upper_end_wall",
       "center": [18.8, 3.3, 0.0],
-      "half_extents": [0.2, 0.9, 1.5]
+      "half_extents": [0.2, 0.9, 1.5],
+      "material": "stone"
     },
     {
       "id": "ultra_low_slit",
       "center": [21.0, 1.39, 0.0],
-      "half_extents": [2.0, 1.01, 1.5]
+      "half_extents": [2.0, 1.01, 1.5],
+      "material": "stone"
     },
     {
       "id": "climb_wall",
       "center": [26.5, 1.35, 0.0],
-      "half_extents": [0.35, 1.35, 1.5]
+      "half_extents": [0.35, 1.35, 1.5],
+      "material": "stone"
     },
     {
       "id": "high_ledge",

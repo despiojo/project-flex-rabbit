@@ -539,12 +539,66 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         albedo = mix(in.color.rgb * 0.34, in.color.rgb * 0.56, grain);
         metallic = 0.86;
         roughness = 0.32;
-    } else {
+    } else if mat_id == 10u {
         // Foliage moss & fern tufts
         let leaf = fbm2(in.world_pos.xy * 11.0);
         albedo = mix(vec3<f32>(0.04, 0.14, 0.02), vec3<f32>(0.13, 0.30, 0.04), leaf);
         metallic = 0.0;
         roughness = 0.85;
+    } else if mat_id == 12u {
+        // IronCrate: heavy forged steel crate with dark cast frame & metallic corner rivets
+        let metre_pos = in.local_pos * extents;
+        let half_ext = extents * 0.5;
+        let an = abs(base_n);
+        var uv_m = metre_pos.xy;
+        var span = half_ext.xy;
+        var u_dir = vec3<f32>(1.0, 0.0, 0.0);
+        var v_dir = vec3<f32>(0.0, 1.0, 0.0);
+        if an.x > an.z && an.x > an.y {
+            uv_m = metre_pos.zy;
+            span = half_ext.zy;
+            u_dir = vec3<f32>(0.0, 0.0, 1.0);
+            v_dir = vec3<f32>(0.0, 1.0, 0.0);
+        } else if an.y > an.z {
+            uv_m = metre_pos.xz;
+            span = half_ext.xz;
+            u_dir = vec3<f32>(1.0, 0.0, 0.0);
+            v_dir = vec3<f32>(0.0, 0.0, 1.0);
+        }
+        let rim = min(0.20, min(span.x, span.y) * 0.28);
+        let dx = span.x - abs(uv_m.x);
+        let dy = span.y - abs(uv_m.y);
+        let in_frame = dx < rim || dy < rim;
+        let r_off = rim * 0.58;
+        let r_dist = length(vec2<f32>(abs(uv_m.x) - (span.x - r_off), abs(uv_m.y) - (span.y - r_off)));
+        let rivet = 1.0 - smoothstep(0.020, 0.040, r_dist);
+        let diag = abs((uv_m.x / max(span.x, 0.01)) - (uv_m.y / max(span.y, 0.01)));
+        let rib = 1.0 - smoothstep(0.14, 0.22, diag);
+        let grain = fbm2(uv_m * 14.0);
+        var steel = mix(vec3<f32>(0.12, 0.15, 0.19), vec3<f32>(0.24, 0.29, 0.35), grain);
+        steel = mix(steel, steel * 0.65, select(0.0, 1.0, in_frame) * 0.7);
+        steel = mix(steel, vec3<f32>(0.42, 0.46, 0.52), max(rivet, rib * 0.45) * 0.7);
+        n = normalize(base_n + (u_dir + v_dir) * (rivet * 0.3 + rib * 0.12) * 0.35);
+        albedo = steel;
+        metallic = 0.88;
+        roughness = mix(0.38, 0.22, rivet);
+        ao = 1.0 - select(0.0, 0.2, in_frame);
+    } else {
+        // PlainStone (13): carved ashlar blocks with minimal moss accent
+        let s = stone_masonry_sample(
+            in.world_pos,
+            in.local_pos,
+            extents,
+            base_n,
+            vec3<f32>(0.30, 0.27, 0.22),
+            true,
+            0.14,
+        );
+        albedo = s.albedo_rough.rgb;
+        roughness = s.albedo_rough.a;
+        metallic = s.metal_ao.x;
+        ao = s.metal_ao.y;
+        n = s.normal;
     }
 
     // Contact AO beneath player & foreground dynamic crates on horizontal surfaces

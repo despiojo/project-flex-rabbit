@@ -3571,8 +3571,10 @@ impl DioramaRenderer {
         let mut next_occ = 1_usize;
 
         for prop in props {
-            if prop.material == crate::diorama::SurfaceMaterial::Crate
-                && prop.casts_shadow
+            if matches!(
+                prop.material,
+                crate::diorama::SurfaceMaterial::Crate | crate::diorama::SurfaceMaterial::IronCrate
+            ) && prop.casts_shadow
                 && next_occ < 4
             {
                 let pos = prop.transform.w_axis.truncate();

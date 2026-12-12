@@ -255,6 +255,10 @@
         "object": { "$ref": "#/$defs/meshProperties/object" }
       }
     },
+    "surfaceMaterial": {
+      "enum": ["stone", "moss_stone", "wood_crate", "iron_crate", "brass", "grate"],
+      "description": "Optional render-only material preset for dioramas."
+    },
     "platform": {
       "type": "object",
       "additionalProperties": false,
@@ -268,7 +272,8 @@
         "angle_z": { "type": "number", "default": 0 },
         "friction": { "type": "number", "minimum": 0, "default": 0.5 },
         "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
-        "permeable": { "type": "boolean", "default": false, "description": "Allows a melted player to pass through this platform." }
+        "permeable": { "type": "boolean", "default": false, "description": "Allows a melted player to pass through this platform." },
+        "material": { "$ref": "#/$defs/surfaceMaterial" }
       }
     },
     "vec3": {
@@ -354,7 +359,8 @@
             "translation": { "$ref": "#/$defs/bool3", "default": [false, false, true] },
             "rotation": { "$ref": "#/$defs/bool3", "default": [true, true, false] }
           }
-        }
+        },
+        "material": { "$ref": "#/$defs/surfaceMaterial" }
       }
     },
     "joint": {

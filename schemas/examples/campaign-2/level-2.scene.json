@@ -16,17 +16,20 @@
     {
       "id": "tunnel_roof",
       "center": [7.0, 1.24, 0.0],
-      "half_extents": [3.0, 0.28, 1.5]
+      "half_extents": [3.0, 0.28, 1.5],
+      "material": "moss_stone"
     },
     {
       "id": "climb_wall",
       "center": [15.0, 1.2, 0.0],
-      "half_extents": [0.35, 1.2, 1.5]
+      "half_extents": [0.35, 1.2, 1.5],
+      "material": "stone"
     },
     {
       "id": "high_ledge",
       "center": [23.0, 2.25, 0.0],
-      "half_extents": [7.0, 0.25, 1.5]
+      "half_extents": [7.0, 0.25, 1.5],
+      "material": "moss_stone"
     }
   ],
   "player": {

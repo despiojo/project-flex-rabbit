@@ -1360,3 +1360,61 @@ fn prototype_bounce_pad_rebounds_the_player() {
         "bounce pad should launch the player upward: {max_upward_speed}"
     );
 }
+
+#[test]
+fn material_presets_round_trip_validate_and_leave_physics_unchanged() {
+    use flex_scene::SurfaceMaterialPreset;
+
+    let base_doc = json!({
+        "format": "flex-scene",
+        "version": 1,
+        "theme": "diorama",
+        "bodies": [
+            { "id": "crate", "center": [0.0, 2.0, 0.0], "mass": 4.0 }
+        ],
+        "platforms": [
+            { "id": "ledge", "center": [0.0, 1.0, 0.0], "half_extents": [2.0, 0.25, 0.5] }
+        ]
+    });
+    let mut themed_doc = base_doc.clone();
+    themed_doc["bodies"][0]["material"] = json!("iron_crate");
+    themed_doc["platforms"][0]["material"] = json!("moss_stone");
+    assert!(schema_accepts(&base_doc));
+    assert!(schema_accepts(&themed_doc));
+
+    let base_scene = parse(base_doc.to_string().as_bytes()).unwrap();
+    let themed_scene = parse(themed_doc.to_string().as_bytes()).unwrap();
+    assert_eq!(base_scene.body_material_at(0), None);
+    assert_eq!(base_scene.platform_material(0), None);
+    assert_eq!(
+        themed_scene.body_material_at(0),
+        Some(SurfaceMaterialPreset::IronCrate)
+    );
+    assert_eq!(
+        themed_scene.platform_material(0),
+        Some(SurfaceMaterialPreset::MossStone)
+    );
+    assert_eq!(base_scene.to_physics(), themed_scene.to_physics());
+
+    let mut sim_base = base_scene.build().unwrap();
+    let mut sim_themed = themed_scene.build().unwrap();
+    sim_base.advance_steps(60).unwrap();
+    sim_themed.advance_steps(60).unwrap();
+    let id = base_scene.box_id("crate").unwrap();
+    assert_eq!(
+        sim_base.box_state(id).unwrap(),
+        sim_themed.box_state(id).unwrap()
+    );
+
+    let mut bad_body = themed_doc.clone();
+    bad_body["bodies"][0]["material"] = json!("plasma");
+    assert!(!schema_accepts(&bad_body));
+    let err = parse(bad_body.to_string().as_bytes()).unwrap_err();
+    assert_eq!(err[0].code, ErrorCode::InvalidJson);
+
+    let mut bad_plat = themed_doc;
+    bad_plat["platforms"][0]["material"] = json!("glass");
+    assert!(!schema_accepts(&bad_plat));
+    let err = parse(bad_plat.to_string().as_bytes()).unwrap_err();
+    assert_eq!(err[0].code, ErrorCode::InvalidJson);
+}

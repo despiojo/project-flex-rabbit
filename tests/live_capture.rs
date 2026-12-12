@@ -921,3 +921,77 @@ fn diorama_theme_renders_level_4_in_vulkan_and_supports_depth_capture() {
         call("frame_record", json!({"action": "stop"}));
     }
 }
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn diorama_theme_renders_all_campaign_2_levels() {
+    let pipe = format!("flex-diorama-levels-{}", std::process::id());
+    let levels_dir = std::env::var_os("FLEX_DIORAMA_LEVELS_DIR").map(std::path::PathBuf::from);
+    if let Some(dir) = &levels_dir {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"));
+    cmd.args(["--start-paused", "--agent-pipe", &pipe])
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    if let Some(dir) = &levels_dir {
+        cmd.current_dir(dir);
+    }
+    let _app = App(cmd.spawn().expect("failed to launch application"));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "aplicación live no disponible");
+        thread::sleep(Duration::from_millis(100));
+    }
+    let call = |tool: &str, arguments: Value| {
+        let result = request(&pipe, tool, arguments).unwrap();
+        assert!(error_code(&result).is_none(), "{tool}: {result}");
+        result
+    };
+    let capture_depth = || loop {
+        let result = request(
+            &pipe,
+            "frame_capture",
+            json!({"max_side": 256, "include_depth": true}),
+        )
+        .unwrap();
+        match error_code(&result).as_deref() {
+            None => break result,
+            Some("window_not_visible") if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Some(code) => panic!("captura diorama falló con {code}: {result}"),
+        }
+    };
+
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for level in 1..=4 {
+        let path = manifest_dir.join(format!("schemas/examples/campaign-2/level-{level}.scene.json"));
+        let doc: Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).expect("valid level json");
+        call("sim_load_scene", json!({"scene": doc}));
+        call("sim_step", json!({"steps": 12}));
+        let cap = capture_depth();
+        let summary = text(&cap, 1);
+        assert!(
+            summary["depth"]["covered_pixels"].as_u64().unwrap() > 1_000,
+            "nivel {level} sin profundidad cubierta"
+        );
+        let (w, h, rgba) = decode_png(&base64_decode(cap["content"][0]["data"].as_str().unwrap()));
+        assert!(w > 0 && h > 0);
+        let distinct = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|&[r, g, _, _]| (r as i32 - CLEAR_SRGB[0] as i32).abs() > 20 && g > 30);
+        assert!(distinct, "nivel {level} sin colores diorama");
+        if levels_dir.is_some() {
+            call(
+                "frame_screenshot",
+                json!({"path": format!("level{level}.png"), "max_side": 1280}),
+            );
+        }
+    }
+    drop(_app);
+}

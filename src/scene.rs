@@ -1373,22 +1373,38 @@ impl PhysicalScene {
                         } else {
                             None
                         },
-                        material: crate::diorama::SurfaceMaterial::Crate,
+                        material: self
+                            .active_scene_document
+                            .as_ref()
+                            .and_then(|scene| scene.body_material_at(index))
+                            .map(map_material_preset)
+                            .unwrap_or(crate::diorama::SurfaceMaterial::Crate),
                         shape: crate::diorama::DioramaShape::BeveledBox,
                         emissive: 0.0,
                         casts_shadow: true,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-        for (state, spec) in self
+        for (index, (state, spec)) in self
             .simulation
             .platform_states()
             .into_iter()
             .zip(&self.simulation.scenario().platforms)
+            .enumerate()
         {
             if spec.permeable {
                 poses.extend(grate_bar_poses(state, is_diorama));
             } else {
+                let material = self
+                    .active_scene_document
+                    .as_ref()
+                    .and_then(|scene| scene.platform_material(index))
+                    .map(map_material_preset)
+                    .unwrap_or(if spec.restitution > 0.0 {
+                        crate::diorama::SurfaceMaterial::BouncePad
+                    } else {
+                        crate::diorama::SurfaceMaterial::StonePlatform
+                    });
                 poses.push(BoxPose {
                     position: state.pose.translation,
                     rotation: state.pose.rotation,
@@ -1398,11 +1414,7 @@ impl PhysicalScene {
                     } else {
                         crate::render::PLATFORM_COLOR
                     }),
-                    material: if spec.restitution > 0.0 {
-                        crate::diorama::SurfaceMaterial::BouncePad
-                    } else {
-                        crate::diorama::SurfaceMaterial::StonePlatform
-                    },
+                    material,
                     ..Default::default()
                 });
             }
@@ -1568,6 +1580,17 @@ impl PhysicalScene {
             casts_shadow: false,
             ..Default::default()
         }
+    }
+}
+
+fn map_material_preset(preset: flex_scene::SurfaceMaterialPreset) -> crate::diorama::SurfaceMaterial {
+    match preset {
+        flex_scene::SurfaceMaterialPreset::Stone => crate::diorama::SurfaceMaterial::PlainStone,
+        flex_scene::SurfaceMaterialPreset::MossStone => crate::diorama::SurfaceMaterial::StonePlatform,
+        flex_scene::SurfaceMaterialPreset::WoodCrate => crate::diorama::SurfaceMaterial::Crate,
+        flex_scene::SurfaceMaterialPreset::IronCrate => crate::diorama::SurfaceMaterial::IronCrate,
+        flex_scene::SurfaceMaterialPreset::Brass => crate::diorama::SurfaceMaterial::BouncePad,
+        flex_scene::SurfaceMaterialPreset::Grate => crate::diorama::SurfaceMaterial::Grate,
     }
 }
 

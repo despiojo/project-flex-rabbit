@@ -25,6 +25,8 @@ pub enum SurfaceMaterial {
     RuinBrass = 9,
     Foliage = 10,
     PickupAura = 11,
+    IronCrate = 12,
+    PlainStone = 13,
 }
 
 impl SurfaceMaterial {
