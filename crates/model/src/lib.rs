@@ -6,6 +6,13 @@
 //! skins, animations and cameras are ignored.
 
 mod base64;
+mod diagnostics;
+
+pub use diagnostics::{
+    CenterOfMassKind, DEFAULT_MESH_TRIANGLE_BUDGET, DEFAULT_MODEL_TRIANGLE_BUDGET,
+    DegenerateReason, DegenerateTriangle, DiagnosticsConfig, MeshDiagnostics, MeshWarning,
+    ModelDiagnostics, ModelWarning, Winding,
+};
 
 use serde::Deserialize;
 use std::borrow::Cow;
