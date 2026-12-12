@@ -43,7 +43,7 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground
 
 ## Resultados medidos y límites
 
-Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 5/5 correctas):
+Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 7/7 correctas):
 
 - **Conservación de volumen y abombamiento 3D**: tras caída libre desde
   `[-2,0, 2,6, 0,0]` durante 300 pasos, `volume_ratio` permanece en `[0,80, 1,20]`
@@ -55,9 +55,19 @@ Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest
 - **Túnel estrecho (`0,48 m`) sin cambio de *collider***: sin `soften` queda
   bloqueado antes de `x = 21,0 m`; con `soften = true` supera `x > 21,8 m`
   (captura `03_funnel_squeeze`: `vol = 0,224`, `z_span = 0,681`).
-- **Adhesión rompible**: contra el muro vertical forma `>= 2` enlaces simultáneos
-  (`8` enlaces medidos en `05_sticky_climb_pendulum`, `vol = 1,034`) y los suelta
-  al liberar la tecla cayendo por gravedad.
+- **Adhesión rompible y tendones 3D (`adhesion_tendrils`)**: contra el muro
+  vertical forma `>= 2` enlaces simultáneos (`8` enlaces con cilindros y
+  meniscos luminosos `StickyGel` medidos en `05_sticky_climb_pendulum`,
+  `vol = 1,034`) y los suelta al liberar la tecla cayendo por gravedad.
+- **Muro de ladrillos con fractura calibrada (Zona 6a, `x ≈ 44,5 m`)**: en
+  reposo conserva `0` juntas rotas; al impactar en `inflate = true` fractura
+  `>= 2` enlaces `FixedJoint` (umbral `0,24 N·s`) y desplaza ladrillos más
+  allá de `x = 45,2 m` (captura `06_brick_wall_shatter`: `vol = 1,330`, `z_span = 0,640`).
+- **Estanque interactivo con flotabilidad y compuerta sumergida (Zona 6b, `x = 48..56 m`, `y <= 1,55 m`)**:
+  en `inflate` flota sobre `com.y > 1,15 m` con `submerged_nodes > 0`; al activar
+  `soften` reduce su flotabilidad, bucea por debajo de `y = 0,80 m` y cruza bajo
+  la compuerta sumergida (`y = 0,88 m`) superando `x = 53,0 m` (captura
+  `07_water_basin_dive`: `vol = 0,171`, `z_span = 0,687`).
 - **Determinismo**: dos ejecuciones de 120 pasos tras `reset()` producen nodos y
   cuerpos bit a bit idénticos.
 
