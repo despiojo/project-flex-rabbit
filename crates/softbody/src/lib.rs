@@ -47,6 +47,14 @@ pub enum BodyKind {
     Seesaw,
     Pendulum,
     Gate,
+    FragileBrick,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TendrilAnchor {
+    pub node_pos: [f32; 3],
+    pub wall_pos: [f32; 3],
+    pub tension: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,6 +107,13 @@ pub struct Telemetry {
     pub counterweight_pos: [f32; 3],
     pub pendulum_angle: f32,
     pub gate_angle: f32,
+    pub broken_brick_bonds: usize,
+    pub submerged_nodes: usize,
+}
+
+#[derive(Clone, Copy)]
+struct BrickBond {
+    joint: Option<ImpulseJointHandle>,
 }
 
 #[derive(Clone, Copy)]
@@ -146,6 +161,12 @@ pub struct SoftPlaygroundWorld {
     pivot_anchors: Vec<(RigidBodyHandle, Vector)>,
     goal_center: [f32; 3],
     goal_half_extents: [f32; 3],
+    brick_bodies: Vec<RigidBodyHandle>,
+    brick_bonds: Vec<BrickBond>,
+    broken_brick_bonds: usize,
+    water_center: [f32; 3],
+    water_half_extents: [f32; 3],
+    submerged_nodes: usize,
 
     // Soft-body state (42 surface nodes)
     pos: Vec<Vector>,
@@ -221,9 +242,9 @@ impl SoftPlaygroundWorld {
             (body, collider)
         }
 
-        // Main floor across all 5 zones
+        // Main floor across all 6 zones (-8.0..60.0 m, top at y=0.0)
         let (_floor_b, floor_collider) =
-            add_fixed(&mut world, &mut tracked_bodies, [18.5, -0.5, 0.0], [26.0, 0.5, 2.2], 0.0, 0.85, BodyKind::Floor);
+            add_fixed(&mut world, &mut tracked_bodies, [26.0, -0.5, 0.0], [34.0, 0.5, 2.2], 0.0, 0.85, BodyKind::Floor);
 
         // Zone 1: Landing bump + approach ramps
         add_fixed(&mut world, &mut tracked_bodies, [1.5, 0.14, 0.0], [0.65, 0.14, 1.4], 0.0, 0.85, BodyKind::Stone);
@@ -395,6 +416,58 @@ impl SoftPlaygroundWorld {
 
         add_fixed(&mut world, &mut tracked_bodies, [39.2, 2.50, 0.0], [2.2, 0.30, 1.5], 0.0, 0.85, BodyKind::MossStone);
 
+        // Zone 6a: Breakable mortar-bonded brick wall (2 columns x 3 rows, flush on y=0.0 floor)
+        let mut brick_bodies = Vec::with_capacity(6);
+        for &y in &[0.34_f32, 1.02, 1.70] {
+            for &x in &[44.2_f32, 44.95] {
+                let (brick_b, _) = world.insert(
+                    RigidBodyBuilder::dynamic()
+                        .translation(Vector::new(x, y, 0.0))
+                        .locked_axes(
+                            LockedAxes::TRANSLATION_LOCKED_Z
+                                | LockedAxes::ROTATION_LOCKED_X
+                                | LockedAxes::ROTATION_LOCKED_Y,
+                        )
+                        .ccd_enabled(true)
+                        .linear_damping(0.25)
+                        .angular_damping(0.35),
+                    ColliderBuilder::cuboid(0.36, 0.34, 0.62)
+                        .mass(1.45)
+                        .friction(0.75)
+                        .restitution(0.05),
+                );
+                tracked_bodies.push(TrackedBody {
+                    handle: brick_b,
+                    half_extents: [0.36, 0.34, 0.62],
+                    kind: BodyKind::FragileBrick,
+                });
+                brick_bodies.push(brick_b);
+            }
+        }
+        let mut brick_bonds = Vec::new();
+        let mut add_brick_bond = |a: usize, b: usize, anchor: Vector| {
+            let j = FixedJointBuilder::new()
+                .local_anchor1(anchor)
+                .local_anchor2(-anchor)
+                .contacts_enabled(false);
+            brick_bonds.push(BrickBond {
+                joint: Some(world.insert_impulse_joint(brick_bodies[a], brick_bodies[b], j)),
+            });
+        };
+        for row in 0..3 {
+            let base = row * 2;
+            add_brick_bond(base, base + 1, Vector::new(0.375, 0.0, 0.0));
+            if row < 2 {
+                add_brick_bond(base, base + 2, Vector::new(0.0, 0.34, 0.0));
+                add_brick_bond(base + 1, base + 3, Vector::new(0.0, 0.34, 0.0));
+            }
+        }
+
+        // Zone 6b: Interactive buoyant water basin (x=48.0..56.0, surface y=1.55) with underwater weir
+        add_fixed(&mut world, &mut tracked_bodies, [47.6, 0.45, 0.0], [0.45, 0.45, 1.4], 0.0, 0.85, BodyKind::Stone);
+        add_fixed(&mut world, &mut tracked_bodies, [56.4, 0.45, 0.0], [0.45, 0.45, 1.4], 0.0, 0.85, BodyKind::Stone);
+        add_fixed(&mut world, &mut tracked_bodies, [52.0, 1.60, 0.0], [0.50, 0.72, 1.4], 0.0, 0.65, BodyKind::MossStone);
+
         let IcosphereTopology {
             nodes: base_nodes,
             triangles,
@@ -423,6 +496,12 @@ impl SoftPlaygroundWorld {
             pivot_anchors,
             goal_center: [39.8, 3.65, 0.0],
             goal_half_extents: [0.85, 0.85, 0.85],
+            brick_bodies,
+            brick_bonds,
+            broken_brick_bonds: 0,
+            water_center: [52.0, 0.775, 0.0],
+            water_half_extents: [4.0, 0.775, 1.38],
+            submerged_nodes: 0,
             pos,
             prev_step_pos,
             vel,
@@ -515,6 +594,17 @@ impl SoftPlaygroundWorld {
 
     pub fn goal_bounds(&self) -> ([f32; 3], [f32; 3]) {
         (self.goal_center, self.goal_half_extents)
+    }
+
+    pub fn water_bounds(&self) -> ([f32; 3], [f32; 3]) {
+        (self.water_center, self.water_half_extents)
+    }
+
+    pub fn fragile_brick_positions(&self) -> Vec<[f32; 3]> {
+        self.brick_bodies
+            .iter()
+            .map(|&h| self.world.bodies[h].position().translation.to_array())
+            .collect()
     }
 
     pub fn pendulum_pivot_line(&self) -> PlaygroundJoint {
@@ -645,6 +735,26 @@ impl SoftPlaygroundWorld {
             .collect()
     }
 
+    pub fn adhesion_tendrils(&self, alpha: f32) -> Vec<TendrilAnchor> {
+        let a = alpha.clamp(0.0, 1.0);
+        let mut out = Vec::new();
+        for (i, bond) in self.bonds.iter().enumerate() {
+            if let Some(bond) = bond
+                && let Some(co) = self.world.colliders.get(bond.collider)
+            {
+                let p = self.prev_step_pos[i].lerp(self.pos[i], a);
+                let anchor = co.position().transform_point(bond.local_anchor);
+                let tension = (p.distance(anchor) / 0.55).clamp(0.0, 1.0);
+                out.push(TendrilAnchor {
+                    node_pos: p.to_array(),
+                    wall_pos: anchor.to_array(),
+                    tension,
+                });
+            }
+        }
+        out
+    }
+
     pub fn adhesion_lines(&self, alpha: f32) -> Vec<DebugSegment> {
         let a = alpha.clamp(0.0, 1.0);
         let mut lines = Vec::new();
@@ -699,6 +809,8 @@ impl SoftPlaygroundWorld {
             counterweight_pos,
             pendulum_angle,
             gate_angle,
+            broken_brick_bonds: self.broken_brick_bonds,
+            submerged_nodes: self.submerged_nodes,
         }
     }
 
@@ -793,26 +905,49 @@ impl SoftPlaygroundWorld {
         };
 
         let mut prev_pos = self.pos.clone();
+        let w_min_x = self.water_center[0] - self.water_half_extents[0];
+        let w_max_x = self.water_center[0] + self.water_half_extents[0];
+        let w_surface_y = self.water_center[1] + self.water_half_extents[1];
+        let mut submerged = 0_usize;
+
         for i in 0..self.pos.len() {
+            let p = self.pos[i];
+            let in_water = p.x >= w_min_x && p.x <= w_max_x && p.y <= w_surface_y;
             let mut acc = self.world.gravity * grav_scale;
             acc.z += z_center_acc;
 
             // Rolling torque around COM + contact locomotion drive
-            let r_xy = Vector::new(self.pos[i].x - com.x, self.pos[i].y - com.y, 0.0);
+            let r_xy = Vector::new(p.x - com.x, p.y - com.y, 0.0);
             acc += Vector::new(r_xy.y, -r_xy.x, 0.0) * (self.input.move_x * torque_gain);
             acc.x += self.input.move_x * drive_accel;
             if bonded_count > 0 || self.input.sticky {
                 acc.y += self.input.move_y * 17.5;
+            }
+            if in_water {
+                submerged += 1;
+                let depth = (w_surface_y - p.y).clamp(0.0, 1.2);
+                let buoyancy_acc = if self.input.soften {
+                    2.5 * depth.min(0.45)
+                } else if self.input.inflate {
+                    25.0 * depth.min(0.85) + 12.5
+                } else {
+                    17.0 * depth.min(0.85) + 6.5
+                };
+                acc.y += buoyancy_acc;
+                acc.x += self.input.move_x * 11.5;
+                acc.y += self.input.move_y * 9.5;
             }
 
             if let Some(dv) = jump_impulse {
                 self.vel[i] += dv;
             }
             self.vel[i] += acc * dt;
-            // Subtle aerodynamic damping so high-frequency modes settle cleanly
-            self.vel[i] *= 1.0 - 0.55 * dt;
+            // Subtle aerodynamic damping (stronger viscous drag inside the water basin)
+            let drag = if in_water { 4.2 } else { 0.55 };
+            self.vel[i] *= 1.0 - drag * dt;
             self.pos[i] += self.vel[i] * dt;
         }
+        self.submerged_nodes = submerged;
 
         // If jumping off dynamic rigid bodies, push those bodies with Newton-3rd-law opposite impulse
         if let Some(dv) = jump_impulse {
@@ -1120,6 +1255,20 @@ impl SoftPlaygroundWorld {
         }
 
         self.world.step();
+        if self.steps >= 4 {
+            for bond in &mut self.brick_bonds {
+                if let Some(handle) = bond.joint
+                    && let Some(joint) = self.world.impulse_joints.get(handle)
+                {
+                    let imp = Vector::new(joint.impulses[0], joint.impulses[1], joint.impulses[2]).length();
+                    if imp.is_finite() && imp > 0.24 {
+                        self.world.remove_impulse_joint(handle);
+                        bond.joint = None;
+                        self.broken_brick_bonds += 1;
+                    }
+                }
+            }
+        }
         self.current_volume_ratio = (signed_volume(&self.pos, &self.triangles) / self.rest_volume).max(0.0);
 
         if !self.world.quarantine().is_empty()
