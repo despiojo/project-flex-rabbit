@@ -26,6 +26,8 @@ pub const MAX_SOLVER_ITERATIONS: usize = 128;
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_MESH_VERTICES: usize = 65_536;
 pub const MAX_MESH_TRIANGLES: usize = 131_072;
+/// Maximum Euclidean magnitude (N·s) accepted by `Simulation::apply_box_impulse`.
+pub const MAX_BOX_IMPULSE: f32 = 1_000.0;
 
 /// Triangle mesh in body-local metres, e.g. imported from a Blender glTF export.
 /// Triangles are counter-clockwise when seen from outside.
@@ -654,6 +656,7 @@ pub struct Simulation {
     paused: bool,
     fault: Option<PhysicsError>,
     contacts_valid: bool,
+    pending_impulses: Vec<(BoxId, [f32; 3])>,
 }
 
 fn vector(v: [f32; 3]) -> Vector {
@@ -847,6 +850,7 @@ impl Simulation {
             paused: false,
             fault: None,
             contacts_valid: false,
+            pending_impulses: Vec::new(),
         };
         for b in sim.scenario.boxes.clone() {
             sim.add_box(b)?;
@@ -1380,6 +1384,32 @@ impl Simulation {
         Ok(())
     }
 
+    /// Queues a world-space linear impulse (N·s) to be applied at the start of the
+    /// next fixed step. Rejects unknown box ids, non-finite values, and impulses
+    /// whose Euclidean magnitude exceeds [`MAX_BOX_IMPULSE`]; fixed or kinematic
+    /// bodies are left unchanged.
+    pub fn apply_box_impulse(&mut self, id: BoxId, impulse: [f32; 3]) -> Result<(), PhysicsError> {
+        if let Some(e) = &self.fault {
+            return Err(e.clone());
+        }
+        let mag_sq =
+            impulse[0] * impulse[0] + impulse[1] * impulse[1] + impulse[2] * impulse[2];
+        if !impulse.iter().all(|v| v.is_finite())
+            || !mag_sq.is_finite()
+            || mag_sq.sqrt() > MAX_BOX_IMPULSE
+        {
+            return Err(PhysicsError::InvalidConfiguration);
+        }
+        let entry = self.boxes.get(id.0).ok_or(PhysicsError::UnknownBox)?;
+        let body = &mut self.world.bodies[entry.body];
+        if !body.is_dynamic() {
+            return Ok(());
+        }
+        body.wake_up(true);
+        self.pending_impulses.push((id, impulse));
+        Ok(())
+    }
+
     /// Changes live gravity. Reset restores the scenario's gravity.
     pub fn set_gravity(&mut self, gravity: [f32; 3]) -> Result<(), PhysicsError> {
         if let Some(e) = &self.fault {
@@ -1784,6 +1814,14 @@ impl Simulation {
             })
             .collect();
         self.apply_controller();
+        for (id, impulse) in self.pending_impulses.drain(..) {
+            if let Some(entry) = self.boxes.get(id.0) {
+                let body = &mut self.world.bodies[entry.body];
+                if body.is_dynamic() {
+                    body.apply_impulse(vector(impulse), true);
+                }
+            }
+        }
         self.update_soft_body();
         self.world.step();
         self.steps += 1;
@@ -2200,5 +2238,71 @@ mod tests {
         assert_eq!(sim.diagnostics().fault, Some(error));
         sim.reset();
         assert!(sim.diagnostics().fault.is_none());
+    }
+
+    #[test]
+    fn apply_box_impulse_queues_velocity_change_validates_and_is_deterministic() {
+        let scenario = Scenario {
+            gravity: [0.0, 0.0, 0.0],
+            boxes: vec![BoxSpec {
+                center: [0.0, 3.0, 0.0],
+                mass: 2.5,
+                linear_damping: 0.0,
+                ..BoxSpec::default()
+            }],
+            ..Scenario::default()
+        };
+        let mut sim = Simulation::new(scenario.clone()).unwrap();
+        let id = BoxId::from_index(0);
+
+        assert_eq!(
+            sim.apply_box_impulse(BoxId::from_index(99), [1.0, 0.0, 0.0]),
+            Err(PhysicsError::UnknownBox)
+        );
+        assert_eq!(
+            sim.apply_box_impulse(id, [f32::NAN, 0.0, 0.0]),
+            Err(PhysicsError::InvalidConfiguration)
+        );
+        assert_eq!(
+            sim.apply_box_impulse(id, [f32::INFINITY, 0.0, 0.0]),
+            Err(PhysicsError::InvalidConfiguration)
+        );
+        assert_eq!(
+            sim.apply_box_impulse(id, [MAX_BOX_IMPULSE + 1.0, 0.0, 0.0]),
+            Err(PhysicsError::InvalidConfiguration)
+        );
+
+        sim.apply_box_impulse(id, [5.0, 2.5, 0.0]).unwrap();
+        // Queued impulse must not mutate linear_velocity before the step.
+        assert_eq!(sim.box_state(id).unwrap().linear_velocity, [0.0, 0.0, 0.0]);
+        sim.advance_steps(1).unwrap();
+        let v = sim.box_state(id).unwrap().linear_velocity;
+        assert!((v[0] - 2.0).abs() < 1e-5, "expected dv_x=2.0, got {}", v[0]);
+        assert!((v[1] - 1.0).abs() < 1e-5, "expected dv_y=1.0, got {}", v[1]);
+        assert!((v[2]).abs() < 1e-5);
+
+        // Fixed/kinematic bodies are left unchanged.
+        let mut fixed_sim = Simulation::new(scenario.clone()).unwrap();
+        let handle = fixed_sim.boxes[0].body;
+        fixed_sim.world.bodies[handle].set_body_type(RigidBodyType::Fixed, false);
+        fixed_sim.apply_box_impulse(id, [5.0, 0.0, 0.0]).unwrap();
+        fixed_sim.advance_steps(1).unwrap();
+        assert_eq!(
+            fixed_sim.box_state(id).unwrap().linear_velocity,
+            [0.0, 0.0, 0.0]
+        );
+
+        // Determinism across fresh run & reset.
+        let mut a = Simulation::new(scenario.clone()).unwrap();
+        let mut b = Simulation::new(scenario).unwrap();
+        a.apply_box_impulse(id, [3.0, 1.5, 0.0]).unwrap();
+        a.advance_steps(5).unwrap();
+        a.reset();
+        a.apply_box_impulse(id, [3.0, 1.5, 0.0]).unwrap();
+        a.advance_steps(5).unwrap();
+
+        b.apply_box_impulse(id, [3.0, 1.5, 0.0]).unwrap();
+        b.advance_steps(5).unwrap();
+        assert_eq!(a.box_state(id).unwrap(), b.box_state(id).unwrap());
     }
 }

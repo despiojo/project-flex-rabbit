@@ -34,7 +34,7 @@ Un plugin declara lo que necesita; todo lo demás se deniega:
 | `read_contacts` | contactos actuales |
 | `read_diagnostics` | diagnóstico, incluido el fallo |
 | `command_world` | `SetGravity` |
-| `command_bodies` | `SetBoxProperties`, `SetBoxLocks` |
+| `command_bodies` | `SetBoxProperties`, `SetBoxLocks`, `ApplyBoxImpulse` |
 | `spawn_bodies` | `AddBox` |
 
 ## Contrato

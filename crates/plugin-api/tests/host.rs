@@ -349,3 +349,67 @@ fn lifecycle_phases_are_enforced() {
         ["init a", "init b", "shutdown b", "shutdown a"]
     );
 }
+
+#[test]
+fn apply_box_impulse_requires_command_bodies_and_changes_velocity() {
+    let scenario = Scenario {
+        gravity: [0.0, 0.0, 0.0],
+        boxes: vec![BoxSpec {
+            linear_damping: 0.0,
+            ..BoxSpec::default()
+        }],
+        ..Scenario::default()
+    };
+
+    // Without CommandBodies capability: submission is denied and velocity stays unchanged.
+    let l_denied = log();
+    let mut denied_host = PluginHost::new();
+    let denied_id = denied_host
+        .register(
+            Probe::new("wind.denied", &[Capability::ReadBodies], &l_denied).on(|ctx| {
+                let err = ctx
+                    .submit(PluginCommand::ApplyBoxImpulse {
+                        id: BoxId::from_index(0),
+                        impulse: [4.0, 0.0, 0.0],
+                    })
+                    .unwrap_err();
+                assert_eq!(err, PluginError::CapabilityDenied(Capability::CommandBodies));
+                Ok(())
+            }),
+        )
+        .unwrap();
+    let mut sim_denied = Simulation::new(scenario.clone()).unwrap();
+    denied_host.start(&sim_denied).unwrap();
+    let report = denied_host.step(&mut sim_denied).unwrap();
+    assert!(report.outcomes.is_empty());
+    assert_eq!(denied_host.plugin(denied_id).unwrap().state, PluginState::Active);
+    assert_eq!(
+        sim_denied.box_state(BoxId::from_index(0)).unwrap().linear_velocity,
+        [0.0, 0.0, 0.0]
+    );
+
+    // With CommandBodies capability: impulse is applied on the step and changes velocity by J/m.
+    let l_ok = log();
+    let mut ok_host = PluginHost::new();
+    ok_host
+        .register(
+            Probe::new("wind.ok", &[Capability::CommandBodies], &l_ok).on(|ctx| {
+                ctx.submit(PluginCommand::ApplyBoxImpulse {
+                    id: BoxId::from_index(0),
+                    impulse: [4.0, 0.0, 0.0],
+                })
+            }),
+        )
+        .unwrap();
+    let mut sim_ok = Simulation::new(scenario).unwrap();
+    ok_host.start(&sim_ok).unwrap();
+    let report = ok_host.step(&mut sim_ok).unwrap();
+    assert_eq!(report.outcomes.len(), 1);
+    assert_eq!(report.outcomes[0].command.code(), "apply_box_impulse");
+    assert_eq!(report.outcomes[0].result, Ok(None));
+    let vx = sim_ok
+        .box_state(BoxId::from_index(0))
+        .unwrap()
+        .linear_velocity[0];
+    assert!((vx - 4.0).abs() < 1e-5, "expected vx=4.0, got {vx}");
+}

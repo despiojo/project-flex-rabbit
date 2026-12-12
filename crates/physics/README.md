@@ -27,6 +27,10 @@ bloquear cada eje mundial; al bloquear se anulan esas componentes de velocidad
 y al desbloquear no se recuperan. El suelo puede cambiar su material y sus
 semiextensiones, manteniendo la superficie en Y=0. La masa de cada caja se
 establece al crearla y no tiene setter en vivo. Los cambios vivos no alteran el escenario.
+`apply_box_impulse` valida finitud, módulo euclídeo máximo (`MAX_BOX_IMPULSE = 1.000 N·s`)
+y existencia de la caja, despierta las cajas dinámicas (dejando sin cambios las fijas o
+cinemáticas) y encola el impulso lineal para aplicarlo al inicio del siguiente paso fijo;
+`reset` descarta los impulsos pendientes.
 `reset` reconstruye todos los internals, restaura configuración y cajas
 iniciales, borra cajas añadidas posteriormente, acumulador, descartes, fallos
 y reloj y sincroniza poses; conserva el estado de pausa anterior. No hay cola de
