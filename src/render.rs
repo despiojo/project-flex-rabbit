@@ -21,6 +21,7 @@ pub struct PerspectiveCamera {
     pub eye: [f32; 3],
     pub target: [f32; 3],
     pub fov_y_radians: f32,
+    pub ortho_half_height: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2469,7 +2470,19 @@ fn view_proj_for(
 ) -> (Mat4, [f32; 3]) {
     if let Some(p) = perspective {
         let aspect = width.max(1) as f32 / height.max(1) as f32;
-        let projection = Mat4::perspective_rh(p.fov_y_radians, aspect, 0.1, 140.0);
+        let projection = if let Some(half_height) = p.ortho_half_height {
+            let half_width = half_height * aspect;
+            Mat4::orthographic_rh(
+                -half_width,
+                half_width,
+                -half_height,
+                half_height,
+                0.1,
+                140.0,
+            )
+        } else {
+            Mat4::perspective_rh(p.fov_y_radians, aspect, 0.1, 140.0)
+        };
         let view = Mat4::look_at_rh(
             Vec3::from_array(p.eye),
             Vec3::from_array(p.target),

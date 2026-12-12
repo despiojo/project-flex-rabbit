@@ -463,8 +463,9 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         ao = s.metal_ao.y;
         n = s.normal;
     } else if mat_id == 3u {
-        // BouncePad: aged hammered copper/brass + warm amber spring glow
-        let grain = fbm2(in.world_pos.xz * 12.0);
+        // BouncePad / kinetic wavemaker: hammered copper/brass locked to body space
+        let p_local = in.local_pos.xz * extents.xz;
+        let grain = fbm2(p_local * 12.0);
         albedo = mix(vec3<f32>(0.58, 0.30, 0.12), vec3<f32>(0.82, 0.46, 0.18), grain);
         metallic = 0.88;
         roughness = 0.26;
@@ -518,9 +519,10 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         let core_hi = min(in.color.rgb * 1.35 + vec3<f32>(0.18), vec3<f32>(1.4));
         emissive = mix(in.color.rgb * 0.88, core_hi, wave * wisp) * (in.params.x * beam);
     } else if mat_id == 8u {
-        // RuinStone backdrop masonry (cooler/mistier separation behind foreground)
+        // RuinStone backdrop masonry locked to object space so textures never swim
+        let p_obj = in.local_pos * extents;
         let s = stone_masonry_sample(
-            in.world_pos,
+            p_obj,
             in.local_pos,
             extents,
             base_n,
@@ -534,14 +536,14 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         ao = s.metal_ao.y;
         n = s.normal;
     } else if mat_id == 9u {
-        // RuinBrass backdrop pipes & collars
-        let grain = fbm2(in.world_pos.xy * 8.0);
+        // RuinBrass pipes, collars & swirling debris locked to object space
+        let grain = fbm2((in.local_pos.xy * extents.xy) * 8.0);
         albedo = mix(in.color.rgb * 0.34, in.color.rgb * 0.56, grain);
         metallic = 0.86;
         roughness = 0.32;
     } else if mat_id == 10u {
-        // Foliage moss & fern tufts
-        let leaf = fbm2(in.world_pos.xy * 11.0);
+        // Foliage moss & fern tufts locked to object space
+        let leaf = fbm2((in.local_pos.xy * extents.xy) * 11.0);
         albedo = mix(vec3<f32>(0.04, 0.14, 0.02), vec3<f32>(0.13, 0.30, 0.04), leaf);
         metallic = 0.0;
         roughness = 0.85;
@@ -603,8 +605,32 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         roughness = 0.08;
         ao = 1.0;
         emissive = vec3<f32>(0.16, 0.95, 0.52) * max(in.params.x, 0.5) * pulse;
+    } else if in.color.r > 0.70 {
+        // Elastic matte buoy (e.g., RubberBuoy) with object-locked subtle rubber texture
+        let grain = fbm2((in.local_pos.xy * extents.xy) * 14.0);
+        albedo = in.color.rgb * (0.48 + 0.18 * grain);
+        metallic = 0.02;
+        roughness = 0.55;
+        ao = 1.0;
+        n = base_n;
+    } else if in.color.r > 0.50 {
+        // Dynamic fragile terracotta masonry locked to body space so bricks tumble cleanly
+        let s = stone_masonry_sample(
+            in.local_pos * extents,
+            in.local_pos,
+            extents,
+            base_n,
+            in.color.rgb * 0.58,
+            false,
+            0.12,
+        );
+        albedo = s.albedo_rough.rgb;
+        roughness = s.albedo_rough.a;
+        metallic = s.metal_ao.x;
+        ao = s.metal_ao.y;
+        n = s.normal;
     } else {
-        // PlainStone (13): carved ashlar blocks with minimal moss accent
+        // PlainStone (13): static carved ashlar blocks
         let s = stone_masonry_sample(
             in.world_pos,
             in.local_pos,

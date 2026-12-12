@@ -509,15 +509,17 @@ fn show_debug_lines(show_muscles: bool, show_adhesion: bool) -> bool {
 fn camera_for(cam_x: f32, cam_y: f32, closeup: bool) -> PerspectiveCamera {
     if closeup {
         PerspectiveCamera {
-            eye: [cam_x - 0.45, (cam_y + 0.90).max(1.0), 7.6],
-            target: [cam_x + 0.10, cam_y + 0.05, 0.0],
+            eye: [cam_x, (cam_y + 0.55).max(1.0), 16.0],
+            target: [cam_x, (cam_y + 0.15).max(0.6), 0.0],
             fov_y_radians: 26.0_f32.to_radians(),
+            ortho_half_height: Some(2.0),
         }
     } else {
         PerspectiveCamera {
-            eye: [cam_x - 0.35, (cam_y + 1.55).max(1.8), 16.0],
-            target: [cam_x + 0.15, cam_y + 0.25, 0.0],
+            eye: [cam_x, (cam_y + 0.95).max(1.4), 16.0],
+            target: [cam_x, (cam_y + 0.35).max(0.8), 0.0],
             fov_y_radians: 24.0_f32.to_radians(),
+            ortho_half_height: Some(3.6),
         }
     }
 }
@@ -832,16 +834,17 @@ impl SoftPlayground {
             let focus_x = com[0];
             renderer.set_camera_focus_x(focus_x)?;
             let mut cam = camera_for(focus_x, com[1], shot.closeup);
-            cam.eye = [
-                com[0] + shot.eye_offset[0],
-                (com[1] + shot.eye_offset[1]).max(0.85),
-                shot.eye_offset[2],
-            ];
             cam.target = [
                 com[0] + shot.target_offset[0],
                 com[1] + shot.target_offset[1],
                 shot.target_offset[2],
             ];
+            cam.eye = [
+                cam.target[0],
+                (cam.target[1] + 0.55).max(1.1),
+                16.0,
+            ];
+            cam.ortho_half_height = Some((shot.eye_offset[2] * 0.42).clamp(1.9, 4.4));
             let (poses, floor, lines, lights) = build_scene_geometry(
                 &self.sim,
                 1.0,
