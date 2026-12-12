@@ -1,5 +1,6 @@
 //! A second scenario with a spherical shoulder and bounded 3D controllers.
 use crate::balance::{BalanceController, FOOT_HALF, FOOT_OFFSET};
+use crate::gait::{GaitController, GaitParams, whole_body_com};
 use crate::{BodyState, SEED, STEPS};
 use rapier3d::prelude::*;
 
@@ -92,6 +93,7 @@ pub struct SpatialExperiment {
     landing_enabled: bool,
     shoulder_gains: ShoulderGains,
     standing: Option<BalanceController>,
+    gait: Option<GaitController>,
     step: usize,
     first_foot_contact: Option<(usize, f32)>,
     landing_control_steps: usize,
@@ -263,6 +265,7 @@ impl SpatialExperiment {
             landing_enabled,
             shoulder_gains: ShoulderGains::BASELINE,
             standing: None,
+            gait: None,
             step: 0,
             first_foot_contact: None,
             landing_control_steps: 0,
@@ -319,6 +322,35 @@ impl SpatialExperiment {
         run
     }
 
+    /// Standing balance until `params.settle_steps`, then procedural walking.
+    pub(crate) fn with_gait(seed: u64, params: GaitParams) -> Self {
+        let mut run = Self::with_standing_balance(seed);
+        let ankles = run.standing_controller().ankles;
+        run.gait = Some(GaitController::new(params, ankles));
+        run
+    }
+
+    pub(crate) fn gait_controller(&self) -> &GaitController {
+        self.gait.as_ref().unwrap()
+    }
+
+    pub(crate) fn steps_taken(&self) -> usize {
+        self.step
+    }
+
+    /// Whole-body centre of mass and its velocity.
+    pub(crate) fn center_of_mass(&self) -> (Vec3, Vec3) {
+        whole_body_com(&self.world, &self.bodies)
+    }
+
+    fn foot_loads(&self) -> [bool; 2] {
+        self.feet.map(|foot| {
+            self.world
+                .contact_pair(self.ground, foot)
+                .is_some_and(|p| p.total_impulse_magnitude() > 0.01)
+        })
+    }
+
     pub fn apply_torso_impulse(&mut self, impulse: Vec3) -> Result<(), &'static str> {
         if self.failed || !impulse.is_finite() {
             return Err("cannot apply impulse to failed experiment or with non-finite input");
@@ -343,6 +375,10 @@ impl SpatialExperiment {
     }
 
     pub fn reset(&mut self) {
+        if let Some(gait) = &self.gait {
+            *self = Self::with_gait(self.seed, gait.params);
+            return;
+        }
         if self.standing.is_some() {
             *self = Self::with_standing_balance(self.seed);
             return;
@@ -435,7 +471,15 @@ impl SpatialExperiment {
             self.landing_control_steps += 1;
         }
         let supported = self.standing.is_some() && self.loaded_feet() > 0;
-        if let Some(controller) = &mut self.standing {
+        let loads = self.foot_loads();
+        let walking = self
+            .gait
+            .as_ref()
+            .is_some_and(|gait| self.step >= gait.params.settle_steps);
+        if walking {
+            let gait = self.gait.as_mut().unwrap();
+            torque = gait.apply(&mut self.world, &self.bodies, &self.leg_joints, loads);
+        } else if let Some(controller) = &mut self.standing {
             let actuation =
                 controller.apply(&mut self.world, self.bodies[0], &self.leg_joints, supported);
             torque = actuation.torque;
