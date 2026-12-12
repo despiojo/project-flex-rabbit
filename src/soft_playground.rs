@@ -37,6 +37,31 @@ enum Mode {
     Record(PathBuf),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CameraView {
+    Diorama25D,
+    Closeup25D,
+    Perspective3D,
+}
+
+impl CameraView {
+    fn next(self) -> Self {
+        match self {
+            Self::Diorama25D => Self::Closeup25D,
+            Self::Closeup25D => Self::Perspective3D,
+            Self::Perspective3D => Self::Diorama25D,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Diorama25D => "2.5D",
+            Self::Closeup25D => "2.5D cerca",
+            Self::Perspective3D => "3D",
+        }
+    }
+}
+
 pub fn run(campaign: bool) -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     let mode = parse_mode(&args)?;
@@ -59,7 +84,7 @@ pub fn run(campaign: bool) -> Result<(), Box<dyn std::error::Error>> {
         down: false,
         paused: false,
         show_debug: false,
-        closeup: false,
+        camera_view: CameraView::Diorama25D,
         cam_x: com[0],
         cam_y: com[1],
         last: Instant::now(),
@@ -506,21 +531,26 @@ fn show_debug_lines(show_muscles: bool, show_adhesion: bool) -> bool {
     show_muscles || show_adhesion
 }
 
-fn camera_for(cam_x: f32, cam_y: f32, closeup: bool) -> PerspectiveCamera {
-    if closeup {
-        PerspectiveCamera {
-            eye: [cam_x, (cam_y + 0.55).max(1.0), 16.0],
-            target: [cam_x, (cam_y + 0.15).max(0.6), 0.0],
-            fov_y_radians: 26.0_f32.to_radians(),
-            ortho_half_height: Some(2.0),
-        }
-    } else {
-        PerspectiveCamera {
-            eye: [cam_x, (cam_y + 0.95).max(1.4), 16.0],
-            target: [cam_x, (cam_y + 0.35).max(0.8), 0.0],
+fn camera_for(cam_x: f32, cam_y: f32, view: CameraView) -> PerspectiveCamera {
+    match view {
+        CameraView::Diorama25D => PerspectiveCamera {
+            eye: [cam_x - 1.6, (cam_y + 3.1).max(3.3), 14.0],
+            target: [cam_x, (cam_y + 0.35).max(0.75), 0.0],
             fov_y_radians: 24.0_f32.to_radians(),
-            ortho_half_height: Some(3.6),
-        }
+            ortho_half_height: Some(3.7),
+        },
+        CameraView::Closeup25D => PerspectiveCamera {
+            eye: [cam_x - 0.95, (cam_y + 1.85).max(2.0), 14.0],
+            target: [cam_x, (cam_y + 0.15).max(0.55), 0.0],
+            fov_y_radians: 26.0_f32.to_radians(),
+            ortho_half_height: Some(2.1),
+        },
+        CameraView::Perspective3D => PerspectiveCamera {
+            eye: [cam_x - 1.2, (cam_y + 2.8).max(3.0), 14.5],
+            target: [cam_x, (cam_y + 0.35).max(0.75), 0.0],
+            fov_y_radians: 25.0_f32.to_radians(),
+            ortho_half_height: None,
+        },
     }
 }
 
@@ -605,7 +635,7 @@ struct SoftPlayground {
     down: bool,
     paused: bool,
     show_debug: bool,
-    closeup: bool,
+    camera_view: CameraView,
     cam_x: f32,
     cam_y: f32,
     last: Instant,
@@ -833,16 +863,21 @@ impl SoftPlayground {
             let com = self.sim.com().to_array();
             let focus_x = com[0];
             renderer.set_camera_focus_x(focus_x)?;
-            let mut cam = camera_for(focus_x, com[1], shot.closeup);
+            let view = if shot.closeup {
+                CameraView::Closeup25D
+            } else {
+                CameraView::Diorama25D
+            };
+            let mut cam = camera_for(focus_x, com[1], view);
             cam.target = [
                 com[0] + shot.target_offset[0],
                 com[1] + shot.target_offset[1],
                 shot.target_offset[2],
             ];
             cam.eye = [
-                cam.target[0],
-                (cam.target[1] + 0.55).max(1.1),
-                16.0,
+                cam.target[0] - 1.6,
+                (cam.target[1] + 2.75).max(2.9),
+                14.0,
             ];
             cam.ortho_half_height = Some((shot.eye_offset[2] * 0.42).clamp(1.9, 4.4));
             let (poses, floor, lines, lights) = build_scene_geometry(
@@ -904,7 +939,7 @@ impl SoftPlayground {
             let com = self.sim.com().to_array();
             self.cam_x = com[0];
             self.cam_y = com[1];
-            let cam = camera_for(self.cam_x, self.cam_y, false);
+            let cam = camera_for(self.cam_x, self.cam_y, CameraView::Diorama25D);
             let (poses, floor, lines, lights) =
                 build_scene_geometry(&self.sim, 1.0, self.input, false, false);
             let visuals = RenderVisuals {
@@ -973,7 +1008,7 @@ impl SoftPlayground {
             (self.accumulator / f64::from(STEP_DT)) as f32
         };
         let t = self.sim.telemetry();
-        let cam = camera_for(self.cam_x, self.cam_y, self.closeup);
+        let cam = camera_for(self.cam_x, self.cam_y, self.camera_view);
         let (poses, floor, lines, lights) = build_scene_geometry(
             &self.sim,
             alpha,
@@ -1026,8 +1061,9 @@ impl SoftPlayground {
                 String::new()
             };
             window.set_title(&format!(
-                "{}Softbody XPBD 3D | x={:.2} y={:.2} | enlaces={} puente_roto={} | {:.0} us/sub{}",
+                "{}Softbody XPBD 3D [{}] | x={:.2} y={:.2} | enlaces={} puente_roto={} | {:.0} us/sub{}",
                 stage_tag,
+                self.camera_view.label(),
                 t.com[0],
                 t.com[1],
                 t.bond_count,
@@ -1113,7 +1149,7 @@ impl ApplicationHandler<AppEvent> for SoftPlayground {
                     PhysicalKey::Code(KeyCode::KeyX | KeyCode::KeyF) => self.input.inflate = down,
                     PhysicalKey::Code(KeyCode::KeyB) if down => self.show_debug = !self.show_debug,
                     PhysicalKey::Code(KeyCode::KeyQ | KeyCode::KeyV) if down => {
-                        self.closeup = !self.closeup;
+                        self.camera_view = self.camera_view.next();
                     }
                     PhysicalKey::Code(KeyCode::KeyP) if down => self.paused = !self.paused,
                     PhysicalKey::Code(KeyCode::Digit1) if down && self.campaign => {
