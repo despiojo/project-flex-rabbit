@@ -2,7 +2,8 @@
 
 Experimento y núcleo de simulación de cuerpo blando volumétrico 3D acoplado de
 forma bidireccional con cuerpos rígidos y articulaciones **Rapier 3D** en un
-circuito de cinco zonas (`--soft-playground`).
+circuito de ocho zonas (`--soft-playground`) y una campaña guiada en tres fases
+(`--soft-campaign`).
 
 No existe caja rígida oculta ni intercambio de *colliders*: la criatura está
 definida por una membrana cerrada de **42 nodos** y **80 triángulos** (esfera
@@ -25,25 +26,28 @@ peristálticas de locomoción y enlaces adhesivos rompibles (`sticky`).
 
 ```powershell
 cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground
-cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground --capture-dir F:\Temp\Gemini\soft_playground
-cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground --record docs/album/2026-12-12-softbody-xpbd-playground.png
+cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-campaign
+cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground --capture-dir F:\Temp\Gemini\soft_playground_v3
+cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground --record docs/album/2026-12-12-softbody-v3-campaign-vortex-bridge.png
 ```
 
 | Tecla | Acción |
 |-------|--------|
 | `A` / `D` o `←` / `→` | Rodar (torque superficial) y onda peristáltica inferior |
-| `W` / `S` o `↑` / `↓` | Impulso vertical al trepar con `sticky` activo |
+| `W` / `S` o `↑` / `↓` | Impulso vertical al trepar con `sticky` activo o nadar |
 | `Espacio` | Mantener para contraer músculos y soltar para saltar (impulso Newton 3ª ley a cajas dinámicas) |
 | `E` o `Shift` | Mantener para activar enlaces adhesivos en paredes, techo y péndulo |
-| `C` o `Ctrl` | Ablandar presión (`soften`) para aplastarse y pasar por el túnel de `0,48 m` |
-| `X` o `F` | Inflar (`inflate`) con mayor presión y masa efectiva para balancín y cajas |
+| `C` o `Ctrl` | Ablandar presión (`soften`) para túnel de `0,48 m`, buceo bajo compuerta y deriva en el vórtice |
+| `X` o `F` | Inflar (`inflate`) con mayor presión y masa efectiva para balancín, muro de ladrillos y rasgado del puente |
+| `1` / `2` / `3` (`--soft-campaign`) | Saltar directamente a cualquiera de las tres fases de campaña |
+| `Enter` (`--soft-campaign`) | Avanzar a la siguiente fase al alcanzar la meta dorada |
 | `B` | Mostrar / ocultar fibras musculares y enlaces de adhesión |
 | `Q` o `V` | Alternar entre vista perspectiva 3/4 general y primer plano |
 | `P` / `R` / `Esc` | Pausa / Reinicio determinista / Salir |
 
 ## Resultados medidos y límites
 
-Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 7/7 correctas):
+Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 10/10 correctas):
 
 - **Conservación de volumen y abombamiento 3D**: tras caída libre desde
   `[-2,0, 2,6, 0,0]` durante 300 pasos, `volume_ratio` permanece en `[0,80, 1,20]`
@@ -70,6 +74,21 @@ Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest
   `07_water_basin_dive`: `vol = 0,171`, `z_span = 0,687`).
 - **Determinismo**: dos ejecuciones de 120 pasos tras `reset()` producen nodos y
   cuerpos bit a bit idénticos.
+- **Émbolo de olas cinemático y flotabilidad de tres densidades (Zona 6b)**: el
+  émbolo `Wavemaker` oscila `> 0,45 m` acoplado con olas superficiales y separa
+  verticalmente tres cuerpos dinámicos en el estanque (`WoodFloat.y > RubberBuoy.y`
+  y `RubberBuoy.y > IronAnchor.y + 0,35 m`).
+- **Puente colgante rasgable de 6 tablones (Zona 7, `x = 56,85..65,89 m`)**:
+  doble fila de `SpringJoint` (`stiffness = 2.200`, `damping = 22`, umbral de
+  rotura `55 N`); soporta `0` roturas tras 120 pasos en reposo y rompe `>= 1`
+  cables (`4` medidos en la captura `09_tearable_bridge`) dejando caer un
+  tablón bajo `y < 0,8 m` al impactar con `inflate = true`.
+- **Vórtice eólico procedural, compañero autónomo y campaña en 3 fases (Zona 8)**:
+  en Fase 3 (`load_stage(2)`), el vórtice en `[71,8, 3,35, 0,0]` (`r = 4,4 m`)
+  actúa sobre `>= 10` nodos suavizados y escombros `VortexDebris`; la segunda
+  criatura autónoma de 42 nodos (`companion_render_mesh`, renderizado multi-blob)
+  se mantiene finita sobre la plataforma generando su malla de `3.840` vértices,
+  y entrar en `goal_bounds()` activa `stage_won()`.
 
 **Límites conocidos**:
 
