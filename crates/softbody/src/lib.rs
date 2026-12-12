@@ -24,6 +24,12 @@ pub const NODE_COUNT: usize = 42;
 pub const NODE_MASS: f32 = TOTAL_MASS / NODE_COUNT as f32;
 pub const NODE_INV_MASS: f32 = 1.0 / NODE_MASS;
 pub const START_CENTER: [f32; 3] = [-2.0, 2.6, 0.0];
+pub const STAGE_COUNT: usize = 3;
+pub const VORTEX_CENTER: [f32; 3] = [71.8, 3.35, 0.0];
+pub const VORTEX_RADIUS: f32 = 4.4;
+pub const WAVEMAKER_BASE_X: f32 = 48.32;
+pub const WAVEMAKER_AMPLITUDE: f32 = 0.34;
+pub const COMPANION_SPAWN: [f32; 3] = [75.4, 2.35, 0.25];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CreatureInput {
@@ -48,6 +54,47 @@ pub enum BodyKind {
     Pendulum,
     Gate,
     FragileBrick,
+    BridgePlank,
+    WoodFloat,
+    RubberBuoy,
+    IronAnchor,
+    Wavemaker,
+    VortexDebris,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageInfo {
+    pub index: usize,
+    pub title: &'static str,
+    pub spawn: [f32; 3],
+    pub goal_center: [f32; 3],
+    pub goal_half_extents: [f32; 3],
+}
+
+pub fn stage_catalog() -> [StageInfo; STAGE_COUNT] {
+    [
+        StageInfo {
+            index: 0,
+            title: "I. Acrobacia y muro",
+            spawn: START_CENTER,
+            goal_center: [39.8, 3.65, 0.0],
+            goal_half_extents: [0.85, 0.85, 0.85],
+        },
+        StageInfo {
+            index: 1,
+            title: "II. Estanque de olas y puente",
+            spawn: [49.4, 2.25, 0.0],
+            goal_center: [66.85, 2.45, 0.0],
+            goal_half_extents: [0.85, 0.85, 0.85],
+        },
+        StageInfo {
+            index: 2,
+            title: "III. Vórtice eólico y gemelo",
+            spawn: [67.3, 2.45, 0.0],
+            goal_center: [78.4, 2.45, 0.0],
+            goal_half_extents: [0.95, 0.95, 0.95],
+        },
+    ]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,11 +156,31 @@ pub struct Telemetry {
     pub gate_angle: f32,
     pub broken_brick_bonds: usize,
     pub submerged_nodes: usize,
+    pub broken_bridge_links: usize,
+    pub wavemaker_x: f32,
+    pub vortex_active_nodes: usize,
+    pub companion_com: [f32; 3],
 }
 
 #[derive(Clone, Copy)]
 struct BrickBond {
     joint: Option<ImpulseJointHandle>,
+}
+
+#[derive(Clone, Copy)]
+struct BridgeLink {
+    joint: Option<ImpulseJointHandle>,
+    body_a: RigidBodyHandle,
+    body_b: RigidBodyHandle,
+    anchor_a: Vector,
+    anchor_b: Vector,
+}
+
+#[derive(Clone, Copy)]
+struct BuoyancyBody {
+    handle: RigidBodyHandle,
+    half_y: f32,
+    rel_buoyancy: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -150,6 +217,91 @@ struct LoopStencil {
     triangles: Vec<[usize; 3]>,
 }
 
+struct SoftBodyTopology {
+    triangles: Vec<[usize; 3]>,
+    edges: Vec<EdgeConstraint>,
+    bend_edges: Vec<EdgeConstraint>,
+    muscles: Vec<MuscleFiber>,
+    rest_volume: f32,
+    loop_stencil: LoopStencil,
+}
+
+struct SoftBodyState {
+    pos: Vec<Vector>,
+    prev_step_pos: Vec<Vector>,
+    vel: Vec<Vector>,
+    bonds: Vec<Option<AdhesionBond>>,
+    last_look_x: f32,
+    wave_phase: f32,
+    jump_charge: f32,
+    was_charging: bool,
+    spring_snap_timer: f32,
+    prev_contacts: Vec<(ColliderHandle, Vector)>,
+    prev_ground_contacts: usize,
+    current_volume_ratio: f32,
+    submerged_nodes: usize,
+    vortex_nodes: usize,
+}
+
+impl SoftBodyState {
+    fn from_nodes(base_nodes: &[Vector], spawn: [f32; 3]) -> Self {
+        let start = Vector::from_array(spawn);
+        let pos: Vec<Vector> = base_nodes.iter().map(|&p| start + p).collect();
+        let prev_step_pos = pos.clone();
+        let vel = vec![Vector::ZERO; pos.len()];
+        let bonds = vec![None; pos.len()];
+        Self {
+            pos,
+            prev_step_pos,
+            vel,
+            bonds,
+            last_look_x: 1.0,
+            wave_phase: 0.0,
+            jump_charge: 0.0,
+            was_charging: false,
+            spring_snap_timer: 0.0,
+            prev_contacts: Vec::new(),
+            prev_ground_contacts: 0,
+            current_volume_ratio: 1.0,
+            submerged_nodes: 0,
+            vortex_nodes: 0,
+        }
+    }
+
+    fn com(&self) -> Vector {
+        self.pos.iter().copied().sum::<Vector>() / self.pos.len() as f32
+    }
+
+    fn com_vel(&self) -> Vector {
+        self.vel.iter().copied().sum::<Vector>() / self.vel.len() as f32
+    }
+
+    fn place_at(&mut self, center: [f32; 3]) {
+        let shift = Vector::from_array(center) - self.com();
+        for p in &mut self.pos {
+            *p += shift;
+        }
+        for p in &mut self.prev_step_pos {
+            *p += shift;
+        }
+        self.vel.fill(Vector::ZERO);
+        self.bonds.fill(None);
+        self.prev_contacts.clear();
+        self.prev_ground_contacts = 0;
+        self.jump_charge = 0.0;
+        self.was_charging = false;
+    }
+}
+
+struct WorldFields {
+    floor_collider: ColliderHandle,
+    water_center: [f32; 3],
+    water_half_extents: [f32; 3],
+    sim_time: f32,
+    vortex_center: Vector,
+    vortex_radius: f32,
+}
+
 pub struct SoftPlaygroundWorld {
     world: PhysicsWorld,
     floor_collider: ColliderHandle,
@@ -161,38 +313,28 @@ pub struct SoftPlaygroundWorld {
     pivot_anchors: Vec<(RigidBodyHandle, Vector)>,
     goal_center: [f32; 3],
     goal_half_extents: [f32; 3],
+    current_stage: usize,
     brick_bodies: Vec<RigidBodyHandle>,
     brick_bonds: Vec<BrickBond>,
     broken_brick_bonds: usize,
+    bridge_links: Vec<BridgeLink>,
+    broken_bridge_links: usize,
+    wavemaker_body: RigidBodyHandle,
+    buoyancy_bodies: Vec<BuoyancyBody>,
+    vortex_debris_bodies: Vec<RigidBodyHandle>,
     water_center: [f32; 3],
     water_half_extents: [f32; 3],
-    submerged_nodes: usize,
 
-    // Soft-body state (42 surface nodes)
-    pos: Vec<Vector>,
-    prev_step_pos: Vec<Vector>,
-    vel: Vec<Vector>,
-    triangles: Vec<[usize; 3]>,
-    edges: Vec<EdgeConstraint>,
-    bend_edges: Vec<EdgeConstraint>,
-    muscles: Vec<MuscleFiber>,
-    rest_volume: f32,
-    bonds: Vec<Option<AdhesionBond>>,
-    loop_stencil: LoopStencil,
+    // Shared 42-node topology + player & autonomous companion XPBD creatures
+    topology: SoftBodyTopology,
+    player: SoftBodyState,
+    companion: SoftBodyState,
 
     // Previous rigid body poses for smooth 60 Hz frame interpolation
     prev_body_poses: Vec<([f32; 3], [f32; 4])>,
 
     // Runtime & telemetry state
     input: CreatureInput,
-    last_look_x: f32,
-    wave_phase: f32,
-    jump_charge: f32,
-    was_charging: bool,
-    spring_snap_timer: f32,
-    prev_contacts: Vec<(ColliderHandle, Vector)>,
-    prev_ground_contacts: usize,
-    current_volume_ratio: f32,
     steps: u64,
     last_substep_us: f64,
     fault: Option<String>,
@@ -242,9 +384,9 @@ impl SoftPlaygroundWorld {
             (body, collider)
         }
 
-        // Main floor across all 6 zones (-8.0..60.0 m, top at y=0.0)
+        // Main floor across Zones 1..6b (-8.0..56.85 m, top at y=0.0; Zone 7 chasm opens past x=56.85)
         let (_floor_b, floor_collider) =
-            add_fixed(&mut world, &mut tracked_bodies, [26.0, -0.5, 0.0], [34.0, 0.5, 2.2], 0.0, 0.85, BodyKind::Floor);
+            add_fixed(&mut world, &mut tracked_bodies, [24.425, -0.5, 0.0], [32.425, 0.5, 2.2], 0.0, 0.85, BodyKind::Floor);
 
         // Zone 1: Landing bump + approach ramps
         add_fixed(&mut world, &mut tracked_bodies, [1.5, 0.14, 0.0], [0.65, 0.14, 1.4], 0.0, 0.85, BodyKind::Stone);
@@ -463,10 +605,148 @@ impl SoftPlaygroundWorld {
             }
         }
 
-        // Zone 6b: Interactive buoyant water basin (x=48.0..56.0, surface y=1.55) with underwater weir
+        // Zone 6b: Interactive buoyant water basin (x=48.0..56.0, surface y=1.55) with underwater weir,
+        // kinematic wavemaker paddle, and 3 multi-density buoyant rigid bodies
         add_fixed(&mut world, &mut tracked_bodies, [47.6, 0.80, 0.0], [0.45, 0.80, 1.4], 0.0, 0.85, BodyKind::Stone);
         add_fixed(&mut world, &mut tracked_bodies, [56.4, 0.80, 0.0], [0.45, 0.80, 1.4], 0.0, 0.85, BodyKind::Stone);
         add_fixed(&mut world, &mut tracked_bodies, [52.0, 1.60, 0.0], [0.50, 0.72, 1.4], 0.0, 0.65, BodyKind::MossStone);
+
+        let (wavemaker_body, _) = world.insert(
+            RigidBodyBuilder::kinematic_position_based()
+                .translation(Vector::new(WAVEMAKER_BASE_X, 0.80, 0.0)),
+            ColliderBuilder::cuboid(0.18, 0.78, 1.24)
+                .friction(0.55)
+                .restitution(0.05),
+        );
+        tracked_bodies.push(TrackedBody {
+            handle: wavemaker_body,
+            half_extents: [0.18, 0.78, 1.24],
+            kind: BodyKind::Wavemaker,
+        });
+
+        let mut buoyancy_bodies = Vec::with_capacity(3);
+        let float_specs = [
+            ([50.65_f32, 1.38, -0.55], [0.24_f32, 0.14, 0.40], 0.55_f32, 2.35_f32, BodyKind::WoodFloat),
+            ([53.45, 1.12, 0.48], [0.22, 0.18, 0.38], 1.10, 1.05, BodyKind::RubberBuoy),
+            ([54.85, 1.20, -0.45], [0.20, 0.15, 0.36], 3.20, 0.32, BodyKind::IronAnchor),
+        ];
+        for (pos, half, mass, rel_buoyancy, kind) in float_specs {
+            let (bh, _) = world.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(Vector::from_array(pos))
+                    .locked_axes(
+                        LockedAxes::TRANSLATION_LOCKED_Z
+                            | LockedAxes::ROTATION_LOCKED_X
+                            | LockedAxes::ROTATION_LOCKED_Y,
+                    )
+                    .linear_damping(0.25)
+                    .angular_damping(0.45)
+                    .can_sleep(false),
+                ColliderBuilder::cuboid(half[0], half[1], half[2])
+                    .mass(mass)
+                    .friction(0.6)
+                    .restitution(0.08),
+            );
+            tracked_bodies.push(TrackedBody {
+                handle: bh,
+                half_extents: half,
+                kind,
+            });
+            buoyancy_bodies.push(BuoyancyBody {
+                handle: bh,
+                half_y: half[1],
+                rel_buoyancy,
+            });
+        }
+
+        // Zone 7: Tearable 6-plank dual-cable SpringJoint suspension bridge (x=56.85..65.89) over chasm
+        let bridge_left_x = 56.85_f32;
+        let bridge_right_x = 65.89_f32;
+        let (bridge_left, _) =
+            add_fixed(&mut world, &mut tracked_bodies, [bridge_left_x, 1.50, 0.0], [0.16, 0.14, 1.40], 0.0, 0.8, BodyKind::Brass);
+        let (bridge_right, _) =
+            add_fixed(&mut world, &mut tracked_bodies, [bridge_right_x, 1.50, 0.0], [0.16, 0.14, 1.40], 0.0, 0.8, BodyKind::Brass);
+        let mut planks = Vec::with_capacity(6);
+        for i in 0..6_usize {
+            let cx = 57.77 + i as f32 * 1.44;
+            let (pb, _) = world.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(Vector::new(cx, 1.50, 0.0))
+                    .locked_axes(
+                        LockedAxes::TRANSLATION_LOCKED_Z
+                            | LockedAxes::ROTATION_LOCKED_X
+                            | LockedAxes::ROTATION_LOCKED_Y,
+                    )
+                    .linear_damping(0.8)
+                    .angular_damping(1.6)
+                    .can_sleep(false),
+                ColliderBuilder::cuboid(0.68, 0.11, 1.28)
+                    .mass(0.85)
+                    .friction(0.85)
+                    .restitution(0.05),
+            );
+            tracked_bodies.push(TrackedBody {
+                handle: pb,
+                half_extents: [0.68, 0.11, 1.28],
+                kind: BodyKind::BridgePlank,
+            });
+            planks.push(pb);
+        }
+        let mut bridge_links = Vec::with_capacity(14);
+        let mut add_bridge_pair = |a: RigidBodyHandle, b: RigidBodyHandle, ax: f32, bx: f32| {
+            for z in [-1.12_f32, 1.12] {
+                let la = Vector::new(ax, 0.0, z);
+                let lb = Vector::new(bx, 0.0, z);
+                let j = SpringJointBuilder::new(0.08, 2200.0, 22.0)
+                    .local_anchor1(la)
+                    .local_anchor2(lb)
+                    .contacts_enabled(false);
+                bridge_links.push(BridgeLink {
+                    joint: Some(world.insert_impulse_joint(a, b, j)),
+                    body_a: a,
+                    body_b: b,
+                    anchor_a: la,
+                    anchor_b: lb,
+                });
+            }
+        };
+        add_bridge_pair(bridge_left, planks[0], 0.16, -0.68);
+        for k in 0..5 {
+            add_bridge_pair(planks[k], planks[k + 1], 0.68, -0.68);
+        }
+        add_bridge_pair(planks[5], bridge_right, 0.68, -0.16);
+
+        // Zone 8: Wind vortex deck (x=66.05..80.51, y_top=1.50), swirling debris & companion shrine
+        let z8_start_x = 66.05_f32;
+        let z8_end_x = 80.51_f32;
+        let z8_half_x = (z8_end_x - z8_start_x) * 0.5;
+        let z8_center_x = z8_start_x + z8_half_x;
+        add_fixed(&mut world, &mut tracked_bodies, [z8_center_x, 0.75, 0.0], [z8_half_x, 0.75, 2.2], 0.0, 0.85, BodyKind::Stone);
+        add_fixed(&mut world, &mut tracked_bodies, [80.20, 2.50, 0.0], [0.40, 1.20, 2.0], 0.0, 0.85, BodyKind::MossStone);
+        let mut vortex_debris_bodies = Vec::with_capacity(3);
+        for dpos in [
+            [70.4_f32, 2.25, -0.55],
+            [72.0, 2.75, 0.60],
+            [73.1, 2.15, -0.35],
+        ] {
+            let (db, _) = world.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(Vector::from_array(dpos))
+                    .linear_damping(0.35)
+                    .angular_damping(0.35)
+                    .can_sleep(false),
+                ColliderBuilder::cuboid(0.22, 0.22, 0.22)
+                    .mass(0.42)
+                    .friction(0.6)
+                    .restitution(0.15),
+            );
+            tracked_bodies.push(TrackedBody {
+                handle: db,
+                half_extents: [0.22, 0.22, 0.22],
+                kind: BodyKind::VortexDebris,
+            });
+            vortex_debris_bodies.push(db);
+        }
 
         let IcosphereTopology {
             nodes: base_nodes,
@@ -479,11 +759,9 @@ impl SoftPlaygroundWorld {
         let rest_volume = signed_volume(&base_nodes, &triangles);
         assert!(rest_volume > 0.0, "rest volume must be positive");
 
-        let start = Vector::from_array(START_CENTER);
-        let pos: Vec<Vector> = base_nodes.into_iter().map(|p| start + p).collect();
-        let prev_step_pos = pos.clone();
-        let vel = vec![Vector::ZERO; pos.len()];
-        let bonds = vec![None; pos.len()];
+        let player = SoftBodyState::from_nodes(&base_nodes, START_CENTER);
+        let companion = SoftBodyState::from_nodes(&base_nodes, COMPANION_SPAWN);
+        let stage0 = stage_catalog()[0];
 
         let mut sim = Self {
             world,
@@ -494,34 +772,31 @@ impl SoftPlaygroundWorld {
             pendulum_body,
             gate_body,
             pivot_anchors,
-            goal_center: [39.8, 3.65, 0.0],
-            goal_half_extents: [0.85, 0.85, 0.85],
+            goal_center: stage0.goal_center,
+            goal_half_extents: stage0.goal_half_extents,
+            current_stage: 0,
             brick_bodies,
             brick_bonds,
             broken_brick_bonds: 0,
+            bridge_links,
+            broken_bridge_links: 0,
+            wavemaker_body,
+            buoyancy_bodies,
+            vortex_debris_bodies,
             water_center: [52.0, 0.775, 0.0],
             water_half_extents: [4.0, 0.775, 1.38],
-            submerged_nodes: 0,
-            pos,
-            prev_step_pos,
-            vel,
-            triangles,
-            edges,
-            bend_edges,
-            muscles,
-            rest_volume,
-            bonds,
-            loop_stencil,
+            topology: SoftBodyTopology {
+                triangles,
+                edges,
+                bend_edges,
+                muscles,
+                rest_volume,
+                loop_stencil,
+            },
+            player,
+            companion,
             prev_body_poses: Vec::new(),
             input: CreatureInput::default(),
-            last_look_x: 1.0,
-            wave_phase: 0.0,
-            jump_charge: 0.0,
-            was_charging: false,
-            spring_snap_timer: 0.0,
-            prev_contacts: Vec::new(),
-            prev_ground_contacts: 0,
-            current_volume_ratio: 1.0,
             steps: 0,
             last_substep_us: 0.0,
             fault: None,
@@ -531,31 +806,52 @@ impl SoftPlaygroundWorld {
     }
 
     pub fn reset(&mut self) {
+        let stage = self.current_stage;
         *self = Self::new();
+        if stage != 0 {
+            self.load_stage(stage);
+        }
+    }
+
+    pub fn load_stage(&mut self, stage: usize) {
+        let catalog = stage_catalog();
+        let idx = stage.min(STAGE_COUNT - 1);
+        *self = Self::new();
+        let info = catalog[idx];
+        self.current_stage = idx;
+        self.goal_center = info.goal_center;
+        self.goal_half_extents = info.goal_half_extents;
+        self.player.place_at(info.spawn);
+    }
+
+    pub fn current_stage(&self) -> usize {
+        self.current_stage
+    }
+
+    pub fn stage_info(&self) -> StageInfo {
+        stage_catalog()[self.current_stage]
+    }
+
+    pub fn stage_won(&self) -> bool {
+        if self.steps < 5 {
+            return false;
+        }
+        let com = self.player.com();
+        let margin = REST_RADIUS * 0.65;
+        (com.x - self.goal_center[0]).abs() <= self.goal_half_extents[0] + margin
+            && (com.y - self.goal_center[1]).abs() <= self.goal_half_extents[1] + margin
+            && (com.z - self.goal_center[2]).abs() <= self.goal_half_extents[2] + margin
     }
 
     /// Relocates the creature center without modifying world contraptions (handy for focused tests).
     pub fn place_creature(&mut self, center: [f32; 3]) {
-        let com = self.com();
-        let shift = Vector::from_array(center) - com;
-        for p in &mut self.pos {
-            *p += shift;
-        }
-        for p in &mut self.prev_step_pos {
-            *p += shift;
-        }
-        self.vel.fill(Vector::ZERO);
-        self.bonds.fill(None);
-        self.prev_contacts.clear();
-        self.prev_ground_contacts = 0;
-        self.jump_charge = 0.0;
-        self.was_charging = false;
+        self.player.place_at(center);
     }
 
     pub fn set_input(&mut self, input: CreatureInput) {
         self.input = input;
         if input.move_x.abs() > 0.1 {
-            self.last_look_x = input.move_x.signum();
+            self.player.last_look_x = input.move_x.signum();
         }
     }
 
@@ -563,7 +859,10 @@ impl SoftPlaygroundWorld {
         if let Some(err) = &self.fault {
             return Err(err.clone());
         }
-        self.prev_step_pos.copy_from_slice(&self.pos);
+        self.player.prev_step_pos.copy_from_slice(&self.player.pos);
+        self.companion
+            .prev_step_pos
+            .copy_from_slice(&self.companion.pos);
         self.snapshot_prev_bodies();
 
         for _ in 0..SUBSTEPS {
@@ -581,15 +880,55 @@ impl SoftPlaygroundWorld {
     }
 
     pub fn com(&self) -> Vector {
-        self.pos.iter().copied().sum::<Vector>() / self.pos.len() as f32
+        self.player.com()
     }
 
     pub fn com_vel(&self) -> Vector {
-        self.vel.iter().copied().sum::<Vector>() / self.vel.len() as f32
+        self.player.com_vel()
+    }
+
+    pub fn companion_com(&self) -> [f32; 3] {
+        self.companion.com().to_array()
     }
 
     pub fn node_positions(&self) -> Vec<[f32; 3]> {
-        self.pos.iter().map(|p| p.to_array()).collect()
+        self.player.pos.iter().map(|p| p.to_array()).collect()
+    }
+
+    pub fn wavemaker_x(&self) -> f32 {
+        self.world.bodies[self.wavemaker_body]
+            .position()
+            .translation
+            .x
+    }
+
+    pub fn vortex_info(&self) -> ([f32; 3], f32, usize) {
+        (VORTEX_CENTER, VORTEX_RADIUS, self.player.vortex_nodes)
+    }
+
+    pub fn bridge_joint_lines(&self, alpha: f32) -> Vec<DebugSegment> {
+        let _ = alpha;
+        self.bridge_links
+            .iter()
+            .filter_map(|link| {
+                link.joint?;
+                let pa = self
+                    .world
+                    .bodies[link.body_a]
+                    .position()
+                    .transform_point(link.anchor_a);
+                let pb = self
+                    .world
+                    .bodies[link.body_b]
+                    .position()
+                    .transform_point(link.anchor_b);
+                Some(DebugSegment {
+                    start: pa.to_array(),
+                    end: pb.to_array(),
+                    color: [0.95, 0.72, 0.25, 0.95],
+                })
+            })
+            .collect()
     }
 
     pub fn goal_bounds(&self) -> ([f32; 3], [f32; 3]) {
@@ -649,34 +988,47 @@ impl SoftPlaygroundWorld {
             .collect()
     }
 
-    pub fn render_mesh(&self, alpha: f32) -> Vec<SoftMeshVertex> {
+    fn render_mesh_for(&self, state: &SoftBodyState, alpha: f32) -> Vec<SoftMeshVertex> {
         let a = alpha.clamp(0.0, 1.0);
-        let interp: Vec<Vector> = self
+        let interp: Vec<Vector> = state
             .prev_step_pos
             .iter()
-            .zip(&self.pos)
+            .zip(&state.pos)
             .map(|(&p0, &p1)| p0.lerp(p1, a))
             .collect();
         self.build_subdivided_mesh(&interp)
     }
 
-    pub fn eye_poses(&self, alpha: f32) -> [EyePose; 2] {
+    pub fn render_mesh(&self, alpha: f32) -> Vec<SoftMeshVertex> {
+        self.render_mesh_for(&self.player, alpha)
+    }
+
+    pub fn companion_render_mesh(&self, alpha: f32) -> Vec<SoftMeshVertex> {
+        self.render_mesh_for(&self.companion, alpha)
+    }
+
+    fn eye_poses_for(
+        &self,
+        state: &SoftBodyState,
+        input: CreatureInput,
+        alpha: f32,
+    ) -> [EyePose; 2] {
         let a = alpha.clamp(0.0, 1.0);
-        let interp: Vec<Vector> = self
+        let interp: Vec<Vector> = state
             .prev_step_pos
             .iter()
-            .zip(&self.pos)
+            .zip(&state.pos)
             .map(|(&p0, &p1)| p0.lerp(p1, a))
             .collect();
         let com = interp.iter().copied().sum::<Vector>() / interp.len() as f32;
-        let v = self.com_vel();
+        let v = state.com_vel();
         let mesh = self.build_subdivided_mesh(&interp);
         let up = Vector::new((v.x * 0.03).clamp(-0.22, 0.22), 1.0, 0.0).normalize();
         let right = up.cross(Vector::Z).normalize();
-        let gaze_shift = self.last_look_x * 0.26;
-        let eye_r = if self.input.soften {
+        let gaze_shift = state.last_look_x * 0.26;
+        let eye_r = if input.soften {
             0.072
-        } else if self.input.inflate {
+        } else if input.inflate {
             0.105
         } else {
             0.090
@@ -700,7 +1052,7 @@ impl SoftPlaygroundWorld {
                 }
             }
             let sclera = best_hit + best_n * (eye_r * 0.32);
-            let look_dir = (Vector::Z * 0.88 + up * 0.14 + right * (self.last_look_x * 0.32)).normalize();
+            let look_dir = (Vector::Z * 0.88 + up * 0.14 + right * (state.last_look_x * 0.32)).normalize();
             let pupil = sclera + look_dir * (eye_r * 0.62);
             EyePose {
                 sclera_pos: sclera.to_array(),
@@ -711,13 +1063,22 @@ impl SoftPlaygroundWorld {
         [cast_eye(-1.0), cast_eye(1.0)]
     }
 
+    pub fn eye_poses(&self, alpha: f32) -> [EyePose; 2] {
+        self.eye_poses_for(&self.player, self.input, alpha)
+    }
+
+    pub fn companion_eye_poses(&self, alpha: f32) -> [EyePose; 2] {
+        self.eye_poses_for(&self.companion, CreatureInput::default(), alpha)
+    }
+
     pub fn muscle_lines(&self, alpha: f32) -> Vec<DebugSegment> {
         let a = alpha.clamp(0.0, 1.0);
-        self.muscles
+        self.topology
+            .muscles
             .iter()
             .map(|m| {
-                let pa = self.prev_step_pos[m.a].lerp(self.pos[m.a], a);
-                let pb = self.prev_step_pos[m.b].lerp(self.pos[m.b], a);
+                let pa = self.player.prev_step_pos[m.a].lerp(self.player.pos[m.a], a);
+                let pb = self.player.prev_step_pos[m.b].lerp(self.player.pos[m.b], a);
                 let ratio = pa.distance(pb) / m.rest_len.max(1e-4);
                 let color = if ratio < 0.82 {
                     [1.0, 0.35, 0.18, 0.95]
@@ -738,11 +1099,11 @@ impl SoftPlaygroundWorld {
     pub fn adhesion_tendrils(&self, alpha: f32) -> Vec<TendrilAnchor> {
         let a = alpha.clamp(0.0, 1.0);
         let mut out = Vec::new();
-        for (i, bond) in self.bonds.iter().enumerate() {
+        for (i, bond) in self.player.bonds.iter().enumerate() {
             if let Some(bond) = bond
                 && let Some(co) = self.world.colliders.get(bond.collider)
             {
-                let p = self.prev_step_pos[i].lerp(self.pos[i], a);
+                let p = self.player.prev_step_pos[i].lerp(self.player.pos[i], a);
                 let anchor = co.position().transform_point(bond.local_anchor);
                 let tension = (p.distance(anchor) / 0.55).clamp(0.0, 1.0);
                 out.push(TendrilAnchor {
@@ -758,11 +1119,11 @@ impl SoftPlaygroundWorld {
     pub fn adhesion_lines(&self, alpha: f32) -> Vec<DebugSegment> {
         let a = alpha.clamp(0.0, 1.0);
         let mut lines = Vec::new();
-        for (i, bond) in self.bonds.iter().enumerate() {
+        for (i, bond) in self.player.bonds.iter().enumerate() {
             if let Some(bond) = bond
                 && let Some(co) = self.world.colliders.get(bond.collider)
             {
-                let p = self.prev_step_pos[i].lerp(self.pos[i], a);
+                let p = self.player.prev_step_pos[i].lerp(self.player.pos[i], a);
                 let anchor = co.position().transform_point(bond.local_anchor);
                 lines.push(DebugSegment {
                     start: p.to_array(),
@@ -775,13 +1136,13 @@ impl SoftPlaygroundWorld {
     }
 
     pub fn telemetry(&self) -> Telemetry {
-        let com = self.com();
-        let com_vel = self.com_vel();
+        let com = self.player.com();
+        let com_vel = self.player.com_vel();
         let mut min_y = f32::MAX;
         let mut max_y = f32::MIN;
         let mut min_z = f32::MAX;
         let mut max_z = f32::MIN;
-        for p in &self.pos {
+        for p in &self.player.pos {
             min_y = min_y.min(p.y - NODE_RADIUS);
             max_y = max_y.max(p.y + NODE_RADIUS);
             min_z = min_z.min(p.z - NODE_RADIUS);
@@ -797,12 +1158,12 @@ impl SoftPlaygroundWorld {
         Telemetry {
             com: com.to_array(),
             com_vel: com_vel.to_array(),
-            volume_ratio: self.current_volume_ratio,
+            volume_ratio: self.player.current_volume_ratio,
             z_half_span: (max_z - min_z) * 0.5,
             y_half_span: (max_y - min_y) * 0.5,
-            contact_count: self.prev_contacts.len(),
-            bond_count: self.bonds.iter().filter(|b| b.is_some()).count(),
-            jump_charge: self.jump_charge,
+            contact_count: self.player.prev_contacts.len(),
+            bond_count: self.player.bonds.iter().filter(|b| b.is_some()).count(),
+            jump_charge: self.player.jump_charge,
             steps: self.steps,
             substep_us: self.last_substep_us,
             seesaw_angle,
@@ -810,7 +1171,11 @@ impl SoftPlaygroundWorld {
             pendulum_angle,
             gate_angle,
             broken_brick_bonds: self.broken_brick_bonds,
-            submerged_nodes: self.submerged_nodes,
+            submerged_nodes: self.player.submerged_nodes,
+            broken_bridge_links: self.broken_bridge_links,
+            wavemaker_x: self.wavemaker_x(),
+            vortex_active_nodes: self.player.vortex_nodes,
+            companion_com: self.companion.com().to_array(),
         }
     }
 
@@ -825,434 +1190,100 @@ impl SoftPlaygroundWorld {
         }
     }
 
+    fn companion_input(&self, sim_time: f32) -> CreatureInput {
+        let p_com = self.player.com();
+        let c_com = self.companion.com();
+        let near_player = p_com.x > 64.5 && (p_com.x - c_com.x).abs() < 8.5;
+        let move_x = if near_player {
+            let desired = (p_com.x + 1.8).clamp(68.2, 78.6);
+            ((desired - c_com.x) * 0.85).clamp(-0.9, 0.9)
+        } else {
+            let patrol_x = 75.4 + 2.1 * (sim_time * 0.65).sin();
+            ((patrol_x - c_com.x) * 0.8).clamp(-0.75, 0.75)
+        };
+        let phase = (sim_time * 1.45) % 1.0;
+        let jump = phase > 0.72 && phase < 0.84;
+        CreatureInput {
+            move_x,
+            move_y: 0.0,
+            jump,
+            sticky: false,
+            soften: false,
+            inflate: near_player && self.input.inflate,
+        }
+    }
+
     fn substep(&mut self) -> Result<(), String> {
         let dt = SUBSTEP_DT;
-        let com = self.com();
-        let com_vel = self.com_vel();
-        let in_contact = !self.prev_contacts.is_empty();
-        let bonded_count = self.bonds.iter().filter(|b| b.is_some()).count();
-        let supported = self.prev_ground_contacts >= 2 || bonded_count >= 2;
+        let sim_time = (self.steps as f32) * STEP_DT;
 
-        // Clear adhesion when button released
-        if !self.input.sticky {
-            self.bonds.fill(None);
+        // Kinematic wavemaker paddle oscillates across the left water boundary
+        let paddle_x = WAVEMAKER_BASE_X + WAVEMAKER_AMPLITUDE * (sim_time * 3.1).sin();
+        if let Some(wm) = self.world.bodies.get_mut(self.wavemaker_body) {
+            wm.set_next_kinematic_translation(Vector::new(paddle_x, 0.80, 0.0));
         }
 
-        // Charge / release muscle jump
-        let mut jump_impulse: Option<Vector> = None;
-        if self.input.jump && supported {
-            self.jump_charge = (self.jump_charge + dt / 0.24).min(1.0);
-            self.was_charging = true;
-        } else if !self.input.jump && self.was_charging {
-            let charge = self.jump_charge.max(0.48);
-            let mut avg_n = Vector::ZERO;
-            for (_, n) in &self.prev_contacts {
-                avg_n += *n;
-            }
-            if avg_n.length_squared() > 1e-6 {
-                avg_n = avg_n.normalize();
-            } else {
-                avg_n = Vector::Y;
-            }
-            let dir = (avg_n * 0.45 + Vector::Y * 0.88 + Vector::X * self.input.move_x * 0.30)
-                .normalize();
-            let dv = 5.6 + 4.4 * charge;
-            jump_impulse = Some(dir * dv);
-            self.spring_snap_timer = 0.14;
-            self.jump_charge = 0.0;
-            self.was_charging = false;
-            self.bonds.fill(None);
-        } else if !self.input.jump {
-            self.jump_charge = (self.jump_charge - dt * 4.0).max(0.0);
-            self.was_charging = false;
-        }
-        self.spring_snap_timer = (self.spring_snap_timer - dt).max(0.0);
-
-        if self.input.move_x.abs() > 0.05 && (in_contact || bonded_count > 0) {
-            self.wave_phase += self.input.move_x * dt * 15.0;
-        }
-
-        // Compute per-node forces & semi-implicit Euler prediction
-        let grav_scale = if self.input.inflate {
-            1.45
-        } else if self.input.soften {
-            0.95
-        } else {
-            1.0
-        };
-        let z_center_acc = -32.0 * com.z - 6.5 * com_vel.z;
-        let torque_gain = if in_contact {
-            if self.input.inflate {
-                34.0
-            } else if self.input.soften {
-                12.0
-            } else {
-                26.0
-            }
-        } else {
-            3.0
-        };
-        let drive_accel = if in_contact || bonded_count > 0 {
-            if self.input.soften {
-                24.0
-            } else if bonded_count > 0 {
-                16.0
-            } else {
-                13.5
-            }
-        } else {
-            4.5
-        };
-
-        let mut prev_pos = self.pos.clone();
+        // Traveling fluid wave buoyancy on the 3 multi-density Zone 6b rigid objects
         let w_min_x = self.water_center[0] - self.water_half_extents[0];
         let w_max_x = self.water_center[0] + self.water_half_extents[0];
-        let w_surface_y = self.water_center[1] + self.water_half_extents[1];
-        let mut submerged = 0_usize;
-
-        for i in 0..self.pos.len() {
-            let p = self.pos[i];
-            let in_water = p.x >= w_min_x && p.x <= w_max_x && p.y <= w_surface_y;
-            let mut acc = self.world.gravity * grav_scale;
-            acc.z += z_center_acc;
-
-            // Rolling torque around COM + contact locomotion drive
-            let r_xy = Vector::new(p.x - com.x, p.y - com.y, 0.0);
-            acc += Vector::new(r_xy.y, -r_xy.x, 0.0) * (self.input.move_x * torque_gain);
-            acc.x += self.input.move_x * drive_accel;
-            if bonded_count > 0 || self.input.sticky {
-                acc.y += self.input.move_y * 17.5;
-            }
-            if in_water {
-                submerged += 1;
-                let depth = (w_surface_y - p.y).clamp(0.0, 1.2);
-                let buoyancy_acc = if self.input.soften {
-                    2.5 * depth.min(0.45)
-                } else if self.input.inflate {
-                    25.0 * depth.min(0.85) + 12.5
-                } else {
-                    17.0 * depth.min(0.85) + 6.5
-                };
-                acc.y += buoyancy_acc;
-                acc.x += self.input.move_x * 11.5;
-                acc.y += self.input.move_y * 9.5;
-            }
-
-            if let Some(dv) = jump_impulse {
-                self.vel[i] += dv;
-            }
-            self.vel[i] += acc * dt;
-            // Subtle aerodynamic damping (stronger viscous drag inside the water basin)
-            let drag = if in_water { 4.2 } else { 0.55 };
-            self.vel[i] *= 1.0 - drag * dt;
-            self.pos[i] += self.vel[i] * dt;
-        }
-        self.submerged_nodes = submerged;
-
-        // If jumping off dynamic rigid bodies, push those bodies with Newton-3rd-law opposite impulse
-        if let Some(dv) = jump_impulse {
-            let total_launch_j = dv * TOTAL_MASS;
-            let dyn_hits: Vec<(RigidBodyHandle, Vector)> = self
-                .prev_contacts
-                .iter()
-                .filter_map(|&(ch, _)| {
-                    let co = self.world.colliders.get(ch)?;
-                    let bh = co.parent()?;
-                    if self.world.bodies.get(bh)?.is_dynamic() {
-                        Some((bh, com))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if !dyn_hits.is_empty() {
-                let per_body = -total_launch_j / dyn_hits.len() as f32;
-                for (bh, pt) in dyn_hits {
-                    if let Some(rb) = self.world.bodies.get_mut(bh) {
-                        rb.apply_impulse_at_point(per_body, pt, true);
-                    }
-                }
-            }
-        }
-
-        // XPBD parameters for this substep
-        let (alpha_edge, alpha_bend, alpha_muscle, alpha_vol, pressure_scale, friction_mu) =
-            if self.input.soften {
-                (4.5e-3 / (dt * dt), 2.5e-2 / (dt * dt), 1.8e-3 / (dt * dt), 6.0e-4 / (dt * dt), 0.36, 0.06)
-            } else if self.input.inflate {
-                (5.5e-5 / (dt * dt), 2.2e-4 / (dt * dt), 8.0e-5 / (dt * dt), 1.0e-5 / (dt * dt), 1.40, 0.92)
-            } else {
-                (6.5e-4 / (dt * dt), 4.5e-3 / (dt * dt), 1.2e-3 / (dt * dt), 1.0e-5 / (dt * dt), 1.05, 0.88)
+        let w_base_y = self.water_center[1] + self.water_half_extents[1];
+        for bb in &self.buoyancy_bodies {
+            let Some(rb) = self.world.bodies.get_mut(bb.handle) else {
+                continue;
             };
-        let alpha_stick = 1.4e-4 / (dt * dt);
-
-        let mut lambda_edge = vec![0.0_f32; self.edges.len()];
-        let mut lambda_bend = vec![0.0_f32; self.bend_edges.len()];
-        let mut lambda_muscle = vec![0.0_f32; self.muscles.len()];
-        let mut lambda_vol = 0.0_f32;
-
-        // Track cumulative contact normals & body impulses across solver iterations
-        let mut node_contact_dp_n = vec![Vector::ZERO; self.pos.len()];
-        let mut node_contact_collider: Vec<Option<(ColliderHandle, Vector, Vector)>> =
-            vec![None; self.pos.len()];
-        let mut body_reaction_impulses: Vec<(RigidBodyHandle, Vector, Vector)> = Vec::new();
-
-        for iter in 0..SOLVER_ITERS {
-            // 1. Surface 1-ring membrane edges (with subtle peristaltic locomotion wave on lower nodes)
-            for (ei, edge) in self.edges.iter().enumerate() {
-                let mut rest = edge.rest_len;
-                if self.input.move_x.abs() > 0.1
-                    && in_contact
-                    && self.pos[edge.a].y < com.y + 0.08
-                    && self.pos[edge.b].y < com.y + 0.08
-                {
-                    let mx = 0.5 * (self.pos[edge.a].x + self.pos[edge.b].x);
-                    rest *= 1.0 + 0.13 * (self.wave_phase - mx * 4.5).sin();
-                }
-                solve_distance(
-                    &mut self.pos,
-                    edge.a,
-                    edge.b,
-                    rest,
-                    alpha_edge,
-                    &mut lambda_edge[ei],
-                );
-            }
-
-            // 2. 2-ring bending struts
-            for (bi, edge) in self.bend_edges.iter().enumerate() {
-                solve_distance(
-                    &mut self.pos,
-                    edge.a,
-                    edge.b,
-                    edge.rest_len,
-                    alpha_bend,
-                    &mut lambda_bend[bi],
-                );
-            }
-
-            // 3. Internal muscle fibers (jump crouch/snap + inflate/soften targets)
-            let snap_t = self.spring_snap_timer / 0.14;
-            for (mi, m) in self.muscles.iter().enumerate() {
-                let mut scale = if self.input.soften {
-                    if m.abs_dir_y > 0.35 {
-                        0.26
-                    } else {
-                        1.25
-                    }
-                } else if self.input.inflate {
-                    1.16
-                } else {
-                    1.0
-                };
-                if self.jump_charge > 0.0 {
-                    if m.abs_dir_y > 0.35 {
-                        scale *= 1.0 - 0.44 * self.jump_charge;
-                    } else {
-                        scale *= 1.0 + 0.15 * self.jump_charge;
-                    }
-                } else if snap_t > 0.0 {
-                    if m.abs_dir_y > 0.35 {
-                        scale *= 1.0 + 0.16 * snap_t;
-                    } else {
-                        scale *= 1.0 - 0.08 * snap_t;
-                    }
-                }
-                solve_distance(
-                    &mut self.pos,
-                    m.a,
-                    m.b,
-                    m.rest_len * scale,
-                    alpha_muscle,
-                    &mut lambda_muscle[mi],
-                );
-            }
-
-            // 4. Global 3D signed-volume gas pressure constraint
-            solve_volume(
-                &mut self.pos,
-                &self.triangles,
-                self.rest_volume * pressure_scale,
-                alpha_vol,
-                &mut lambda_vol,
-            );
-
-            // 5. Sticky adhesion constraints
-            if self.input.sticky {
-                for i in 0..self.pos.len() {
-                    let Some(bond) = self.bonds[i] else {
-                        continue;
-                    };
-                    let Some(co) = self.world.colliders.get(bond.collider) else {
-                        self.bonds[i] = None;
-                        continue;
-                    };
-                    let target = co.position().transform_point(bond.local_anchor);
-                    let delta = target - self.pos[i];
-                    let dist = delta.length();
-                    if dist > 0.42 {
-                        self.bonds[i] = None;
-                        continue;
-                    }
-                    if dist > 1e-6 {
-                        let w_body = bond
-                            .body
-                            .and_then(|bh| self.world.bodies.get(bh))
-                            .filter(|rb| rb.is_dynamic())
-                            .map_or(0.0, |rb| rb.mass().recip());
-                        let w_sum = NODE_INV_MASS + w_body + alpha_stick;
-                        let dp = delta * (NODE_INV_MASS / w_sum);
-                        self.pos[i] += dp;
-                        if iter == SOLVER_ITERS - 1
-                            && let Some(bh) = bond.body
-                            && w_body > 0.0
-                        {
-                            let reaction_j = -(delta * (1.0 / w_sum)) / dt;
-                            body_reaction_impulses.push((bh, reaction_j, target));
-                        }
-                    }
-                }
-            }
-
-            // 6. Bidirectional Rapier 3D Collider Contact Projection
-            let is_last = iter == SOLVER_ITERS - 1;
-            if is_last {
-                self.prev_contacts.clear();
-                self.prev_ground_contacts = 0;
-            }
-            for i in 0..self.pos.len() {
-                for (ch, co) in self.world.colliders.iter() {
-                    if co.is_sensor() {
-                        continue;
-                    }
-                    let aabb = co.compute_aabb();
-                    let p = self.pos[i];
-                    if p.x < aabb.mins.x - NODE_RADIUS - 0.05
-                        || p.x > aabb.maxs.x + NODE_RADIUS + 0.05
-                        || p.y < aabb.mins.y - NODE_RADIUS - 0.05
-                        || p.y > aabb.maxs.y + NODE_RADIUS + 0.05
-                        || p.z < aabb.mins.z - NODE_RADIUS - 0.05
-                        || p.z > aabb.maxs.z + NODE_RADIUS + 0.05
-                    {
-                        continue;
-                    }
-                    let proj = co.shape().project_point(co.position(), p, false);
-                    let (n, pen, surface_pt) = if proj.is_inside {
-                        let out = proj.point - p;
-                        let d = out.length();
-                        let n = if d > 1e-6 {
-                            out / d
-                        } else {
-                            (p - co.position().translation).normalize_or(Vector::Y)
-                        };
-                        (n, d + NODE_RADIUS, proj.point)
-                    } else {
-                        let out = p - proj.point;
-                        let d = out.length();
-                        if d >= NODE_RADIUS {
-                            continue;
-                        }
-                        let n = if d > 1e-6 {
-                            out / d
-                        } else {
-                            (p - co.position().translation).normalize_or(Vector::Y)
-                        };
-                        (n, NODE_RADIUS - d, proj.point)
-                    };
-
-                    if pen <= 0.0 {
-                        continue;
-                    }
-                    let bh = co.parent();
-                    let w_body = bh
-                        .and_then(|h| self.world.bodies.get(h))
-                        .filter(|rb| rb.is_dynamic())
-                        .map_or(0.0, |rb| rb.mass().recip());
-                    let w_sum = NODE_INV_MASS + w_body;
-                    let dp = n * (pen * (NODE_INV_MASS / w_sum));
-                    self.pos[i] += dp;
-                    node_contact_dp_n[i] += dp;
-                    node_contact_collider[i] = Some((ch, n, surface_pt));
-
-                    // Sticky latching: bind newly contacting node unless on the flat main floor when pressing sideways
-                    if self.input.sticky
-                        && self.bonds[i].is_none()
-                        && (ch != self.floor_collider || self.input.move_x.abs() < 0.1)
-                    {
-                        self.bonds[i] = Some(AdhesionBond {
-                            collider: ch,
-                            body: bh,
-                            local_anchor: co.position().inverse_transform_point(surface_pt),
-                        });
-                    }
+            let pos = rb.position().translation;
+            if pos.x >= w_min_x && pos.x <= w_max_x {
+                let eff_surf_y = wave_surface_y(w_base_y, pos.x, sim_time);
+                let sub = ((eff_surf_y - (pos.y - bb.half_y)) / (2.0 * bb.half_y)).clamp(0.0, 1.0);
+                if sub > 0.0 {
+                    let mass = rb.mass();
+                    let wave_x_push =
+                        1.4 * ((pos.x - 48.2) * 1.65 - sim_time * 4.4).cos();
+                    let lv = rb.linvel();
+                    let av = rb.angvel();
+                    let buoy_acc = Vector::new(
+                        wave_x_push * sub - lv.x * (2.8 * sub),
+                        9.81 * bb.rel_buoyancy * sub - lv.y * (3.6 * sub),
+                        0.0,
+                    );
+                    rb.apply_impulse(buoy_acc * (mass * dt), true);
+                    rb.apply_torque_impulse(-av * (mass * 1.4 * sub * dt), true);
                 }
             }
         }
 
-        // Apply Coulomb surface friction + equal-and-opposite dynamic Rapier impulses
-        for i in 0..self.pos.len() {
-            if let Some((ch, n, surface_pt)) = node_contact_collider[i] {
-                self.prev_contacts.push((ch, n));
-                if n.y > 0.45 {
-                    self.prev_ground_contacts += 1;
-                }
-                let co = &self.world.colliders[ch];
-                let bh = co.parent();
-                let body_vel = bh
-                    .and_then(|h| self.world.bodies.get(h))
-                    .map_or(Vector::ZERO, |rb| rb.velocity_at_point(surface_pt));
-                let dp = self.pos[i] - prev_pos[i];
-                let rel_dp = dp - body_vel * dt;
-                let dp_n = rel_dp.dot(n);
-                let tangent_dp = rel_dp - n * dp_n;
-                let t_len = tangent_dp.length();
-                let normal_push = node_contact_dp_n[i].length();
-                let max_friction = normal_push * friction_mu;
-                if t_len > 1e-7 && normal_push > 0.0 {
-                    let scale = (max_friction / t_len).min(1.0);
-                    let friction_dp = -tangent_dp * scale;
-                    // Rolling grip opposes slip at the contact point
-                    prev_pos[i] -= friction_dp * 0.85;
-                    if let Some(bh) = bh
-                        && self.world.bodies.get(bh).is_some_and(|rb| rb.is_dynamic())
-                    {
-                        let j_n = -node_contact_dp_n[i] * (NODE_MASS / dt);
-                        let j_t = -friction_dp * (NODE_MASS / dt) * 0.6;
-                        body_reaction_impulses.push((bh, j_n + j_t, surface_pt));
-                    }
-                } else if let Some(bh) = bh
-                    && normal_push > 0.0
-                    && self.world.bodies.get(bh).is_some_and(|rb| rb.is_dynamic())
-                {
-                    let j_n = -node_contact_dp_n[i] * (NODE_MASS / dt);
-                    body_reaction_impulses.push((bh, j_n, surface_pt));
-                }
+        // Procedural wind vortex forces on Zone 8 debris
+        let vortex_c = Vector::from_array(VORTEX_CENTER);
+        for &dbh in &self.vortex_debris_bodies {
+            let Some(rb) = self.world.bodies.get_mut(dbh) else {
+                continue;
+            };
+            let pos = rb.position().translation;
+            let vel = rb.linvel();
+            let mut acc = vortex_accel_at(pos, vortex_c, VORTEX_RADIUS, sim_time, 1.05);
+            if pos.y < 3.4 {
+                acc.y += (3.4 - pos.y) * 5.2;
             }
+            // Gentle restoring force keeps orbiting debris inside visible Zone 8 channel
+            acc.x += (vortex_c.x - pos.x) * 2.2 - vel.x * 0.65;
+            acc.z += -pos.z * 8.5 - vel.z * 2.2;
+            let mass = rb.mass();
+            rb.apply_impulse(acc * (mass * dt), true);
         }
 
-        for (bh, j, pt) in body_reaction_impulses {
-            if let Some(rb) = self.world.bodies.get_mut(bh)
-                && rb.is_dynamic()
-                && j.is_finite()
-                && pt.is_finite()
-            {
-                let clamped = if j.length() > 35.0 {
-                    j.normalize() * 35.0
-                } else {
-                    j
-                };
-                rb.apply_impulse_at_point(clamped, pt, true);
-            }
-        }
+        let fields = WorldFields {
+            floor_collider: self.floor_collider,
+            water_center: self.water_center,
+            water_half_extents: self.water_half_extents,
+            sim_time,
+            vortex_center: vortex_c,
+            vortex_radius: VORTEX_RADIUS,
+        };
+        let p_input = self.input;
+        let c_input = self.companion_input(sim_time);
 
-        // Recover velocities from XPBD displacement & step Rapier 3D
-        for ((vel_i, &p_cur), &p_old) in self.vel.iter_mut().zip(&self.pos).zip(&prev_pos) {
-            let mut v = (p_cur - p_old) / dt;
-            if v.length() > 28.0 {
-                v = v.normalize() * 28.0;
-            }
-            *vel_i = v;
-        }
+        step_soft_body(&mut self.player, &self.topology, &mut self.world, &fields, p_input, 0.0)?;
+        step_soft_body(&mut self.companion, &self.topology, &mut self.world, &fields, c_input, 0.25)?;
 
         self.world.step();
         if self.steps >= 4 {
@@ -1269,13 +1300,29 @@ impl SoftPlaygroundWorld {
                 }
             }
         }
-        self.current_volume_ratio = (signed_volume(&self.pos, &self.triangles) / self.rest_volume).max(0.0);
+        if self.steps >= 20 {
+            for link in &mut self.bridge_links {
+                if let Some(handle) = link.joint
+                    && let Some(joint) = self.world.impulse_joints.get(handle)
+                {
+                    let tension = joint.data.motors[0].impulse.max(0.0) / dt;
+                    if tension.is_finite() && tension > 55.0 {
+                        self.world.remove_impulse_joint(handle);
+                        link.joint = None;
+                        self.broken_bridge_links += 1;
+                    }
+                }
+            }
+        }
 
         if !self.world.quarantine().is_empty()
             || self
+                .player
                 .pos
                 .iter()
-                .chain(&self.vel)
+                .chain(&self.player.vel)
+                .chain(&self.companion.pos)
+                .chain(&self.companion.vel)
                 .any(|v| !v.is_finite())
         {
             let err = format!("softbody XPBD fault at step {}", self.steps);
@@ -1286,8 +1333,8 @@ impl SoftPlaygroundWorld {
     }
 
     fn build_subdivided_mesh(&self, nodes: &[Vector]) -> Vec<SoftMeshVertex> {
-        let mut verts = Vec::with_capacity(self.loop_stencil.rows.len());
-        for row in &self.loop_stencil.rows {
+        let mut verts = Vec::with_capacity(self.topology.loop_stencil.rows.len());
+        for row in &self.topology.loop_stencil.rows {
             let mut p = Vector::ZERO;
             for &(idx, w) in row {
                 p += nodes[idx] * w;
@@ -1295,7 +1342,7 @@ impl SoftPlaygroundWorld {
             verts.push(p);
         }
         let mut normals = vec![Vector::ZERO; verts.len()];
-        for &[a, b, c] in &self.loop_stencil.triangles {
+        for &[a, b, c] in &self.topology.loop_stencil.triangles {
             let n = (verts[b] - verts[a]).cross(verts[c] - verts[a]);
             normals[a] += n;
             normals[b] += n;
@@ -1304,8 +1351,8 @@ impl SoftPlaygroundWorld {
         for n in &mut normals {
             *n = n.normalize_or(Vector::Z);
         }
-        let mut out = Vec::with_capacity(self.loop_stencil.triangles.len() * 3);
-        for &[a, b, c] in &self.loop_stencil.triangles {
+        let mut out = Vec::with_capacity(self.topology.loop_stencil.triangles.len() * 3);
+        for &[a, b, c] in &self.topology.loop_stencil.triangles {
             for idx in [a, b, c] {
                 // Push slightly outward along normal so rendered skin reflects node thickness
                 let pos = verts[idx] + normals[idx] * (NODE_RADIUS * 0.45);
@@ -1317,6 +1364,474 @@ impl SoftPlaygroundWorld {
         }
         out
     }
+}
+
+fn wave_surface_y(base_y: f32, x: f32, sim_time: f32) -> f32 {
+    base_y
+        + 0.095 * ((x - 48.2) * 1.65 - sim_time * 4.4).sin()
+        + 0.032 * ((x - 48.2) * 3.1 + sim_time * 2.6).cos()
+}
+
+fn vortex_accel_at(pos: Vector, center: Vector, radius: f32, sim_time: f32, gain: f32) -> Vector {
+    let rel = pos - center;
+    let d = rel.length();
+    if d >= radius {
+        return Vector::ZERO;
+    }
+    let falloff = (1.0 - d / radius).powf(1.2);
+    let r_xy = (rel.x * rel.x + rel.y * rel.y).sqrt().max(0.35);
+    let tangent = Vector::new(
+        -rel.y / r_xy,
+        rel.x / r_xy,
+        0.30 * (sim_time * 3.2 + pos.x * 0.9).sin(),
+    );
+    let swirl = tangent * (16.5 * gain);
+    let updraft = Vector::new(0.0, 9.2 * gain, 0.0);
+    (swirl + updraft) * falloff
+}
+
+fn step_soft_body(
+    state: &mut SoftBodyState,
+    topology: &SoftBodyTopology,
+    world: &mut PhysicsWorld,
+    fields: &WorldFields,
+    input: CreatureInput,
+    z_target: f32,
+) -> Result<(), String> {
+    let dt = SUBSTEP_DT;
+    let com = state.com();
+    let com_vel = state.com_vel();
+    let in_contact = !state.prev_contacts.is_empty();
+    let bonded_count = state.bonds.iter().filter(|b| b.is_some()).count();
+    let supported = state.prev_ground_contacts >= 2 || bonded_count >= 2;
+
+    if !input.sticky {
+        state.bonds.fill(None);
+    }
+    if input.move_x.abs() > 0.1 {
+        state.last_look_x = input.move_x.signum();
+    }
+
+    // Charge / release muscle jump
+    let mut jump_impulse: Option<Vector> = None;
+    if input.jump && supported {
+        state.jump_charge = (state.jump_charge + dt / 0.24).min(1.0);
+        state.was_charging = true;
+    } else if !input.jump && state.was_charging {
+        let charge = state.jump_charge.max(0.48);
+        let mut avg_n = Vector::ZERO;
+        for (_, n) in &state.prev_contacts {
+            avg_n += *n;
+        }
+        if avg_n.length_squared() > 1e-6 {
+            avg_n = avg_n.normalize();
+        } else {
+            avg_n = Vector::Y;
+        }
+        let dir = (avg_n * 0.45 + Vector::Y * 0.88 + Vector::X * input.move_x * 0.30).normalize();
+        let dv = 5.6 + 4.4 * charge;
+        jump_impulse = Some(dir * dv);
+        state.spring_snap_timer = 0.14;
+        state.jump_charge = 0.0;
+        state.was_charging = false;
+        state.bonds.fill(None);
+    } else if !input.jump {
+        state.jump_charge = (state.jump_charge - dt * 4.0).max(0.0);
+        state.was_charging = false;
+    }
+    state.spring_snap_timer = (state.spring_snap_timer - dt).max(0.0);
+
+    if input.move_x.abs() > 0.05 && (in_contact || bonded_count > 0) {
+        state.wave_phase += input.move_x * dt * 15.0;
+    }
+
+    // Compute per-node forces & semi-implicit Euler prediction
+    let grav_scale = if input.inflate {
+        1.45
+    } else if input.soften {
+        0.95
+    } else {
+        1.0
+    };
+    let z_center_acc = -32.0 * (com.z - z_target) - 6.5 * com_vel.z;
+    let torque_gain = if in_contact {
+        if input.inflate {
+            34.0
+        } else if input.soften {
+            12.0
+        } else {
+            26.0
+        }
+    } else {
+        3.0
+    };
+    let drive_accel = if in_contact || bonded_count > 0 {
+        if input.soften {
+            24.0
+        } else if bonded_count > 0 {
+            16.0
+        } else {
+            13.5
+        }
+    } else {
+        4.5
+    };
+    let vortex_gain = if input.soften {
+        1.35
+    } else if input.inflate {
+        0.28
+    } else {
+        0.90
+    };
+
+    let mut prev_pos = state.pos.clone();
+    let w_min_x = fields.water_center[0] - fields.water_half_extents[0];
+    let w_max_x = fields.water_center[0] + fields.water_half_extents[0];
+    let w_surface_y = fields.water_center[1] + fields.water_half_extents[1];
+    let mut submerged = 0_usize;
+    let mut vortex_hits = 0_usize;
+
+    for i in 0..state.pos.len() {
+        let p = state.pos[i];
+        let eff_surf_y = wave_surface_y(w_surface_y, p.x, fields.sim_time);
+        let in_water = p.x >= w_min_x && p.x <= w_max_x && p.y <= eff_surf_y;
+        let mut acc = world.gravity * grav_scale;
+        acc.z += z_center_acc;
+
+        let r_xy = Vector::new(p.x - com.x, p.y - com.y, 0.0);
+        acc += Vector::new(r_xy.y, -r_xy.x, 0.0) * (input.move_x * torque_gain);
+        acc.x += input.move_x * drive_accel;
+        if bonded_count > 0 || input.sticky {
+            acc.y += input.move_y * 17.5;
+        }
+        if in_water {
+            submerged += 1;
+            let depth = (eff_surf_y - p.y).clamp(0.0, 1.2);
+            let buoyancy_acc = if input.soften {
+                2.5 * depth.min(0.45)
+            } else if input.inflate {
+                25.0 * depth.min(0.85) + 12.5
+            } else {
+                17.0 * depth.min(0.85) + 6.5
+            };
+            acc.y += buoyancy_acc;
+            acc.x += input.move_x * 11.5
+                + 0.95 * ((p.x - 48.2) * 1.65 - fields.sim_time * 4.4).cos();
+            acc.y += input.move_y * 9.5;
+        }
+        let va = vortex_accel_at(
+            p,
+            fields.vortex_center,
+            fields.vortex_radius,
+            fields.sim_time,
+            vortex_gain,
+        );
+        if va.length_squared() > 0.05 {
+            vortex_hits += 1;
+            acc += va;
+        }
+
+        if let Some(dv) = jump_impulse {
+            state.vel[i] += dv;
+        }
+        state.vel[i] += acc * dt;
+        let drag = if in_water { 4.2 } else { 0.55 };
+        state.vel[i] *= 1.0 - drag * dt;
+        state.pos[i] += state.vel[i] * dt;
+    }
+    state.submerged_nodes = submerged;
+    state.vortex_nodes = vortex_hits;
+
+    if let Some(dv) = jump_impulse {
+        let total_launch_j = dv * TOTAL_MASS;
+        let dyn_hits: Vec<(RigidBodyHandle, Vector)> = state
+            .prev_contacts
+            .iter()
+            .filter_map(|&(ch, _)| {
+                let co = world.colliders.get(ch)?;
+                let bh = co.parent()?;
+                if world.bodies.get(bh)?.is_dynamic() {
+                    Some((bh, com))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !dyn_hits.is_empty() {
+            let per_body = -total_launch_j / dyn_hits.len() as f32;
+            for (bh, pt) in dyn_hits {
+                if let Some(rb) = world.bodies.get_mut(bh) {
+                    rb.apply_impulse_at_point(per_body, pt, true);
+                }
+            }
+        }
+    }
+
+    let (alpha_edge, alpha_bend, alpha_muscle, alpha_vol, pressure_scale, friction_mu) =
+        if input.soften {
+            (4.5e-3 / (dt * dt), 2.5e-2 / (dt * dt), 1.8e-3 / (dt * dt), 6.0e-4 / (dt * dt), 0.36, 0.06)
+        } else if input.inflate {
+            (5.5e-5 / (dt * dt), 2.2e-4 / (dt * dt), 8.0e-5 / (dt * dt), 1.0e-5 / (dt * dt), 1.40, 0.92)
+        } else {
+            (6.5e-4 / (dt * dt), 4.5e-3 / (dt * dt), 1.2e-3 / (dt * dt), 1.0e-5 / (dt * dt), 1.05, 0.88)
+        };
+    let alpha_stick = 1.4e-4 / (dt * dt);
+
+    let mut lambda_edge = vec![0.0_f32; topology.edges.len()];
+    let mut lambda_bend = vec![0.0_f32; topology.bend_edges.len()];
+    let mut lambda_muscle = vec![0.0_f32; topology.muscles.len()];
+    let mut lambda_vol = 0.0_f32;
+
+    let mut node_contact_dp_n = vec![Vector::ZERO; state.pos.len()];
+    let mut node_contact_collider: Vec<Option<(ColliderHandle, Vector, Vector)>> =
+        vec![None; state.pos.len()];
+    let mut body_reaction_impulses: Vec<(RigidBodyHandle, Vector, Vector)> = Vec::new();
+
+    for iter in 0..SOLVER_ITERS {
+        for (ei, edge) in topology.edges.iter().enumerate() {
+            let mut rest = edge.rest_len;
+            if input.move_x.abs() > 0.1
+                && in_contact
+                && state.pos[edge.a].y < com.y + 0.08
+                && state.pos[edge.b].y < com.y + 0.08
+            {
+                let mx = 0.5 * (state.pos[edge.a].x + state.pos[edge.b].x);
+                rest *= 1.0 + 0.13 * (state.wave_phase - mx * 4.5).sin();
+            }
+            solve_distance(
+                &mut state.pos,
+                edge.a,
+                edge.b,
+                rest,
+                alpha_edge,
+                &mut lambda_edge[ei],
+            );
+        }
+
+        for (bi, edge) in topology.bend_edges.iter().enumerate() {
+            solve_distance(
+                &mut state.pos,
+                edge.a,
+                edge.b,
+                edge.rest_len,
+                alpha_bend,
+                &mut lambda_bend[bi],
+            );
+        }
+
+        let snap_t = state.spring_snap_timer / 0.14;
+        for (mi, m) in topology.muscles.iter().enumerate() {
+            let mut scale = if input.soften {
+                if m.abs_dir_y > 0.35 { 0.26 } else { 1.25 }
+            } else if input.inflate {
+                1.16
+            } else {
+                1.0
+            };
+            if state.jump_charge > 0.0 {
+                if m.abs_dir_y > 0.35 {
+                    scale *= 1.0 - 0.44 * state.jump_charge;
+                } else {
+                    scale *= 1.0 + 0.15 * state.jump_charge;
+                }
+            } else if snap_t > 0.0 {
+                if m.abs_dir_y > 0.35 {
+                    scale *= 1.0 + 0.16 * snap_t;
+                } else {
+                    scale *= 1.0 - 0.08 * snap_t;
+                }
+            }
+            solve_distance(
+                &mut state.pos,
+                m.a,
+                m.b,
+                m.rest_len * scale,
+                alpha_muscle,
+                &mut lambda_muscle[mi],
+            );
+        }
+
+        solve_volume(
+            &mut state.pos,
+            &topology.triangles,
+            topology.rest_volume * pressure_scale,
+            alpha_vol,
+            &mut lambda_vol,
+        );
+
+        if input.sticky {
+            for i in 0..state.pos.len() {
+                let Some(bond) = state.bonds[i] else {
+                    continue;
+                };
+                let Some(co) = world.colliders.get(bond.collider) else {
+                    state.bonds[i] = None;
+                    continue;
+                };
+                let target = co.position().transform_point(bond.local_anchor);
+                let delta = target - state.pos[i];
+                let dist = delta.length();
+                if dist > 0.42 {
+                    state.bonds[i] = None;
+                    continue;
+                }
+                if dist > 1e-6 {
+                    let w_body = bond
+                        .body
+                        .and_then(|bh| world.bodies.get(bh))
+                        .filter(|rb| rb.is_dynamic())
+                        .map_or(0.0, |rb| rb.mass().recip());
+                    let w_sum = NODE_INV_MASS + w_body + alpha_stick;
+                    let dp = delta * (NODE_INV_MASS / w_sum);
+                    state.pos[i] += dp;
+                    if iter == SOLVER_ITERS - 1
+                        && let Some(bh) = bond.body
+                        && w_body > 0.0
+                    {
+                        let reaction_j = -(delta * (1.0 / w_sum)) / dt;
+                        body_reaction_impulses.push((bh, reaction_j, target));
+                    }
+                }
+            }
+        }
+
+        let is_last = iter == SOLVER_ITERS - 1;
+        if is_last {
+            state.prev_contacts.clear();
+            state.prev_ground_contacts = 0;
+        }
+        for i in 0..state.pos.len() {
+            for (ch, co) in world.colliders.iter() {
+                if co.is_sensor() {
+                    continue;
+                }
+                let aabb = co.compute_aabb();
+                let p = state.pos[i];
+                if p.x < aabb.mins.x - NODE_RADIUS - 0.05
+                    || p.x > aabb.maxs.x + NODE_RADIUS + 0.05
+                    || p.y < aabb.mins.y - NODE_RADIUS - 0.05
+                    || p.y > aabb.maxs.y + NODE_RADIUS + 0.05
+                    || p.z < aabb.mins.z - NODE_RADIUS - 0.05
+                    || p.z > aabb.maxs.z + NODE_RADIUS + 0.05
+                {
+                    continue;
+                }
+                let proj = co.shape().project_point(co.position(), p, false);
+                let (n, pen, surface_pt) = if proj.is_inside {
+                    let out = proj.point - p;
+                    let d = out.length();
+                    let n = if d > 1e-6 {
+                        out / d
+                    } else {
+                        (p - co.position().translation).normalize_or(Vector::Y)
+                    };
+                    (n, d + NODE_RADIUS, proj.point)
+                } else {
+                    let out = p - proj.point;
+                    let d = out.length();
+                    if d >= NODE_RADIUS {
+                        continue;
+                    }
+                    let n = if d > 1e-6 {
+                        out / d
+                    } else {
+                        (p - co.position().translation).normalize_or(Vector::Y)
+                    };
+                    (n, NODE_RADIUS - d, proj.point)
+                };
+                if pen <= 0.0 {
+                    continue;
+                }
+                let bh = co.parent();
+                let w_body = bh
+                    .and_then(|h| world.bodies.get(h))
+                    .filter(|rb| rb.is_dynamic())
+                    .map_or(0.0, |rb| rb.mass().recip());
+                let w_sum = NODE_INV_MASS + w_body;
+                let dp = n * (pen * (NODE_INV_MASS / w_sum));
+                state.pos[i] += dp;
+                node_contact_dp_n[i] += dp;
+                node_contact_collider[i] = Some((ch, n, surface_pt));
+
+                if input.sticky
+                    && state.bonds[i].is_none()
+                    && (ch != fields.floor_collider || input.move_x.abs() < 0.1)
+                {
+                    state.bonds[i] = Some(AdhesionBond {
+                        collider: ch,
+                        body: bh,
+                        local_anchor: co.position().inverse_transform_point(surface_pt),
+                    });
+                }
+            }
+        }
+    }
+
+    for i in 0..state.pos.len() {
+        if let Some((ch, n, surface_pt)) = node_contact_collider[i] {
+            state.prev_contacts.push((ch, n));
+            if n.y > 0.45 {
+                state.prev_ground_contacts += 1;
+            }
+            let co = &world.colliders[ch];
+            let bh = co.parent();
+            let body_vel = bh
+                .and_then(|h| world.bodies.get(h))
+                .map_or(Vector::ZERO, |rb| rb.velocity_at_point(surface_pt));
+            let dp = state.pos[i] - prev_pos[i];
+            let rel_dp = dp - body_vel * dt;
+            let dp_n = rel_dp.dot(n);
+            let tangent_dp = rel_dp - n * dp_n;
+            let t_len = tangent_dp.length();
+            let normal_push = node_contact_dp_n[i].length();
+            let max_friction = normal_push * friction_mu;
+            if t_len > 1e-7 && normal_push > 0.0 {
+                let scale = (max_friction / t_len).min(1.0);
+                let friction_dp = -tangent_dp * scale;
+                prev_pos[i] -= friction_dp * 0.85;
+                if let Some(bh) = bh
+                    && world.bodies.get(bh).is_some_and(|rb| rb.is_dynamic())
+                {
+                    let j_n = -node_contact_dp_n[i] * (NODE_MASS / dt);
+                    let j_t = -friction_dp * (NODE_MASS / dt) * 0.6;
+                    body_reaction_impulses.push((bh, j_n + j_t, surface_pt));
+                }
+            } else if let Some(bh) = bh
+                && normal_push > 0.0
+                && world.bodies.get(bh).is_some_and(|rb| rb.is_dynamic())
+            {
+                let j_n = -node_contact_dp_n[i] * (NODE_MASS / dt);
+                body_reaction_impulses.push((bh, j_n, surface_pt));
+            }
+        }
+    }
+
+    for (bh, j, pt) in body_reaction_impulses {
+        if let Some(rb) = world.bodies.get_mut(bh)
+            && rb.is_dynamic()
+            && j.is_finite()
+            && pt.is_finite()
+        {
+            let clamped = if j.length() > 35.0 {
+                j.normalize() * 35.0
+            } else {
+                j
+            };
+            rb.apply_impulse_at_point(clamped, pt, true);
+        }
+    }
+
+    for ((vel_i, &p_cur), &p_old) in state.vel.iter_mut().zip(&state.pos).zip(&prev_pos) {
+        let mut v = (p_cur - p_old) / dt;
+        if v.length() > 28.0 {
+            v = v.normalize() * 28.0;
+        }
+        *vel_i = v;
+    }
+
+    state.current_volume_ratio =
+        (signed_volume(&state.pos, &topology.triangles) / topology.rest_volume).max(0.0);
+    Ok(())
 }
 
 fn body_angle_z(rb: &RigidBody) -> f32 {

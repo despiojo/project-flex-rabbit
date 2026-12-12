@@ -1,5 +1,5 @@
 use flex_softbody::{
-    CreatureInput, NODE_RADIUS, REST_RADIUS, SoftPlaygroundWorld,
+    BodyKind, CreatureInput, NODE_RADIUS, REST_RADIUS, SoftPlaygroundWorld,
 };
 
 #[test]
@@ -272,4 +272,118 @@ fn water_basin_floats_inflated_creature_and_soften_dives_under_weir() {
         "expected softened creature to swim under weir past x=53.0, got com.x={}",
         t_dive.com[0]
     );
+}
+
+#[test]
+fn wavemaker_oscillates_and_separates_three_buoyancy_densities() {
+    let mut sim = SoftPlaygroundWorld::new();
+    let mut min_wm_x = f32::MAX;
+    let mut max_wm_x = f32::MIN;
+    for _ in 0..240 {
+        sim.step().expect("wavemaker and buoyancy step");
+        let x = sim.telemetry().wavemaker_x;
+        assert!(x.is_finite());
+        min_wm_x = min_wm_x.min(x);
+        max_wm_x = max_wm_x.max(x);
+    }
+    assert!(
+        max_wm_x - min_wm_x > 0.45,
+        "expected kinematic wavemaker sweep > 0.45 m, got {}",
+        max_wm_x - min_wm_x
+    );
+
+    let bodies = sim.bodies(1.0);
+    let y_of = |kind: BodyKind| -> f32 {
+        bodies
+            .iter()
+            .find(|b| b.kind == kind)
+            .expect("missing buoyancy body")
+            .position[1]
+    };
+    let wood_y = y_of(BodyKind::WoodFloat);
+    let rubber_y = y_of(BodyKind::RubberBuoy);
+    let iron_y = y_of(BodyKind::IronAnchor);
+    assert!(
+        wood_y > rubber_y,
+        "expected WoodFloat ({wood_y}) to float above RubberBuoy ({rubber_y})"
+    );
+    assert!(
+        rubber_y > iron_y + 0.35,
+        "expected RubberBuoy ({rubber_y}) to remain at least 0.35 m above IronAnchor ({iron_y})"
+    );
+}
+
+#[test]
+fn tearable_bridge_holds_resting_weight_and_snaps_under_inflate_slam() {
+    let mut sim = SoftPlaygroundWorld::new();
+    for _ in 0..120 {
+        sim.step().expect("bridge settles gently under gravity");
+    }
+    assert_eq!(
+        sim.telemetry().broken_bridge_links,
+        0,
+        "resting gravity must not tear calibrated suspension bridge links"
+    );
+
+    sim.place_creature([61.5, 3.0, 0.0]);
+    sim.set_input(CreatureInput {
+        move_x: 0.4,
+        inflate: true,
+        ..Default::default()
+    });
+    for _ in 0..180 {
+        sim.step().expect("inflate slam onto suspension bridge");
+    }
+    let broken = sim.telemetry().broken_bridge_links;
+    let min_plank_y = sim
+        .bodies(1.0)
+        .into_iter()
+        .filter(|b| b.kind == BodyKind::BridgePlank)
+        .map(|b| b.position[1])
+        .fold(f32::MAX, f32::min);
+    assert!(
+        broken >= 1,
+        "expected >= 1 broken bridge link under inflate slam, got {broken}"
+    );
+    assert!(
+        min_plank_y < 0.8,
+        "expected at least one torn BridgePlank to drop below y=0.8, min_plank_y={min_plank_y}"
+    );
+}
+
+#[test]
+fn wind_vortex_swirls_and_companion_campaign_stages_work() {
+    let mut sim = SoftPlaygroundWorld::new();
+    sim.load_stage(2);
+    assert_eq!(sim.stage_info().index, 2);
+    assert!(!sim.stage_won());
+
+    sim.place_creature([71.8, 3.0, 0.0]);
+    sim.set_input(CreatureInput {
+        soften: true,
+        ..Default::default()
+    });
+    let mut max_vortex_nodes = 0_usize;
+    for _ in 0..180 {
+        sim.step().expect("wind vortex and companion step");
+        let t = sim.telemetry();
+        max_vortex_nodes = max_vortex_nodes.max(t.vortex_active_nodes);
+    }
+    assert!(
+        max_vortex_nodes >= 10,
+        "expected >= 10 softbody nodes inside wind vortex, got {max_vortex_nodes}"
+    );
+
+    let comp = sim.companion_com();
+    assert!(comp.iter().all(|v| v.is_finite()));
+    assert!(
+        (66.0..=81.0).contains(&comp[0]) && comp[1] > 1.2,
+        "expected companion on Zone 8 deck, got {comp:?}"
+    );
+    assert_eq!(sim.companion_render_mesh(1.0).len(), 1280 * 3);
+
+    let (goal_c, _) = sim.goal_bounds();
+    sim.place_creature(goal_c);
+    sim.step().expect("check stage goal");
+    assert!(sim.stage_won(), "expected placing creature inside goal_bounds to win stage");
 }
