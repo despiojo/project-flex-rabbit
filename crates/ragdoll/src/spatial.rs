@@ -1,4 +1,5 @@
 //! A second scenario with a spherical shoulder and bounded 3D controllers.
+use crate::balance::{BalanceController, FOOT_HALF, FOOT_OFFSET};
 use crate::{BodyState, SEED, STEPS};
 use rapier3d::prelude::*;
 
@@ -14,6 +15,15 @@ const PARTS: [(Vec3, Vec3); 6] = [
     (Vec3::new(0.10, 0.66, 0.0), Vec3::new(0.06, 0.23, 0.06)),
     (Vec3::new(0.40, 1.80, 0.0), Vec3::new(0.23, 0.07, 0.07)),
 ];
+
+fn shin_anchor(index: usize) -> Vec3 {
+    Vec3::new(0.0, -PARTS[index].1.y, 0.0)
+}
+
+fn foot_center(shin: usize) -> Vec3 {
+    PARTS[shin].0 + shin_anchor(shin) + FOOT_OFFSET
+}
+
 /// Half extents of the six cuboid parts, in `state()` order.
 pub fn part_half_extents() -> impl Iterator<Item = Vec3> {
     PARTS.into_iter().map(|(_, half)| half)
@@ -81,6 +91,7 @@ pub struct SpatialExperiment {
     balance_enabled: bool,
     landing_enabled: bool,
     shoulder_gains: ShoulderGains,
+    standing: Option<BalanceController>,
     step: usize,
     first_foot_contact: Option<(usize, f32)>,
     landing_control_steps: usize,
@@ -251,6 +262,7 @@ impl SpatialExperiment {
             balance_enabled,
             landing_enabled,
             shoulder_gains: ShoulderGains::BASELINE,
+            standing: None,
             step: 0,
             first_foot_contact: None,
             landing_control_steps: 0,
@@ -271,7 +283,70 @@ impl SpatialExperiment {
         }
     }
 
+    /// Same articulated torso, legs and shoulder, with physical feet and standing control.
+    pub fn with_standing_balance(seed: u64) -> Self {
+        let mut run = Self::with_options(seed, false, false, false, false, false);
+        let mut ankles = Vec::new();
+        for (index, shin) in [2, 4].into_iter().enumerate() {
+            let (body, collider) = run.world.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(foot_center(shin))
+                    .linear_damping(0.1)
+                    .angular_damping(0.2)
+                    .can_sleep(false),
+                ColliderBuilder::cuboid(FOOT_HALF.x, FOOT_HALF.y, FOOT_HALF.z)
+                    .density(100.0)
+                    .friction(0.7)
+                    .collision_groups(InteractionGroups::new(
+                        Group::GROUP_1,
+                        Group::GROUP_2,
+                        InteractionTestMode::And,
+                    )),
+            );
+            let joint = RevoluteJointBuilder::new(Vec3::Z)
+                .local_anchor1(shin_anchor(shin))
+                .local_anchor2(-FOOT_OFFSET)
+                .limits([-0.65, 0.65])
+                .contacts_enabled(false);
+            ankles.push(
+                run.world
+                    .insert_impulse_joint(run.bodies[shin], body, joint),
+            );
+            run.bodies.push(body);
+            run.feet[index] = collider;
+        }
+        run.standing = Some(BalanceController::new([ankles[0], ankles[1]]));
+        run
+    }
+
+    pub fn apply_torso_impulse(&mut self, impulse: Vec3) -> Result<(), &'static str> {
+        if self.failed || !impulse.is_finite() {
+            return Err("cannot apply impulse to failed experiment or with non-finite input");
+        }
+        self.world.bodies[self.bodies[0]].apply_impulse(impulse, true);
+        Ok(())
+    }
+
+    pub(crate) fn standing_controller(&self) -> &BalanceController {
+        self.standing.as_ref().unwrap()
+    }
+
+    pub(crate) fn loaded_feet(&self) -> usize {
+        self.feet
+            .iter()
+            .filter(|&&foot| {
+                self.world
+                    .contact_pair(self.ground, foot)
+                    .is_some_and(|p| p.total_impulse_magnitude() > 0.01)
+            })
+            .count()
+    }
+
     pub fn reset(&mut self) {
+        if self.standing.is_some() {
+            *self = Self::with_standing_balance(self.seed);
+            return;
+        }
         let shoulder_gains = self.shoulder_gains;
         *self = Self::with_options(
             self.seed,
@@ -346,13 +421,11 @@ impl SpatialExperiment {
         let torso = &self.world.bodies[self.bodies[0]];
         let pre_contact_vy = torso.linvel().y;
         let up = *torso.rotation() * Vec3::Y;
-        let torque = if self.enabled && self.balance_enabled {
+        let mut torque = if self.enabled && self.balance_enabled {
             (up.cross(Vec3::Y) * 8.0 - torso.angvel() * 2.0).clamp_length_max(MAX_BALANCE_TORQUE)
         } else {
             Vec3::ZERO
         };
-        self.max_balance_torque = self.max_balance_torque.max(torque.length());
-
         let landing = self.enabled
             && self.landing_enabled
             && self
@@ -361,20 +434,30 @@ impl SpatialExperiment {
         if landing {
             self.landing_control_steps += 1;
         }
-        for (index, &joint) in self.leg_joints.iter().enumerate() {
-            let target = if landing {
-                if index % 2 == 0 { -0.15 } else { 0.35 }
-            } else {
-                0.0
-            };
-            self.world
-                .impulse_joints
-                .get_mut(joint, true)
-                .unwrap()
-                .data
-                .set_motor_position(JointAxis::AngX, target, 20.0, 4.0);
-            self.max_target_angle = self.max_target_angle.max(target.abs());
+        let supported = self.standing.is_some() && self.loaded_feet() > 0;
+        if let Some(controller) = &mut self.standing {
+            let actuation =
+                controller.apply(&mut self.world, self.bodies[0], &self.leg_joints, supported);
+            torque = actuation.torque;
+            self.max_target_angle = self.max_target_angle.max(actuation.max_target);
+            self.landing_control_steps = controller.crouch_steps;
+        } else {
+            for (index, &joint) in self.leg_joints.iter().enumerate() {
+                let target = if landing {
+                    if index % 2 == 0 { -0.15 } else { 0.35 }
+                } else {
+                    0.0
+                };
+                self.world
+                    .impulse_joints
+                    .get_mut(joint, true)
+                    .unwrap()
+                    .data
+                    .set_motor_position(JointAxis::AngX, target, 20.0, 4.0);
+                self.max_target_angle = self.max_target_angle.max(target.abs());
+            }
         }
+        self.max_balance_torque = self.max_balance_torque.max(torque.length());
         let mut shoulder_target = Vec3::ZERO;
         if self.enabled && self.reach_enabled && (180..360).contains(&self.step) {
             let torso = &self.world.bodies[self.bodies[0]];
@@ -445,14 +528,18 @@ impl SpatialExperiment {
                 return Err("non-finite or excessive body state");
             }
             self.max_depth = self.max_depth.max(state.position.z.abs());
+            let (initial, half) = if let Some(&part) = PARTS.get(index) {
+                part
+            } else {
+                (foot_center(2 + 2 * (index - PARTS.len())), FOOT_HALF)
+            };
             self.max_lateral_displacement = self
                 .max_lateral_displacement
-                .max((state.position.x - PARTS[index].0.x).abs());
+                .max((state.position.x - initial.x).abs());
             self.max_speed = self.max_speed.max(state.velocity.length());
             self.max_angular_speed = self.max_angular_speed.max(state.angular_velocity.length());
             let rot = Rotation::from_array(state.rotation);
             self.max_rotation_vector = self.max_rotation_vector.max(rot.to_scaled_axis().abs());
-            let half = PARTS[index].1;
             let extent_y = (rot * Vec3::X).y.abs() * half.x
                 + (rot * Vec3::Y).y.abs() * half.y
                 + (rot * Vec3::Z).y.abs() * half.z;
@@ -464,6 +551,7 @@ impl SpatialExperiment {
             .leg_joints
             .iter()
             .chain(std::iter::once(&self.shoulder))
+            .chain(self.standing.iter().flat_map(|control| &control.ankles))
         {
             let joint = self.world.impulse_joints.get(*handle).unwrap();
             let p1 = self.world.bodies[joint.body1()]

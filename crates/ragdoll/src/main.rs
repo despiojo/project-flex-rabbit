@@ -1,3 +1,4 @@
+use flex_ragdoll_experiment::balance::standing_balance_trace;
 use flex_ragdoll_experiment::spatial::{
     SpatialExperiment, default_scenario, final_position_drift as spatial_drift,
 };
@@ -9,9 +10,18 @@ fn main() -> Result<(), String> {
     if args.len() == 1 && args[0] == "--shoulder-sweep" {
         return run_shoulder_sweep();
     }
-    if args.len() == 2 && args[0] == "--shoulder-sweep-trace" {
+    if args.len() == 2
+        && matches!(
+            args[0].as_str(),
+            "--shoulder-sweep-trace" | "--balance-trace"
+        )
+    {
         use std::io::Write;
-        let trace = shoulder_sweep_trace()?;
+        let trace = if args[0] == "--balance-trace" {
+            standing_balance_trace()?
+        } else {
+            shoulder_sweep_trace()?
+        };
         // Never overwrite an existing trace.
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -25,7 +35,7 @@ fn main() -> Result<(), String> {
     }
     if !args.is_empty() {
         return Err(
-            "usage: flex-ragdoll-experiment [--shoulder-sweep | --shoulder-sweep-trace PATH]"
+            "usage: flex-ragdoll-experiment [--shoulder-sweep | --shoulder-sweep-trace PATH | --balance-trace PATH]"
                 .into(),
         );
     }

@@ -25,6 +25,61 @@ las mediciones. Perfil `dev` en Windows MSVC, Rust 1.99.1, feature
 `enhanced-determinism`, sin feature `parallel`; no se ha probado identidad
 entre plataformas, compiladores, perfiles o versiones.
 
+## Equilibrio asistido de pie — 2026-12-12
+
+`SpatialExperiment::with_standing_balance` añade dos pies dinámicos con
+tobillos de bisagra Z al escenario esférico. No cambia los escenarios
+anteriores. El PD del torso aplica un par externo hacia la orientación
+neutra (máximo **32 N·m**) y un PD de posición/velocidad aplica una fuerza
+externa horizontal hacia el origen (máximo **32 N**, solo con apoyo).
+Los motores PD de cadera, rodilla y tobillo se limitan a **16, 16 y
+12 N·m** por articulación, respectivamente. El controlador no escribe
+transformaciones ni velocidades, ni aplica una fuerza vertical de soporte.
+
+Tras al menos seis pasos sin apoyo, el primer contacto con impulso normal
+acumulado mayor que 0,01 N·s en un pie activa 30 pasos de objetivos de
+flexión y extensión. Se lee el contacto del paso anterior; un vuelo corto
+durante esa ventana no reinicia la flexión. La cadera y el tobillo también
+ajustan sus objetivos en función de la inclinación del torso y su velocidad X.
+
+```powershell
+cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\ragdoll\Cargo.toml -j 1 -- --nocapture
+cargo +1.99.1-x86_64-pc-windows-msvc run --locked --manifest-path crates\ragdoll\Cargo.toml -j 1 -- --balance-trace crates\ragdoll\target\standing-balance.flex-trace.json
+```
+
+La [traza medida](2026-12-12-standing-balance.flex-trace.json) es `flex-trace`
+v1: 1.201 fotogramas de ocho cuerpos, con el estado inicial en el fotograma
+0. El exportador no sobrescribe archivos existentes. Dos exportaciones
+coincidieron byte a byte (SHA-256
+`26eb5451d95bc8f28fa5be428155c71d72ec3d6ad5d798e312e35a5878a65eaa`).
+
+Medición headless: cambios de esta sección sobre `eee35a5`, perfil `dev`,
+Rust 1.99.1 MSVC, Rapier y features indicados arriba, Windows 11 Pro
+26300 y Ryzen 9 5950X. Una semilla (24301), suelo plano, 1.200 pasos de
+1/60 s (20 s). Tras 360 pasos, con el personaje ya de pie, se aplicó al
+torso un impulso de `(3, 0, 1,5)` N·s en X/Y/Z.
+
+| Medida | Resultado |
+| --- | ---: |
+| Primer apoyo con carga / duración de objetivos de aterrizaje | Paso 17 / 30 pasos |
+| Altura mínima del torso durante la ventana de aterrizaje / altura final | 1,241778 / 1,307395 m |
+| Desplazamiento máximo X del torso respecto al instante previo al impulso | 0,090981 m |
+| Altura y verticalidad mínimas del torso tras el impulso (`arriba · Y`) | 1,302906 m / 0,999352 |
+| Máximo `abs(z)` de los centros de los ocho cuerpos / límite de regresión | 0,017127 / 0,025 m |
+| Fuerza y par máximos aplicados al torso por el controlador | 15,684549 N / 5,938392 N·m |
+| Velocidad lineal / angular máxima de cualquier cuerpo | 2,580431 m/s / 14,190282 rad/s |
+| Penetración máxima estimada de los cuboides en el suelo | 0,010113 m |
+| Recuperación sostenida | Pasos 470–1.200 |
+
+La regresión exige recuperación no más tarde del paso 600 y que se mantenga
+hasta el 1.200: ambos pies con carga, torso a ≥1,14 m y verticalidad ≥0,97,
+velocidad de cada cuerpo ≤0,15 m/s y velocidad angular ≤0,5 rad/s. Los
+1.200 pasos terminaron sin estados no finitos ni cuarentena. El impulso
+sacó al cuerpo de ese criterio, pero **no provocó una caída completa**.
+El resultado no demuestra levantarse del suelo, equilibrio sin asistencia
+externa, locomoción, robustez a otros impulsos, suelos o semillas, ni los
+umbrales de penetración de la base rígida. No se hizo revisión visual.
+
 ## Primer escenario: bisagras
 
 Seis cuboides dinámicos (torso, dos muslos, dos espinillas y un brazo),

@@ -1,6 +1,7 @@
 //! An isolated, deliberately small 3D active-ragdoll experiment.
 use rapier3d::prelude::*;
 
+pub mod balance;
 pub mod spatial;
 pub mod tuning;
 
