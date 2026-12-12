@@ -1887,6 +1887,17 @@ impl Renderer {
                 pass.draw_indexed(0..mesh.index_count, 0, start..start + count);
             }
 
+            // Translucent shimmering water volumes
+            if let Some((start, count)) = diorama_counts.water_boxes {
+                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::BeveledBox)];
+                pass.set_pipeline(&d.aura_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, d.instances.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..mesh.index_count, 0, start..start + count);
+            }
+
             // Diagnostic debug lines (if enabled)
             if counts.lines != 0 {
                 pass.set_pipeline(&d.line_pipeline);
@@ -2579,6 +2590,7 @@ struct ShapeRange {
 struct DioramaCounts {
     shapes: [ShapeRange; 4],
     aura_spheres: Option<(u32, u32)>,
+    water_boxes: Option<(u32, u32)>,
     blob: Option<(u32, u32)>,
     occluders: [[f32; 4]; 4],
 }
@@ -3622,6 +3634,7 @@ impl DioramaRenderer {
         let mut shadow_buckets: [Vec<DioramaInstance>; 4] = Default::default();
         let mut unlit_buckets: [Vec<DioramaInstance>; 4] = Default::default();
         let mut aura_instances = Vec::new();
+        let mut water_instances = Vec::new();
         let mut occluders = [[0.0_f32; 4]; 4];
         let mut next_occ = 1_usize;
 
@@ -3655,6 +3668,8 @@ impl DioramaRenderer {
             )?;
             if prop.material == crate::diorama::SurfaceMaterial::PickupAura {
                 aura_instances.push(inst);
+            } else if prop.material == crate::diorama::SurfaceMaterial::Water {
+                water_instances.push(inst);
             } else if prop.casts_shadow {
                 shadow_buckets[idx].push(inst);
             } else {
@@ -3683,6 +3698,14 @@ impl DioramaRenderer {
             let start = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
             let count = u32::try_from(aura_instances.len()).map_err(|_| "Demasiadas instancias aura")?;
             all_instances.append(&mut aura_instances);
+            Some((start, count))
+        } else {
+            None
+        };
+        let water_boxes = if !water_instances.is_empty() {
+            let start = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
+            let count = u32::try_from(water_instances.len()).map_err(|_| "Demasiadas instancias agua")?;
+            all_instances.append(&mut water_instances);
             Some((start, count))
         } else {
             None
@@ -3774,6 +3797,7 @@ impl DioramaRenderer {
         Ok(DioramaCounts {
             shapes,
             aura_spheres,
+            water_boxes,
             blob: blob_draw,
             occluders,
         })

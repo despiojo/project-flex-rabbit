@@ -29,6 +29,8 @@ pub enum SurfaceMaterial {
     PlainStone = 13,
     EyeSclera = 14,
     EyePupil = 15,
+    StickyGel = 16,
+    Water = 17,
 }
 
 impl SurfaceMaterial {

@@ -322,9 +322,9 @@ fn stone_masonry_sample(
     let warmth = mix(vec3<f32>(0.92, 0.94, 0.98), vec3<f32>(1.06, 0.99, 0.90), fract(h_c.z * 7.3));
     var albedo = base_tint * warmth * (0.90 + block_var + (grain - 0.5) * 0.18 + (fine - 0.5) * 0.09);
 
-    // Richer dark mortar crevices
-    albedo = mix(albedo, base_tint * 0.28, mortar * 0.88);
-    var ao = 1.0 - mortar * 0.58;
+    // Richer dark mortar crevices (Nano Banana 3 AO contrast)
+    albedo = mix(albedo, base_tint * 0.24, mortar * 0.90);
+    var ao = 1.0 - mortar * 0.72;
     var roughness = clamp(0.76 + (fine - 0.5) * 0.18 + mortar * 0.18, 0.42, 0.98);
 
     // Carved lower stone frieze trim on elevated slabs
@@ -358,7 +358,7 @@ fn stone_masonry_sample(
     );
     let moss_col = mix(vec3<f32>(0.035, 0.13, 0.015), vec3<f32>(0.12, 0.29, 0.035), fine);
     albedo = mix(albedo, moss_col, moss);
-    roughness = mix(roughness, 0.90, moss);
+    roughness = mix(roughness, 0.34, moss * 0.85);
     perturbed_n = normalize(mix(perturbed_n, n, moss * 0.55));
 
     return MasonrySample(
@@ -595,6 +595,14 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         metallic = 0.05;
         roughness = 0.04;
         ao = 1.0;
+    } else if mat_id == 16u {
+        // StickyGel (16): translucent bio-adhesive tendril & glowing contact meniscus
+        let pulse = 0.85 + 0.15 * sin(time * 7.0 + in.world_pos.y * 9.0);
+        albedo = vec3<f32>(0.08, 0.78, 0.44);
+        metallic = 0.02;
+        roughness = 0.08;
+        ao = 1.0;
+        emissive = vec3<f32>(0.16, 0.95, 0.52) * max(in.params.x, 0.5) * pulse;
     } else {
         // PlainStone (13): carved ashlar blocks with minimal moss accent
         let s = stone_masonry_sample(
@@ -629,6 +637,24 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
                     contact_ao *= (1.0 - fall);
                 }
             }
+        }
+    }
+
+    // Submerged Zone 6b water basin caustics & wet-stone splash band (strictly x in [47.6, 56.4])
+    if in.world_pos.x >= 47.6 && in.world_pos.x <= 56.4 && abs(in.world_pos.z) <= 1.55 {
+        if in.world_pos.y <= 1.55 && base_n.y > -0.35 {
+            let sun_shift = frame.sun_dir.xz / max(abs(frame.sun_dir.y), 0.35);
+            let caust_p = (in.world_pos.xz - sun_shift * (1.55 - in.world_pos.y)) * 2.4;
+            let c1 = fbm2(caust_p + vec2<f32>(time * 0.48, time * 0.22));
+            let c2 = fbm2(caust_p * 1.45 - vec2<f32>(time * 0.36, -time * 0.28));
+            let caustic = pow(smoothstep(0.46, 0.88, (c1 + c2) * 0.5), 2.2) * (0.35 + 0.65 * max(n.y, 0.0));
+            albedo *= vec3<f32>(0.84, 0.96, 1.0);
+            roughness = min(roughness, 0.26);
+            emissive += vec3<f32>(0.24, 0.72, 0.85) * caustic * 0.55;
+        } else if in.world_pos.y > 1.55 && in.world_pos.y <= 1.72 {
+            let wet = 1.0 - smoothstep(1.55, 1.72, in.world_pos.y);
+            albedo *= mix(1.0, 0.68, wet);
+            roughness = mix(roughness, 0.20, wet);
         }
     }
 
@@ -678,6 +704,35 @@ fn fs_diorama_aura(in: DioramaOut) -> @location(0) vec4<f32> {
     let n = normalize(in.world_normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let time = frame.camera_pos.w;
+    let mat_id = u32(round(in.extents_mat.w));
+
+    if mat_id == 17u {
+        // Translucent shimmering water basin: Beer-Lambert depth absorption, dual ripples & meniscus foam
+        let uv_a = in.world_pos.xz * 2.2 + vec2<f32>(time * 0.45, time * 0.20);
+        let uv_b = in.world_pos.xz * 4.1 - vec2<f32>(time * 0.34, -time * 0.28);
+        let ripple = (fbm2(uv_a) * 0.58 + fbm2(uv_b) * 0.42) - 0.5;
+        let wn = normalize(n + vec3<f32>(ripple * 0.32, 0.0, -ripple * 0.24));
+        let l_sun = normalize(-frame.sun_dir.xyz);
+        let h = normalize(v + l_sun);
+        let spec = pow(max(dot(wn, h), 0.0), 160.0) * 2.6;
+        let fresnel = pow(1.0 - max(dot(wn, v), 0.0), 2.6);
+        let top_face = smoothstep(0.65, 0.95, n.y);
+        let waterline_band = smoothstep(0.455, 0.495, in.local_pos.y) * (1.0 - top_face);
+        let weir_dist = abs(abs(in.world_pos.x - 52.0) - 0.50);
+        let weir_foam = (1.0 - smoothstep(0.0, 0.22, weir_dist)) * top_face * (0.45 + 0.55 * fbm2(uv_b));
+        let ripple_foam = top_face * smoothstep(0.20, 0.44, abs(ripple)) * 0.55;
+        let foam = clamp(ripple_foam + waterline_band * 0.85 + weir_foam * 0.72, 0.0, 1.0);
+        let depth_t = clamp(0.5 - in.local_pos.y, 0.0, 1.0);
+        let beer = exp(-vec3<f32>(2.4, 0.72, 0.48) * (0.35 + depth_t * 1.15));
+        let body_col = in.color.rgb * mix(1.35, 0.55, depth_t) * beer * 1.45;
+        let col = body_col * (0.65 + 0.35 * max(dot(wn, l_sun), 0.0))
+            + vec3<f32>(0.50, 0.92, 1.0) * fresnel * 0.62
+            + frame.sun_color.rgb * spec
+            + vec3<f32>(0.90, 0.98, 1.0) * foam * 0.75;
+        let alpha = clamp(0.24 + depth_t * 0.14 + fresnel * 0.28 + foam * 0.36 + top_face * 0.08, 0.24, 0.72);
+        return vec4<f32>(col, alpha);
+    }
+
     let ndv = clamp(dot(n, v), 0.0, 1.0);
     let fresnel = pow(1.0 - ndv, 1.85);
     let swirl = 0.5 + 0.5 * sin(in.local_pos.y * 10.0 - time * 4.5 + in.local_pos.x * 6.0);

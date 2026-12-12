@@ -464,8 +464,8 @@ impl SoftPlaygroundWorld {
         }
 
         // Zone 6b: Interactive buoyant water basin (x=48.0..56.0, surface y=1.55) with underwater weir
-        add_fixed(&mut world, &mut tracked_bodies, [47.6, 0.45, 0.0], [0.45, 0.45, 1.4], 0.0, 0.85, BodyKind::Stone);
-        add_fixed(&mut world, &mut tracked_bodies, [56.4, 0.45, 0.0], [0.45, 0.45, 1.4], 0.0, 0.85, BodyKind::Stone);
+        add_fixed(&mut world, &mut tracked_bodies, [47.6, 0.80, 0.0], [0.45, 0.80, 1.4], 0.0, 0.85, BodyKind::Stone);
+        add_fixed(&mut world, &mut tracked_bodies, [56.4, 0.80, 0.0], [0.45, 0.80, 1.4], 0.0, 0.85, BodyKind::Stone);
         add_fixed(&mut world, &mut tracked_bodies, [52.0, 1.60, 0.0], [0.50, 0.72, 1.4], 0.0, 0.65, BodyKind::MossStone);
 
         let IcosphereTopology {

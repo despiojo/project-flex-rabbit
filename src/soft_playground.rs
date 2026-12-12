@@ -98,6 +98,7 @@ fn body_style(kind: BodyKind) -> (SurfaceMaterial, [f32; 4]) {
         BodyKind::Seesaw => (SurfaceMaterial::Crate, [0.74, 0.50, 0.24, 1.0]),
         BodyKind::Pendulum => (SurfaceMaterial::IronCrate, [0.28, 0.33, 0.40, 1.0]),
         BodyKind::Gate => (SurfaceMaterial::Crate, [0.70, 0.44, 0.22, 1.0]),
+        BodyKind::FragileBrick => (SurfaceMaterial::PlainStone, [0.56, 0.40, 0.30, 1.0]),
     }
 }
 
@@ -112,9 +113,9 @@ fn build_scene_geometry(
     let vel = sim.com_vel().to_array();
     let mut poses = Vec::with_capacity(64);
     let mut floor_pose = BoxPose {
-        position: [18.5, -0.5, 0.0],
+        position: [26.0, -0.5, 0.0],
         rotation: [0.0, 0.0, 0.0, 1.0],
-        half_extents: [26.0, 0.5, 2.2],
+        half_extents: [34.0, 0.5, 2.2],
         color: Some([0.24, 0.22, 0.19, 1.0]),
         material: SurfaceMaterial::StoneFloor,
         casts_shadow: false,
@@ -272,6 +273,53 @@ fn build_scene_geometry(
     }
 
     let mut lines = Vec::new();
+    // Physical 3D volumetric sticky tendrils & glowing contact menisci on wall/ceiling/pendulum
+    for tendril in sim.adhesion_tendrils(alpha) {
+        let p_node = Vec3::from_array(tendril.node_pos);
+        let p_wall = Vec3::from_array(tendril.wall_pos);
+        let delta = p_wall - p_node;
+        let len = delta.length();
+        if len > 0.02 {
+            let dir = delta / len;
+            let rot = Quat::from_rotation_arc(Vec3::Y, dir);
+            let r = 0.026 + 0.014 * (1.0 - tendril.tension);
+            poses.push(BoxPose {
+                position: ((p_node + p_wall) * 0.5).to_array(),
+                rotation: rot.to_array(),
+                half_extents: [r, len * 0.5 + 0.02, r],
+                color: Some([0.14, 0.90, 0.52, 1.0]),
+                material: SurfaceMaterial::StickyGel,
+                shape: DioramaShape::Cylinder,
+                emissive: 0.70 + 0.75 * tendril.tension,
+                casts_shadow: false,
+                ..Default::default()
+            });
+        }
+        poses.push(BoxPose {
+            position: tendril.wall_pos,
+            half_extents: [0.064, 0.064, 0.064],
+            color: Some([0.22, 1.0, 0.64, 1.0]),
+            material: SurfaceMaterial::StickyGel,
+            shape: DioramaShape::Sphere,
+            emissive: 1.55,
+            casts_shadow: false,
+            ..Default::default()
+        });
+    }
+
+    // Translucent shimmering water basin (rendered after opaque terrain & creature via water_boxes pass)
+    let (water_center, water_half) = sim.water_bounds();
+    poses.push(BoxPose {
+        position: water_center,
+        half_extents: water_half,
+        color: Some([0.08, 0.56, 0.72, 0.48]),
+        material: SurfaceMaterial::Water,
+        shape: DioramaShape::BeveledBox,
+        emissive: 1.0,
+        casts_shadow: false,
+        ..Default::default()
+    });
+
     if show_muscles {
         for seg in sim.muscle_lines(alpha) {
             lines.push(DebugLine {
@@ -281,7 +329,7 @@ fn build_scene_geometry(
             });
         }
     }
-    if show_muscles || show_adhesion {
+    if show_debug_lines(show_muscles, show_adhesion) {
         for seg in sim.adhesion_lines(alpha) {
             lines.push(DebugLine {
                 start: seg.start,
@@ -298,6 +346,21 @@ fn build_scene_geometry(
     } else {
         [0.18, 0.88, 0.36]
     };
+    let zone_light = if com[0] > 41.0 {
+        PointLight {
+            position: [52.0, 2.2, 1.4],
+            radius: 7.5,
+            color: [0.24, 0.86, 0.96],
+            intensity: 1.6,
+        }
+    } else {
+        PointLight {
+            position: [11.4, 2.5, 1.5],
+            radius: 6.0,
+            color: [0.98, 0.76, 0.42],
+            intensity: 1.3,
+        }
+    };
     let lights = vec![
         PointLight {
             position: [com[0], com[1] + 0.55, 1.35],
@@ -311,12 +374,7 @@ fn build_scene_geometry(
             color: [1.0, 0.82, 0.34],
             intensity: 2.2,
         },
-        PointLight {
-            position: [11.4, 2.5, 1.5],
-            radius: 6.0,
-            color: [0.98, 0.76, 0.42],
-            intensity: 1.3,
-        },
+        zone_light,
         PointLight {
             position: [30.2, 3.6, 1.4],
             radius: 6.0,
@@ -326,6 +384,10 @@ fn build_scene_geometry(
     ];
 
     (poses, floor_pose, lines, lights)
+}
+
+fn show_debug_lines(show_muscles: bool, show_adhesion: bool) -> bool {
+    show_muscles || show_adhesion
 }
 
 fn camera_for(cam_x: f32, cam_y: f32, closeup: bool) -> PerspectiveCamera {
@@ -345,38 +407,47 @@ fn camera_for(cam_x: f32, cam_y: f32, closeup: bool) -> PerspectiveCamera {
 }
 
 fn scripted_record_input(step: u64, sim: &mut SoftPlaygroundWorld) -> Option<CreatureInput> {
-    if step == 125 {
+    if step == 110 {
         sim.place_creature([9.4, 2.2, 0.0]);
-    } else if step == 220 {
+    } else if step == 180 {
         sim.place_creature([16.5, 2.0, 0.0]);
-    } else if step == 330 {
+    } else if step == 250 {
         sim.place_creature([29.35, 2.0, 0.0]);
+    } else if step == 320 {
+        sim.place_creature([42.2, 0.85, 0.0]);
+    } else if step == 380 {
+        sim.place_creature([50.2, 1.4, 0.0]);
     }
     let input = match step {
         0..=35 => CreatureInput::default(),
-        36..=124 => CreatureInput {
+        36..=109 => CreatureInput {
             move_x: 1.0,
             ..Default::default()
         },
-        125..=219 => CreatureInput {
+        110..=179 => CreatureInput {
             move_x: 1.0,
-            inflate: step >= 155,
+            inflate: step >= 135,
             ..Default::default()
         },
-        220..=329 => CreatureInput {
+        180..=249 => CreatureInput {
             move_x: 1.0,
             soften: true,
             ..Default::default()
         },
-        330..=400 => CreatureInput {
+        250..=319 => CreatureInput {
             move_x: 1.0,
             move_y: 1.0,
             sticky: true,
             ..Default::default()
         },
+        320..=379 => CreatureInput {
+            move_x: 1.0,
+            inflate: true,
+            ..Default::default()
+        },
         _ => CreatureInput {
             move_x: 1.0,
-            jump: step < 410,
+            soften: true,
             ..Default::default()
         },
     };
@@ -504,9 +575,39 @@ impl SoftPlayground {
                 },
                 closeup: false,
                 show_muscles: false,
-                show_adhesion: true,
-                eye_offset: [-2.0, 2.2, 7.6],
-                target_offset: [1.4, 0.5, 0.0],
+                show_adhesion: false,
+                eye_offset: [-1.45, 1.55, 5.4],
+                target_offset: [0.95, 0.35, 0.0],
+            },
+            ShotSpec {
+                filename: "06_brick_wall_shatter.png",
+                start: Some([42.2, 0.85, 0.0]),
+                steps: 105,
+                input: CreatureInput {
+                    move_x: 1.0,
+                    inflate: true,
+                    ..Default::default()
+                },
+                closeup: false,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [-1.7, 1.75, 6.2],
+                target_offset: [1.0, 0.15, 0.0],
+            },
+            ShotSpec {
+                filename: "07_water_basin_dive.png",
+                start: Some([50.2, 1.4, 0.0]),
+                steps: 44,
+                input: CreatureInput {
+                    move_x: 1.0,
+                    soften: true,
+                    ..Default::default()
+                },
+                closeup: false,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [-1.3, 1.65, 6.4],
+                target_offset: [0.4, -0.1, 0.0],
             },
         ];
 
@@ -545,7 +646,7 @@ impl SoftPlayground {
                 theme: flex_scene::VisualTheme::Diorama,
                 time_seconds: self.sim.telemetry().steps as f32 * STEP_DT,
                 point_lights: &lights,
-                bounds_x: [-7.5, 44.5],
+                bounds_x: [-8.0, 60.0],
                 perspective: Some(cam),
             };
             let cap = renderer
@@ -593,13 +694,13 @@ impl SoftPlayground {
             self.cam_y = com[1];
             let cam = camera_for(self.cam_x, self.cam_y, false);
             let (poses, floor, lines, lights) =
-                build_scene_geometry(&self.sim, 1.0, self.input, false, true);
+                build_scene_geometry(&self.sim, 1.0, self.input, false, false);
             let visuals = RenderVisuals {
                 lighting: None,
                 theme: flex_scene::VisualTheme::Diorama,
                 time_seconds: 0.0,
                 point_lights: &lights,
-                bounds_x: [-7.5, 44.5],
+                bounds_x: [-8.0, 60.0],
                 perspective: Some(cam),
             };
             let renderer = self.renderer.as_mut().ok_or("Renderer no inicializado")?;
@@ -663,14 +764,14 @@ impl SoftPlayground {
             alpha,
             self.input,
             self.show_debug,
-            self.show_debug || t.bond_count > 0,
+            self.show_debug,
         );
         let visuals = RenderVisuals {
             lighting: None,
             theme: flex_scene::VisualTheme::Diorama,
             time_seconds: t.steps as f32 * STEP_DT,
             point_lights: &lights,
-            bounds_x: [-7.5, 44.5],
+            bounds_x: [-8.0, 60.0],
             perspective: Some(cam),
         };
         let renderer = self.renderer.as_mut().ok_or("Renderer no inicializado")?;
@@ -686,7 +787,7 @@ impl SoftPlayground {
             recorder.push(&frame.rgba).map_err(|e| e.message)?;
         }
 
-        if recording && t.steps >= 420 {
+        if recording && t.steps >= 450 {
             let summary = self
                 .recorder
                 .take()
