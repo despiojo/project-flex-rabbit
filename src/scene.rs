@@ -50,6 +50,8 @@ pub struct PhysicalScene {
     blob_visual: Option<BlobVisual>,
     scene_error_report: Option<String>,
     declarative_floor: bool,
+    theme_override: Option<flex_scene::VisualTheme>,
+    last_facing_x: Cell<f32>,
     /// Opt-in `--trace` replay drawn on top of the world; never touches physics.
     trace: Option<crate::trace::Trace>,
 }
@@ -99,6 +101,8 @@ impl PhysicalScene {
             blob_visual: None,
             scene_error_report: None,
             declarative_floor: false,
+            theme_override: None,
+            last_facing_x: Cell::new(1.0),
             trace: None,
         })
     }
@@ -201,6 +205,80 @@ impl PhysicalScene {
         self.active_scene_document.as_ref()?.lighting()
     }
 
+    pub fn set_theme_override(&mut self, theme: Option<flex_scene::VisualTheme>) {
+        self.theme_override = theme;
+    }
+
+    pub fn theme(&self) -> flex_scene::VisualTheme {
+        self.theme_override.unwrap_or_else(|| {
+            self.active_scene_document
+                .as_ref()
+                .map_or(flex_scene::VisualTheme::Classic, flex_scene::Scene::theme)
+        })
+    }
+
+    pub fn visual_time_seconds(&self) -> f32 {
+        let steps = self.simulation.diagnostics().steps as f32;
+        (steps + self.alpha.clamp(0.0, 1.0)) * self.simulation.timestep_seconds() as f32
+    }
+
+    pub fn visual_bounds_x(&self) -> [f32; 2] {
+        if let Some(camera) = self.camera_config() {
+            camera.bounds_x
+        } else {
+            let floor = self.simulation.floor_state();
+            let hx = floor.properties.half_extents[0];
+            [floor.pose.translation[0] - hx, floor.pose.translation[0] + hx]
+        }
+    }
+
+    pub fn point_lights(&self) -> Vec<crate::diorama::PointLight> {
+        if self.theme() != flex_scene::VisualTheme::Diorama {
+            return Vec::new();
+        }
+        let Some(gameplay) = self
+            .active_scene_document
+            .as_ref()
+            .and_then(flex_scene::Scene::gameplay)
+        else {
+            return Vec::new();
+        };
+        let mut lights = Vec::with_capacity(4);
+        for (index, pickup) in gameplay.pickups.iter().enumerate() {
+            if self
+                .gameplay_state
+                .as_ref()
+                .and_then(|state| state.collected().get(index))
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            if lights.len() >= 3 {
+                break;
+            }
+            let color = match pickup.ability {
+                flex_scene::AbilityName::Squeeze | flex_scene::AbilityName::Melt => [0.22, 0.85, 1.0],
+                flex_scene::AbilityName::Stick => [0.85, 0.48, 1.0],
+                flex_scene::AbilityName::Heavy => [1.0, 0.78, 0.28],
+            };
+            lights.push(crate::diorama::PointLight {
+                position: [pickup.center[0], pickup.center[1], pickup.center[2] + 0.35],
+                radius: 4.5,
+                color,
+                intensity: 1.9,
+            });
+        }
+        let goal = gameplay.goal;
+        lights.push(crate::diorama::PointLight {
+            position: [goal.center[0], goal.center[1], goal.center[2] + 0.45],
+            radius: 6.5,
+            color: [0.18, 0.96, 0.52],
+            intensity: 2.4,
+        });
+        lights
+    }
+
     pub fn camera_config(&self) -> Option<flex_scene::CameraConfig> {
         self.active_scene_document.as_ref()?.camera()
     }
@@ -230,6 +308,7 @@ impl PhysicalScene {
     }
 
     /// The player has a Rapier soft skin (appearance `jelly`).
+    #[cfg(test)]
     pub fn has_soft_body(&self) -> bool {
         self.simulation
             .controller_state()
@@ -527,6 +606,7 @@ impl PhysicalScene {
         self.blob_visual = blob_visual;
         self.scene_error_report = None;
         self.declarative_floor = true;
+        self.last_facing_x.set(1.0);
         self.alpha = 1.0;
         self.physics_step_seconds = None;
         self.resume_clock(now);
@@ -1079,10 +1159,11 @@ impl PhysicalScene {
         if let Some(trace) = &self.trace {
             lines.extend_from_slice(trace.lines(self.trace_steps()));
         }
-        if let Some(gameplay) = self
-            .active_scene_document
-            .as_ref()
-            .and_then(flex_scene::Scene::gameplay)
+        if self.theme() != flex_scene::VisualTheme::Diorama
+            && let Some(gameplay) = self
+                .active_scene_document
+                .as_ref()
+                .and_then(flex_scene::Scene::gameplay)
         {
             let [x, y, z] = gameplay.goal.center;
             let [hx, hy, hz] = gameplay.goal.half_extents;
@@ -1123,6 +1204,7 @@ impl PhysicalScene {
                     flex_scene::AbilityName::Squeeze => [0.2, 0.8, 1.0, 1.0],
                     flex_scene::AbilityName::Stick => [0.9, 0.45, 1.0, 1.0],
                     flex_scene::AbilityName::Heavy => [1.0, 0.75, 0.2, 1.0],
+                    flex_scene::AbilityName::Melt => [0.25, 0.75, 1.0, 1.0],
                 };
                 for i in 0..4 {
                     line(&mut lines, corners[i], corners[(i + 1) % 4], color);
@@ -1220,6 +1302,7 @@ impl PhysicalScene {
     }
 
     pub fn poses(&self) -> Result<Vec<BoxPose>, String> {
+        let is_diorama = self.theme() == flex_scene::VisualTheme::Diorama;
         let player = self
             .simulation
             .controller_state()
@@ -1245,6 +1328,9 @@ impl PhysicalScene {
                     if !state.enabled {
                         return Err("La física devolvió una caja deshabilitada".into());
                     }
+                    if player == Some(id) && state.linear_velocity[0].abs() > 0.15 {
+                        self.last_facing_x.set(state.linear_velocity[0].signum());
+                    }
                     let pose = state
                         .previous_pose
                         .interpolate(state.pose, self.alpha)
@@ -1264,27 +1350,46 @@ impl PhysicalScene {
                             .and_then(|scene| scene.body_render_mesh_at(index)),
                         blob: if player == Some(id) {
                             match &soft_body {
-                                Some(soft) => Some(crate::blob::soft_body_mesh(
-                                    soft,
-                                    pose.translation,
-                                    state.half_extents,
-                                    self.alpha,
-                                    heavy,
-                                )),
+                                Some(soft) => Some(if is_diorama {
+                                    crate::blob::soft_body_diorama_mesh(
+                                        soft,
+                                        pose.translation,
+                                        state.half_extents,
+                                        self.alpha,
+                                        heavy,
+                                        self.last_facing_x.get(),
+                                    )
+                                } else {
+                                    crate::blob::soft_body_mesh(
+                                        soft,
+                                        pose.translation,
+                                        state.half_extents,
+                                        self.alpha,
+                                        heavy,
+                                    )
+                                }),
                                 None => blob_mesh.clone(),
                             }
                         } else {
                             None
                         },
+                        material: crate::diorama::SurfaceMaterial::Crate,
+                        shape: crate::diorama::DioramaShape::BeveledBox,
+                        emissive: 0.0,
+                        casts_shadow: true,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-        poses.extend(
-            self.simulation
-                .platform_states()
-                .into_iter()
-                .zip(&self.simulation.scenario().platforms)
-                .map(|(state, spec)| BoxPose {
+        for (state, spec) in self
+            .simulation
+            .platform_states()
+            .into_iter()
+            .zip(&self.simulation.scenario().platforms)
+        {
+            if spec.permeable {
+                poses.extend(grate_bar_poses(state, is_diorama));
+            } else {
+                poses.push(BoxPose {
                     position: state.pose.translation,
                     rotation: state.pose.rotation,
                     half_extents: state.half_extents,
@@ -1293,11 +1398,15 @@ impl PhysicalScene {
                     } else {
                         crate::render::PLATFORM_COLOR
                     }),
-                    mesh: None,
-                    render_mesh: None,
-                    blob: None,
-                }),
-        );
+                    material: if spec.restitution > 0.0 {
+                        crate::diorama::SurfaceMaterial::BouncePad
+                    } else {
+                        crate::diorama::SurfaceMaterial::StonePlatform
+                    },
+                    ..Default::default()
+                });
+            }
+        }
         poses.extend(
             self.simulation
                 .static_mesh_states()
@@ -1315,9 +1424,104 @@ impl PhysicalScene {
                         .and_then(|scene| scene.static_render_meshes().get(index))
                         .cloned()
                         .flatten(),
-                    blob: None,
+                    material: crate::diorama::SurfaceMaterial::StonePlatform,
+                    ..Default::default()
                 }),
         );
+        if is_diorama
+            && let Some(gameplay) = self
+                .active_scene_document
+                .as_ref()
+                .and_then(flex_scene::Scene::gameplay)
+        {
+            let t = self.visual_time_seconds();
+            for (index, pickup) in gameplay.pickups.iter().enumerate() {
+                if self
+                    .gameplay_state
+                    .as_ref()
+                    .and_then(|state| state.collected().get(index))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let bob = (t * 2.6 + index as f32 * 1.3).sin() * 0.08;
+                let spin = Quat::from_rotation_y(t * 1.8 + index as f32).to_array();
+                let color = match pickup.ability {
+                    flex_scene::AbilityName::Squeeze | flex_scene::AbilityName::Melt => {
+                        [0.32, 0.88, 1.0, 1.0]
+                    }
+                    flex_scene::AbilityName::Stick => [0.85, 0.48, 1.0, 1.0],
+                    flex_scene::AbilityName::Heavy => [1.0, 0.78, 0.25, 1.0],
+                };
+                // Glowing faceted ability crystal + bright inner energy core
+                poses.push(BoxPose {
+                    position: [pickup.center[0], pickup.center[1] + bob, pickup.center[2]],
+                    rotation: spin,
+                    half_extents: [0.24, 0.34, 0.24],
+                    color: Some(color),
+                    material: crate::diorama::SurfaceMaterial::PickupOrb,
+                    shape: crate::diorama::DioramaShape::Crystal,
+                    emissive: 1.55,
+                    casts_shadow: false,
+                    ..Default::default()
+                });
+                poses.push(BoxPose {
+                    position: [pickup.center[0], pickup.center[1] + bob, pickup.center[2]],
+                    half_extents: [0.10, 0.10, 0.10],
+                    color: Some([0.65, 0.94, 1.0, 1.0]),
+                    material: crate::diorama::SurfaceMaterial::PickupOrb,
+                    shape: crate::diorama::DioramaShape::Sphere,
+                    emissive: 1.9,
+                    casts_shadow: false,
+                    ..Default::default()
+                });
+            }
+
+            // 3D Carved stone-and-brass shrine gate & glowing emerald portal
+            let [gx, gy, gz] = gameplay.goal.center;
+            let [ghx, ghy, _ghz] = gameplay.goal.half_extents;
+            let base_y = gy - ghy;
+            poses.push(BoxPose {
+                position: [gx, base_y + 0.08, gz],
+                half_extents: [ghx * 0.92, 0.08, 0.48],
+                color: Some([0.46, 0.41, 0.34, 1.0]),
+                material: crate::diorama::SurfaceMaterial::GoalFrame,
+                shape: crate::diorama::DioramaShape::BeveledBox,
+                casts_shadow: true,
+                ..Default::default()
+            });
+            for side in [-1.0_f32, 1.0] {
+                poses.push(BoxPose {
+                    position: [gx + side * ghx * 0.70, base_y + ghy * 0.76, gz],
+                    half_extents: [0.13, ghy * 0.70, 0.22],
+                    color: Some([0.46, 0.41, 0.34, 1.0]),
+                    material: crate::diorama::SurfaceMaterial::GoalFrame,
+                    shape: crate::diorama::DioramaShape::BeveledBox,
+                    casts_shadow: true,
+                    ..Default::default()
+                });
+            }
+            poses.push(BoxPose {
+                position: [gx, base_y + ghy * 1.48, gz],
+                half_extents: [ghx * 0.88, 0.11, 0.24],
+                color: Some([0.46, 0.41, 0.34, 1.0]),
+                material: crate::diorama::SurfaceMaterial::GoalFrame,
+                shape: crate::diorama::DioramaShape::BeveledBox,
+                casts_shadow: true,
+                ..Default::default()
+            });
+            poses.push(BoxPose {
+                position: [gx, base_y + ghy * 0.74, gz],
+                half_extents: [ghx * 0.46, ghy * 0.64, 0.18],
+                color: Some([0.06, 0.90, 0.38, 1.0]),
+                material: crate::diorama::SurfaceMaterial::GoalCore,
+                shape: crate::diorama::DioramaShape::Cylinder,
+                emissive: 1.4,
+                casts_shadow: false,
+                ..Default::default()
+            });
+        }
         if let Some(trace) = &self.trace {
             poses.extend_from_slice(trace.boxes(self.trace_steps()));
         }
@@ -1330,12 +1534,104 @@ impl PhysicalScene {
             position: floor.pose.translation,
             rotation: floor.pose.rotation,
             half_extents: floor.properties.half_extents,
-            color: None,
-            mesh: None,
-            render_mesh: None,
-            blob: None,
+            material: crate::diorama::SurfaceMaterial::StoneFloor,
+            casts_shadow: false,
+            ..Default::default()
         }
     }
+}
+
+fn grate_bar_poses(state: flex_physics::PlatformState, is_diorama: bool) -> Vec<BoxPose> {
+    let center = Vec3::from_array(state.pose.translation);
+    let rotation = Quat::from_array(state.pose.rotation);
+    let [hx, hy, hz] = state.half_extents;
+    let bar = |local: Vec3, half_extents: [f32; 3], rot: Quat, shape: crate::diorama::DioramaShape| BoxPose {
+        position: (center + rotation * local).to_array(),
+        rotation: (rotation * rot).to_array(),
+        half_extents,
+        color: Some(crate::render::GRATE_COLOR),
+        material: crate::diorama::SurfaceMaterial::Grate,
+        shape,
+        casts_shadow: true,
+        ..Default::default()
+    };
+    let mut bars = Vec::new();
+    if hx >= hy {
+        let count = (((2.0 * hx) / 0.30).round() as usize).clamp(3, 24);
+        let bar_hx = (hx / (count as f32 * 2.2)).clamp(0.025, 0.055).min(hx);
+        let rim_hy = (hy * 0.18).min(0.025);
+        bars.push(bar(
+            Vec3::new(0.0, hy - rim_hy, 0.0),
+            [hx, rim_hy, hz],
+            Quat::IDENTITY,
+            crate::diorama::DioramaShape::BeveledBox,
+        ));
+        bars.push(bar(
+            Vec3::new(0.0, -(hy - rim_hy), 0.0),
+            [hx, rim_hy, hz],
+            Quat::IDENTITY,
+            crate::diorama::DioramaShape::BeveledBox,
+        ));
+        let span = (hx - bar_hx).max(0.0);
+        for i in 0..count {
+            let t = i as f32 / (count - 1) as f32 * 2.0 - 1.0;
+            if is_diorama {
+                for &z_off in &[-hz * 0.55, 0.0, hz * 0.55] {
+                    bars.push(bar(
+                        Vec3::new(t * span, 0.0, z_off),
+                        [bar_hx, hy, bar_hx.max(0.05)],
+                        Quat::IDENTITY,
+                        crate::diorama::DioramaShape::Cylinder,
+                    ));
+                }
+            } else {
+                bars.push(bar(
+                    Vec3::new(t * span, 0.0, 0.0),
+                    [bar_hx, hy, hz],
+                    Quat::IDENTITY,
+                    crate::diorama::DioramaShape::BeveledBox,
+                ));
+            }
+        }
+    } else {
+        let count = (((2.0 * hy) / 0.28).round() as usize).clamp(3, 24);
+        let rung_hy = (hy / (count as f32 * 2.2)).clamp(0.025, 0.05).min(hy);
+        let post_hx = (hx * 0.18).min(0.03);
+        bars.push(bar(
+            Vec3::new(-(hx - post_hx), 0.0, 0.0),
+            [post_hx, hy, hz],
+            Quat::IDENTITY,
+            crate::diorama::DioramaShape::BeveledBox,
+        ));
+        bars.push(bar(
+            Vec3::new(hx - post_hx, 0.0, 0.0),
+            [post_hx, hy, hz],
+            Quat::IDENTITY,
+            crate::diorama::DioramaShape::BeveledBox,
+        ));
+        let span = (hy - rung_hy).max(0.0);
+        for i in 0..count {
+            let t = i as f32 / (count - 1) as f32 * 2.0 - 1.0;
+            if is_diorama {
+                for &z_off in &[-hz * 0.55, 0.0, hz * 0.55] {
+                    bars.push(bar(
+                        Vec3::new(0.0, t * span, z_off),
+                        [rung_hy, hx, rung_hy.max(0.05)],
+                        Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                        crate::diorama::DioramaShape::Cylinder,
+                    ));
+                }
+            } else {
+                bars.push(bar(
+                    Vec3::new(0.0, t * span, 0.0),
+                    [hx, rung_hy, hz],
+                    Quat::IDENTITY,
+                    crate::diorama::DioramaShape::BeveledBox,
+                ));
+            }
+        }
+    }
+    bars
 }
 
 fn validate_parameters(p: &Parameters) -> Result<(), String> {
@@ -2111,6 +2407,13 @@ mod tests {
         assert!(deformation > 0.05, "jumps and walls deform the skin");
         assert_eq!(won_at, Some(514));
         scene.reset(now).unwrap();
+        scene
+            .simulation
+            .set_abilities(flex_physics::Abilities {
+                melt: true,
+                ..flex_physics::Abilities::default()
+            })
+            .unwrap();
         scene.set_player_input(ControlInput {
             melt: true,
             ..ControlInput::default()
@@ -2394,6 +2697,65 @@ mod tests {
             PhysicalScene::new().unwrap().poses().unwrap()[0].color,
             None
         );
+    }
+
+    #[test]
+    fn grate_platforms_emit_multiple_render_bars_within_bounds() {
+        let mut scene = PhysicalScene::new().unwrap();
+        let document = serde_json::json!({
+            "format": "flex-scene",
+            "version": 1,
+            "platforms": [
+                {
+                    "id": "solid",
+                    "center": [0.0, 1.0, 0.0],
+                    "half_extents": [1.0, 0.25, 0.5]
+                },
+                {
+                    "id": "floor_grate",
+                    "center": [3.0, 2.0, 0.0],
+                    "half_extents": [1.2, 0.2, 0.5],
+                    "permeable": true
+                },
+                {
+                    "id": "wall_grate",
+                    "center": [6.0, 1.5, 0.0],
+                    "half_extents": [0.2, 1.5, 0.5],
+                    "permeable": true
+                }
+            ]
+        });
+        scene
+            .load_document(
+                flex_scene::parse(document.to_string().as_bytes()).unwrap(),
+                "grates".into(),
+                None,
+                Instant::now(),
+            )
+            .unwrap();
+        let poses = scene.poses().unwrap();
+        // 1 solid platform + floor grate bars + wall grate bars.
+        assert!(poses.len() > 8);
+        assert_eq!(poses[0].color, Some(crate::render::PLATFORM_COLOR));
+        for bar in &poses[1..] {
+            assert_eq!(bar.color, Some(crate::render::GRATE_COLOR));
+            let center = if bar.position[0] < 4.5 {
+                [3.0_f32, 2.0, 0.0]
+            } else {
+                [6.0_f32, 1.5, 0.0]
+            };
+            let half = if bar.position[0] < 4.5 {
+                [1.2_f32, 0.2, 0.5]
+            } else {
+                [0.2_f32, 1.5, 0.5]
+            };
+            for axis in 0..3 {
+                assert!(
+                    (bar.position[axis] - center[axis]).abs() + bar.half_extents[axis]
+                        <= half[axis] + 1e-5
+                );
+            }
+        }
     }
 
     #[test]

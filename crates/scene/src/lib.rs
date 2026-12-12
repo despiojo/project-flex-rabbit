@@ -161,6 +161,7 @@ pub struct Scene {
     appearance: Appearance,
     camera: Option<CameraConfig>,
     lighting: Option<Lighting>,
+    theme: VisualTheme,
     start_abilities: Abilities,
     body_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
     static_render_meshes: Vec<Option<Arc<flex_model::Mesh>>>,
@@ -182,6 +183,14 @@ pub enum Appearance {
     Sponge,
     /// Rapier soft skin around the player's box; the collider is unchanged.
     Jelly,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualTheme {
+    #[default]
+    Classic,
+    Diorama,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -450,6 +459,9 @@ impl Scene {
     pub fn lighting(&self) -> Option<&Lighting> {
         self.lighting.as_ref()
     }
+    pub fn theme(&self) -> VisualTheme {
+        self.theme
+    }
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -547,6 +559,8 @@ struct SceneFile {
     #[serde(default, deserialize_with = "optional_lighting")]
     lighting: Option<Lighting>,
     #[serde(default)]
+    theme: VisualTheme,
+    #[serde(default)]
     camera: Option<CameraDef>,
 }
 
@@ -568,6 +582,7 @@ struct PlatformDef {
     friction: f32,
     #[serde(deserialize_with = "lossy")]
     restitution: f32,
+    permeable: bool,
 }
 
 impl Default for PlatformDef {
@@ -580,6 +595,7 @@ impl Default for PlatformDef {
             angle_z: p.angle_z,
             friction: p.friction,
             restitution: p.restitution,
+            permeable: p.permeable,
         }
     }
 }
@@ -614,27 +630,37 @@ struct PlayerDef {
     wall_jump_speed_x: f32,
     #[serde(deserialize_with = "lossy")]
     heavy_mass_scale: f32,
+    #[serde(deserialize_with = "lossy")]
+    melt_height_scale: f32,
+    #[serde(deserialize_with = "lossy")]
+    melt_width_scale: f32,
+    #[serde(deserialize_with = "lossy")]
+    melt_speed_scale: f32,
+    #[serde(deserialize_with = "lossy")]
+    melt_mass_scale: f32,
     start_abilities: Vec<AbilityName>,
     appearance: Appearance,
 }
 
-/// Ability names accepted by `player.start_abilities`.
+/// Ability names accepted by `player.start_abilities` and `gameplay.pickups`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AbilityName {
     Squeeze,
     Stick,
     Heavy,
+    Melt,
 }
 
 impl AbilityName {
-    pub const ALL: [AbilityName; 3] = [Self::Squeeze, Self::Stick, Self::Heavy];
+    pub const ALL: [AbilityName; 4] = [Self::Squeeze, Self::Stick, Self::Heavy, Self::Melt];
 
     pub fn parse_name(name: &str) -> Option<Self> {
         match name {
             "squeeze" => Some(Self::Squeeze),
             "stick" => Some(Self::Stick),
             "heavy" => Some(Self::Heavy),
+            "melt" => Some(Self::Melt),
             _ => None,
         }
     }
@@ -644,6 +670,7 @@ impl AbilityName {
             Self::Squeeze => "squeeze",
             Self::Stick => "stick",
             Self::Heavy => "heavy",
+            Self::Melt => "melt",
         }
     }
 
@@ -652,6 +679,7 @@ impl AbilityName {
             Self::Squeeze => abilities.squeeze,
             Self::Stick => abilities.stick,
             Self::Heavy => abilities.heavy,
+            Self::Melt => abilities.melt,
         }
     }
 
@@ -660,6 +688,7 @@ impl AbilityName {
             Self::Squeeze => abilities.squeeze = true,
             Self::Stick => abilities.stick = true,
             Self::Heavy => abilities.heavy = true,
+            Self::Melt => abilities.melt = true,
         }
     }
 }
@@ -683,6 +712,10 @@ impl Default for PlayerDef {
             wall_slide_speed: c.wall_slide_speed,
             wall_jump_speed_x: c.wall_jump_speed_x,
             heavy_mass_scale: c.heavy_mass_scale,
+            melt_height_scale: c.melt_height_scale,
+            melt_width_scale: c.melt_width_scale,
+            melt_speed_scale: c.melt_speed_scale,
+            melt_mass_scale: c.melt_mass_scale,
             start_abilities: Vec::new(),
             appearance: Appearance::Box,
         }
@@ -1561,6 +1594,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             angle_z: platform.angle_z,
             friction: platform.friction,
             restitution: platform.restitution,
+            permeable: platform.permeable,
         });
     }
     let mut static_meshes = Vec::with_capacity(file.meshes.len());
@@ -1633,6 +1667,10 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             ("squeeze_width_scale", player.squeeze_width_scale, 1.0, 2.0),
             ("wall_normal_min_x", player.wall_normal_min_x, 0.0, 1.0),
             ("heavy_mass_scale", player.heavy_mass_scale, 1.0, 20.0),
+            ("melt_height_scale", player.melt_height_scale, 0.15, 1.0),
+            ("melt_width_scale", player.melt_width_scale, 0.5, 2.0),
+            ("melt_speed_scale", player.melt_speed_scale, 0.1, 1.0),
+            ("melt_mass_scale", player.melt_mass_scale, 0.01, 1.0),
         ] {
             e.within(value, min, max, format!("/player/{field}"));
         }
@@ -1694,6 +1732,10 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
             wall_slide_speed: player.wall_slide_speed,
             wall_jump_speed_x: player.wall_jump_speed_x,
             heavy_mass_scale: player.heavy_mass_scale,
+            melt_height_scale: player.melt_height_scale,
+            melt_width_scale: player.melt_width_scale,
+            melt_speed_scale: player.melt_speed_scale,
+            melt_mass_scale: player.melt_mass_scale,
             soft_body,
         })
     });
@@ -1814,6 +1856,7 @@ fn validate(file: SceneFile, models: &mut Models) -> Result<Scene, Vec<SceneErro
         appearance,
         camera,
         lighting: file.lighting,
+        theme: file.theme,
         start_abilities,
         body_render_meshes,
         static_render_meshes,

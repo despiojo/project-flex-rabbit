@@ -181,28 +181,33 @@ headless se valida con `cargo +1.99.1-x86_64-pc-windows-msvc test --locked
 --manifest-path crates\scene\Cargo.toml --test campaign`; rutas y límites
 medidos están en [`crates/scene/README.md`](crates/scene/README.md).
 
-La segunda campaña de habilidades es independiente y también opt-in:
+La segunda campaña de habilidades es independiente y también opt-in (cuatro
+niveles):
 
 ```powershell
 cargo +1.99.1-x86_64-pc-windows-msvc run --locked -- --campaign schemas\examples\campaign-2\campaign.json
 ```
 
 En sus niveles, A/D o flechas mueven, Espacio salta, Abajo/C mantiene
-`squeeze`, y Mayús izquierda/X mantiene `heavy`; `stick` permite deslizarse y
-saltar desde una pared al empujar hacia ella. R reinicia el nivel y Enter
-avanza después de ganar. El título indica nivel, resultado, tiempo, caídas y
-habilidades disponibles. Las rutas headless ganan en 342, 514 y 529 pasos;
-el nivel 3 necesita `heavy` y termina con la caja empujada hasta X=18,750 m.
+`squeeze`, Mayús izquierda/X mantiene `heavy` y **F** mantiene `melt` (una vez
+desbloqueado); `stick` permite deslizarse y saltar desde una pared al empujar
+hacia ella. R reinicia el nivel y Enter avanza después de ganar. El título
+indica nivel, resultado, tiempo, caídas y habilidades disponibles. Las rutas
+headless ganan en 342, 514, 529 y 678 pasos; el nivel 3 necesita `heavy`
+(caja en X=18,750 m), y el nivel 4 combina `melt`, rejillas permeables
+(`permeable: true`, dibujadas como barrotes 3D cian), `heavy` y `stick`.
 La campaña usa `appearance: "jelly"`: el jugador es la misma caja de
 gameplay rodeada por una **piel de 20 partículas Rapier**. Cada partícula
 está unida a su punto de reposo en la caja y a sus vecinas por juntas
 elásticas de Rapier, y choca con el suelo, plataformas y cajas. Al aterrizar,
 el suelo frena las partículas inferiores y la inercia aplasta y ensancha la
 piel, que rebota y se recupera; la malla verde se reconstruye cada fotograma
-con las posiciones físicas, sin escalas animadas. Mantén **F** para licuarla:
-las juntas de forma se sueltan, las partículas chocan entre sí con poca
-fricción y se extienden en un charco azul que fluye con A/D; al soltar F, se
-recompone. El título lo recuerda con «F: licuar».
+con las posiciones físicas, sin escalas animadas. Con `melt` desbloqueado y
+manteniendo **F**, el jugador reduce su altura (0,25×), atraviesa rejillas
+permeables y rendijas muy bajas sin poder saltar ni activar `stick`/`heavy`,
+y su piel se convierte en un charco azul que fluye con A/D; al soltar F, se
+recompone en cuanto el núcleo sale de las rejillas y tiene espacio libre. El
+título de campaña lista `melt (F)` en `Habilidades` cuando se ha obtenido.
 La implementación y los límites medidos están en
 [`crates/scene/README.md`](crates/scene/README.md).
 El ensayo aislado de muelles y sus límites están en

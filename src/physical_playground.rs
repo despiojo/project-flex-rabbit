@@ -159,6 +159,8 @@ fn geometry(blob: &PhysicalBlob, triangles: &[[usize; 3]]) -> (Vec<BoxPose>, Vec
             } else {
                 [0.65, 0.35, 0.95, 1.0]
             },
+            liquid,
+            ..Default::default()
         }),
         ..Default::default()
     };

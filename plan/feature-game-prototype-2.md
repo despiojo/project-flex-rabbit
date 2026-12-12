@@ -2,7 +2,7 @@
 goal: Ability-based progression with a reactive blob player, plus an isolated spring-cluster blob experiment
 version: 2.0
 date_created: 2026-12-01
-last_updated: 2026-12-11
+last_updated: 2026-12-12
 owner: project-flex-rabbit
 status: 'In progress'
 tags: [feature, gameplay, prototype, progression, abilities, blob, camera, experiment, rust]
@@ -137,17 +137,32 @@ plan.
 |------|-------------|-----------|------|
 | TASK-023 | Run all affected test suites (TEST-001–TEST-007) and clippy. Play `--campaign schemas\examples\campaign-2\campaign.json` on Vulkan by keyboard: all three levels, at least one deliberate loss per level, and one attempt to pass each gate without its ability. Record win steps, ability feel (squeeze, stick, heavy), blob look (does it read as soft and reactive) and camera behavior, itemizing each check. | Partial: headless suites and scene validation pass; strict clippy `--all-targets` passes; live keyboard acceptance pending | 2026-12-11 |
 | TASK-024 | Capture one APNG of a scripted live run of the three levels over the pipe into `docs\album\YYYY-MM-DD-ability-campaign.png` (date of capture, never overwriting) and add its row to `docs\album\README.md`. | Pending: live `frame_record` unavailable in this session | |
-| TASK-025 | Document in Spanish: abilities and their tuning in `crates\physics` docs and `crates\scene\README.md` (with measured results and limits), `appearance`, pickups, `detection` and `camera` in `crates\scene\README.md`, the new MCP tool and fields in `crates\agent\README.md`, the second campaign and keys in `README.md` (section *Motor*); update `plan\architecture-engine-foundation-1.md` and `docs\agentic.md`. Set this plan's status to `Completed` only when TASK-001–TASK-024 are done. | Yes | 2026-12-11 |
+| TASK-025 | Document in Spanish: abilities and their tuning in `crates\physics` docs and `crates\scene\README.md` (with measured results and limits), `appearance`, pickups, `detection` and `camera` in `crates\scene\README.md`, the new MCP tool and fields in `crates\agent\README.md`, the second campaign and keys in `README.md` (section *Motor*); update `plan\architecture-engine-foundation-1.md` and `docs\agentic.md`. Set this plan's status to `Completed` only when TASK-001–TASK-024 are done. | Yes | 2026-12-12 |
 
 The second campaign now selects the `jelly` appearance (previously `sponge`):
 the gameplay box keeps its collider and controller, and a Rapier skin of 20
 particles (joint motors to home points, neighbour springs, world contacts)
 deforms on landing and turns into a cohesive puddle while melt (F) is held.
-The skin applies real forces to the core, so headless routes now win at
-342/514/529 steps (sponge/box: 342/458/532). `blob` and `sponge` remain
+The skin applies real forces to the core, so headless routes for levels 1–3 win
+at 342/514/529 steps (sponge/box: 342/458/532). `blob` and `sponge` remain
 available as render-only profiles. This revisits ALT-002 with a hybrid: the
 many-body skin does not replace ground detection, controller, camera or
 pickups.
+
+Follow-up (2026-12-12): `melt` is now the 4th unlockable progression ability in
+`Abilities` (`start_abilities`, `pickups`, `sim_set_abilities`, HUD `melt (F)`),
+paired with `platforms[].permeable` (grate collision group `GROUP_31`,
+render-only 3D cyan bars in `src\scene.rs`). While `liquid`, the core shrinks
+(`0.25` height, `0.65` speed, `0.1` mass), disables jump/`stick`/`heavy`,
+crosses grates while still colliding with solid platforms and dynamic boxes, and
+waits for clearance (including grates) before re-solidifying; `jelly` particles
+keep per-particle grate pass-through (`pass_grates`) until returning near home
+clear of grates. Added `schemas\examples\campaign-2\level-4.scene.json` ("La
+rejilla fluida") combining all 4 abilities: headless campaign wins at
+342/514/529/678 steps and fails idle or when `melt`, `heavy` or `stick` is
+removed; live Vulkan capture (`docs\album\2026-12-12-melt-grates-level-4.png`,
+354 frames, 640x360) wins at step 682. Human keyboard acceptance (TASK-023) and
+TASK-022/TASK-024 APNGs remain open, so status stays `In progress`.
 
 ## 3. Alternatives
 

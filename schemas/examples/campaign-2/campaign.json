@@ -5,6 +5,7 @@
   "levels": [
     "level-1.scene.json",
     "level-2.scene.json",
-    "level-3.scene.json"
+    "level-3.scene.json",
+    "level-4.scene.json"
   ]
 }

@@ -16,6 +16,8 @@ use super::*;
 
 /// Collision group reserved for skin particles.
 const PARTICLE_GROUP: Group = Group::GROUP_32;
+/// Collision group reserved for permeable platforms (grates).
+pub(crate) const GRATE_GROUP: Group = Group::GROUP_31;
 pub const MIN_SOFT_PARTICLES: u32 = 8;
 pub const MAX_SOFT_PARTICLES: u32 = 64;
 /// Exponent of the superellipse used for home points (1 is an ellipse).
@@ -111,10 +113,12 @@ struct Particle {
     home_joint: ImpulseJointHandle,
     neighbour_joint: ImpulseJointHandle,
     previous_position: Vector,
+    pass_grates: bool,
 }
 
 pub(crate) struct SoftBodyRuntime {
     spec: SoftBodySpec,
+    core: RigidBodyHandle,
     /// Unit superellipse directions, scaled by the core's current extents.
     directions: Vec<[f32; 2]>,
     particles: Vec<Particle>,
@@ -124,8 +128,8 @@ pub(crate) struct SoftBodyRuntime {
 
 fn home_offset(direction: [f32; 2], half: [f32; 2], radius: f32) -> Vector {
     Vector::new(
-        direction[0] * (half[0] - radius),
-        direction[1] * (half[1] - radius),
+        direction[0] * (half[0] - radius).max(0.0),
+        direction[1] * (half[1] - radius).max(0.0),
         0.0,
     )
 }
@@ -136,29 +140,38 @@ fn neighbour_rest(directions: &[[f32; 2]], i: usize, half: [f32; 2], radius: f32
         .length()
 }
 
-fn particle_groups(liquid: bool) -> InteractionGroups {
-    let filter = if liquid {
-        Group::ALL
-    } else {
-        Group::ALL ^ PARTICLE_GROUP
-    };
+fn particle_groups(liquid: bool, pass_grates: bool) -> InteractionGroups {
+    let mut filter = Group::ALL;
+    if !liquid {
+        filter ^= PARTICLE_GROUP;
+    }
+    if liquid || pass_grates {
+        filter ^= GRATE_GROUP;
+    }
     InteractionGroups::new(PARTICLE_GROUP, filter, InteractionTestMode::And)
+}
+
+/// Collision groups for the player's core collider.
+pub(crate) fn core_groups(has_soft_body: bool, liquid: bool) -> InteractionGroups {
+    if !has_soft_body && !liquid {
+        return InteractionGroups::all();
+    }
+    let mut filter = Group::ALL;
+    if has_soft_body {
+        filter ^= PARTICLE_GROUP;
+    }
+    if liquid {
+        filter ^= GRATE_GROUP;
+    }
+    InteractionGroups::new(Group::ALL, filter, InteractionTestMode::And)
 }
 
 /// Groups for colliders and queries that must ignore skin particles.
 pub(crate) fn without_particles() -> InteractionGroups {
-    InteractionGroups::new(
-        Group::ALL,
-        Group::ALL ^ PARTICLE_GROUP,
-        InteractionTestMode::And,
-    )
+    core_groups(true, false)
 }
 
 impl SoftBodyRuntime {
-    pub(crate) fn is_liquid(&self) -> bool {
-        self.liquid
-    }
-
     pub(crate) fn build(
         world: &mut PhysicsWorld,
         spec: SoftBodySpec,
@@ -191,7 +204,7 @@ impl SoftBodyRuntime {
                     .mass(spec.particle_mass)
                     .friction(spec.friction)
                     .restitution(0.0)
-                    .collision_groups(particle_groups(false)),
+                    .collision_groups(particle_groups(false, false)),
             );
             let mut joint = GenericJointBuilder::new(JointAxesMask::empty())
                 .local_anchor1(offset)
@@ -217,10 +230,12 @@ impl SoftBodyRuntime {
                 home_joint,
                 neighbour_joint,
                 previous_position: position,
+                pass_grates: false,
             });
         }
         Self {
             spec,
+            core,
             directions,
             particles,
             liquid: false,
@@ -245,59 +260,96 @@ impl SoftBodyRuntime {
             let body = &mut world.bodies[p.body];
             p.previous_position = body.translation();
             body.reset_forces(false);
-            if liquid && flow.0 != 0.0 {
-                let (target, acceleration) = flow;
-                let dv = (target - body.linvel().x).clamp(-acceleration * dt, acceleration * dt);
-                body.add_force(Vector::X * self.spec.particle_mass * dv / dt, true);
+            if liquid {
+                p.pass_grates = true;
+                if flow.0 != 0.0 {
+                    let (target, acceleration) = flow;
+                    let dv = (target - body.linvel().x).clamp(-acceleration * dt, acceleration * dt);
+                    body.add_force(Vector::X * self.spec.particle_mass * dv / dt, true);
+                }
             }
         }
         let half = [half_extents[0], half_extents[1]];
-        if liquid == self.liquid && half == self.applied_half_extents {
-            return;
-        }
-        let s = self.spec;
-        let r = s.particle_radius;
-        for (i, p) in self.particles.iter().enumerate() {
-            let (anchor, stiffness, damping, neighbour) = if liquid {
-                (
-                    Vector::new(0.0, -(half[1] - r), 0.0),
-                    s.liquid_stiffness,
-                    s.liquid_damping,
-                    0.0,
-                )
-            } else {
-                (
-                    home_offset(self.directions[i], half, r),
-                    s.stiffness,
-                    s.damping,
-                    s.neighbour_stiffness,
-                )
-            };
-            if let Some(joint) = world.impulse_joints.get_mut(p.home_joint, true) {
-                joint.data.set_local_anchor1(anchor);
-                joint
-                    .data
-                    .set_motor_position(JointAxis::LinX, 0.0, stiffness, damping);
-                joint
-                    .data
-                    .set_motor_position(JointAxis::LinY, 0.0, stiffness, damping);
+        if liquid != self.liquid || half != self.applied_half_extents {
+            let s = self.spec;
+            let r = s.particle_radius;
+            for (i, p) in self.particles.iter().enumerate() {
+                let (anchor, stiffness, damping, neighbour) = if liquid {
+                    (
+                        Vector::new(0.0, -(half[1] - r).max(0.0), 0.0),
+                        s.liquid_stiffness,
+                        s.liquid_damping,
+                        0.0,
+                    )
+                } else {
+                    (
+                        home_offset(self.directions[i], half, r),
+                        s.stiffness,
+                        s.damping,
+                        s.neighbour_stiffness,
+                    )
+                };
+                if let Some(joint) = world.impulse_joints.get_mut(p.home_joint, true) {
+                    joint.data.set_local_anchor1(anchor);
+                    joint
+                        .data
+                        .set_motor_position(JointAxis::LinX, 0.0, stiffness, damping);
+                    joint
+                        .data
+                        .set_motor_position(JointAxis::LinY, 0.0, stiffness, damping);
+                }
+                let rest = neighbour_rest(&self.directions, i, half, r);
+                if let Some(joint) = world.impulse_joints.get_mut(p.neighbour_joint, true) {
+                    joint
+                        .data
+                        .set_motor_position(JointAxis::LinX, rest, neighbour, damping);
+                }
+                let collider = &mut world.colliders[p.collider];
+                collider.set_friction(if liquid {
+                    s.liquid_friction
+                } else {
+                    s.friction
+                });
+                collider.set_collision_groups(particle_groups(liquid, p.pass_grates));
             }
-            let rest = neighbour_rest(&self.directions, i, half, r);
-            if let Some(joint) = world.impulse_joints.get_mut(p.neighbour_joint, true) {
-                joint
-                    .data
-                    .set_motor_position(JointAxis::LinX, rest, neighbour, damping);
-            }
-            let collider = &mut world.colliders[p.collider];
-            collider.set_friction(if liquid {
-                s.liquid_friction
-            } else {
-                s.friction
-            });
-            collider.set_collision_groups(particle_groups(liquid));
+            self.liquid = liquid;
+            self.applied_half_extents = half;
         }
-        self.liquid = liquid;
-        self.applied_half_extents = half;
+        if !liquid {
+            let r = self.spec.particle_radius;
+            let threshold = (r * 2.5).max(0.15);
+            let core_pos = *world.bodies[self.core].position();
+            let probe = Ball::new(r * 0.9);
+            let grate_filter = QueryFilter::default().groups(InteractionGroups::new(
+                Group::ALL,
+                GRATE_GROUP,
+                InteractionTestMode::And,
+            ));
+            let mut cleared = Vec::new();
+            for (i, p) in self.particles.iter().enumerate() {
+                if !p.pass_grates {
+                    continue;
+                }
+                let pos = world.bodies[p.body].translation();
+                let home = core_pos.transform_point(home_offset(self.directions[i], half, r));
+                if (pos - home).length() > threshold {
+                    continue;
+                }
+                let mut probe_pos = core_pos;
+                probe_pos.translation = pos;
+                let overlapping_grate = world
+                    .intersect_shape(probe_pos, &probe, grate_filter)
+                    .any(|(_, c)| c.collision_groups().memberships == GRATE_GROUP);
+                if !overlapping_grate {
+                    cleared.push(i);
+                }
+            }
+            for i in cleared {
+                let p = &mut self.particles[i];
+                p.pass_grates = false;
+                world.colliders[p.collider].set_collision_groups(particle_groups(false, false));
+            }
+        }
     }
 
     pub(crate) fn state(&self, world: &PhysicsWorld, contacts_valid: bool) -> SoftBodyState {
@@ -350,7 +402,13 @@ impl Simulation {
             return;
         };
         let half = self.boxes[c.spec.body.0].half_extents;
-        let flow = (c.input.move_x * c.spec.max_speed, c.spec.acceleration);
-        soft.update(&mut self.world, c.input.melt, half, flow);
+        let liquid = c.shape == BodyShape::Liquid;
+        let speed = if liquid {
+            c.spec.max_speed * c.spec.melt_speed_scale
+        } else {
+            c.spec.max_speed
+        };
+        let flow = (c.input.move_x * speed, c.spec.acceleration);
+        soft.update(&mut self.world, liquid, half, flow);
     }
 }

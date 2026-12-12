@@ -14,6 +14,28 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const PLAYER_COLOR: [f32; 4] = [1.0, 0.8, 0.12, 1.0];
 pub const PLATFORM_COLOR: [f32; 4] = [0.4, 0.25, 0.65, 1.0];
 pub const BOUNCE_PAD_COLOR: [f32; 4] = [1.0, 0.3, 0.08, 1.0];
+pub const GRATE_COLOR: [f32; 4] = [0.35, 0.72, 0.85, 1.0];
+
+#[derive(Clone, Copy, Debug)]
+pub struct RenderVisuals<'a> {
+    pub lighting: Option<&'a flex_scene::Lighting>,
+    pub theme: flex_scene::VisualTheme,
+    pub time_seconds: f32,
+    pub point_lights: &'a [crate::diorama::PointLight],
+    pub bounds_x: [f32; 2],
+}
+
+impl Default for RenderVisuals<'_> {
+    fn default() -> Self {
+        Self {
+            lighting: None,
+            theme: flex_scene::VisualTheme::Classic,
+            time_seconds: 0.0,
+            point_lights: &[],
+            bounds_x: [-16.0, 16.0],
+        }
+    }
+}
 
 /// World-space box pose in metres; rotation is a unit quaternion in x/y/z/w order.
 /// With `mesh`, the triangles are drawn in body space at scale 1 and `half_extents`
@@ -27,15 +49,35 @@ pub struct BoxPose {
     pub mesh: Option<Arc<MeshShape>>,
     pub render_mesh: Option<Arc<flex_model::Mesh>>,
     pub blob: Option<BlobMesh>,
+    pub material: crate::diorama::SurfaceMaterial,
+    pub shape: crate::diorama::DioramaShape,
+    pub emissive: f32,
+    pub casts_shadow: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct BlobMesh {
     pub vertices: Vec<BlobVertex>,
     pub color: [f32; 4],
+    pub liquid: bool,
+    pub heavy: bool,
+    pub facing_x: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+impl Default for BlobMesh {
+    fn default() -> Self {
+        Self {
+            vertices: Vec::new(),
+            color: [0.36, 0.82, 0.52, 1.0],
+            liquid: false,
+            heavy: false,
+            facing_x: 1.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct BlobVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
@@ -59,6 +101,10 @@ impl Default for BoxPose {
             mesh: None,
             render_mesh: None,
             blob: None,
+            material: crate::diorama::SurfaceMaterial::Crate,
+            shape: crate::diorama::DioramaShape::BeveledBox,
+            emissive: 0.0,
+            casts_shadow: true,
         }
     }
 }
@@ -91,6 +137,7 @@ struct SceneCounts {
     meshes: Vec<((usize, usize), u32)>,
     blob: Option<(u32, u32)>,
     lit: bool,
+    diorama: Option<DioramaCounts>,
 }
 
 fn mesh_key(mesh: &Arc<MeshShape>, render: Option<&Arc<flex_model::Mesh>>) -> (usize, usize) {
@@ -379,6 +426,7 @@ pub struct Renderer {
     light: wgpu::Buffer,
     light_bind_group: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
+    diorama: DioramaRenderer,
     measure_presentation: bool,
     last_presentation: Option<Instant>,
 }
@@ -735,6 +783,15 @@ impl Renderer {
         let instances = dynamic_buffer::<Instance>(&device, "scene instances", 2);
         let blob_vertices = dynamic_buffer::<Vertex>(&device, "blob vertices", 1);
         let lines = dynamic_buffer::<LineVertex>(&device, "debug lines", 2);
+        let diorama = DioramaRenderer::new(
+            &adapter,
+            &device,
+            &queue,
+            &shader,
+            &lit_layout,
+            &pipeline_layout,
+            format,
+        );
         let mut renderer = Self {
             instance,
             adapter,
@@ -777,6 +834,7 @@ impl Renderer {
             light,
             light_bind_group,
             material_layout,
+            diorama,
             measure_presentation: false,
             last_presentation: None,
         };
@@ -788,6 +846,7 @@ impl Renderer {
         self.size = size;
         if size.width == 0 || size.height == 0 {
             self.depth = None;
+            self.diorama.targets = None;
             return Ok(());
         }
 
@@ -802,6 +861,8 @@ impl Renderer {
         self.config.height = size.height;
         self.surface.configure(&self.device, &self.config);
         self.depth = Some(create_depth(&self.device, size));
+        self.diorama
+            .resize_targets(&self.device, &self.queue, size.width, size.height);
         self.queue.write_buffer(
             &self.camera,
             0,
@@ -861,12 +922,37 @@ impl Renderer {
     }
 
     /// Encode the scene then allow a tools layer to append its own pass before presentation.
+    #[allow(dead_code)]
     pub fn render<F>(
         &mut self,
         poses: &[BoxPose],
         floor: Option<BoxPose>,
         debug_lines: &[DebugLine],
         lighting: Option<&flex_scene::Lighting>,
+        overlay: F,
+    ) -> Result<RenderStatus, String>
+    where
+        F: FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+    {
+        self.render_with_visuals(
+            poses,
+            floor,
+            debug_lines,
+            RenderVisuals {
+                lighting,
+                ..Default::default()
+            },
+            overlay,
+        )
+    }
+
+    /// Encode the scene with theme visuals then allow a tools layer to append its own pass.
+    pub fn render_with_visuals<F>(
+        &mut self,
+        poses: &[BoxPose],
+        floor: Option<BoxPose>,
+        debug_lines: &[DebugLine],
+        visuals: RenderVisuals<'_>,
         overlay: F,
     ) -> Result<RenderStatus, String>
     where
@@ -909,15 +995,31 @@ impl Renderer {
                 return Err("Error de validación al adquirir la surface".into());
             }
         };
-        let counts = self.prepare_scene(poses, floor, debug_lines, lighting)?;
+        let counts = self.prepare_scene(poses, floor, debug_lines, visuals)?;
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("scene encoder"),
             });
-        let depth = self.depth.as_ref().expect("nonzero surface has depth");
-        self.encode_scene(&mut encoder, &view, depth, &self.camera_bind_group, counts);
+        if counts.diorama.is_some() {
+            let targets = self
+                .diorama
+                .targets
+                .as_ref()
+                .expect("nonzero surface has diorama targets");
+            self.encode_diorama_scene(
+                &mut encoder,
+                &view,
+                targets,
+                &self.camera_bind_group,
+                &self.diorama.frame_bind_group,
+                &counts,
+            );
+        } else {
+            let depth = self.depth.as_ref().expect("nonzero surface has depth");
+            self.encode_scene(&mut encoder, &view, depth, &self.camera_bind_group, &counts);
+        }
         overlay(&mut encoder, &view);
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
@@ -937,12 +1039,22 @@ impl Renderer {
         poses: &[BoxPose],
         floor: Option<BoxPose>,
         debug_lines: &[DebugLine],
-        lighting: Option<&flex_scene::Lighting>,
+        visuals: RenderVisuals<'_>,
     ) -> Result<SceneCounts, String> {
+        struct BlobPoseData {
+            blob: BlobMesh,
+            position: [f32; 3],
+            rotation: [f32; 4],
+            half_extents: [f32; 3],
+            scale: [f32; 3],
+        }
+        let lighting = visuals.lighting;
+        let is_diorama = visuals.theme == flex_scene::VisualTheme::Diorama;
         let mut objects = Vec::with_capacity(poses.len() + 1);
         let mut mesh_objects = Vec::new();
         let mut mesh_draws = Vec::new();
-        let mut blob_data: Option<(Vec<Vertex>, Instance)> = None;
+        let mut blob_data: Option<BlobPoseData> = None;
+        let mut diorama_props: Vec<crate::diorama::DioramaProp> = Vec::new();
         self.meshes.retain(|_, buffer| {
             buffer.source.strong_count() != 0
                 && buffer
@@ -958,25 +1070,46 @@ impl Renderer {
                 0,
                 bytemuck::bytes_of(&light_uniform(lighting, self.camera_focus_x)?),
             );
+        } else if is_diorama {
+            self.queue.write_buffer(
+                &self.light,
+                0,
+                bytemuck::bytes_of(&diorama_default_gltf_light(self.camera_focus_x)),
+            );
         }
         let floor = floor.unwrap_or(BoxPose {
             position: [0.0, -0.15, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             half_extents: [6.0, 0.15, 2.0],
-            color: None,
-            mesh: None,
-            render_mesh: None,
-            blob: None,
+            material: crate::diorama::SurfaceMaterial::StoneFloor,
+            ..Default::default()
         });
-        objects.push(Instance::new(
-            Mat4::from_scale_rotation_translation(
-                Vec3::from_array(floor.half_extents) * 2.0,
-                Quat::from_array(floor.rotation),
-                Vec3::from_array(floor.position),
-            ),
-            [0.16, 0.32, 0.24, 1.0],
-            false,
-        )?);
+        let floor_rot = Quat::from_array(floor.rotation);
+        let floor_pos = Vec3::from_array(floor.position);
+        let floor_scale = Vec3::from_array(floor.half_extents) * 2.0;
+        let floor_model = Mat4::from_scale_rotation_translation(floor_scale, floor_rot, floor_pos);
+        if is_diorama {
+            let vis_half = [
+                floor.half_extents[0],
+                floor.half_extents[1] + 1.0,
+                floor.half_extents[2],
+            ];
+            let vis_pos = Vec3::new(floor.position[0], floor.position[1] - 1.0, floor.position[2]);
+            let vis_model =
+                Mat4::from_scale_rotation_translation(Vec3::from_array(vis_half) * 2.0, floor_rot, vis_pos);
+            diorama_props.push(crate::diorama::DioramaProp {
+                transform: vis_model,
+                half_extents: vis_half,
+                color: floor.color.unwrap_or([0.22, 0.19, 0.15, 1.0]),
+                material: crate::diorama::SurfaceMaterial::StoneFloor,
+                shape: crate::diorama::DioramaShape::BeveledBox,
+                emissive: 0.0,
+                fog_boost: 0.0,
+                casts_shadow: false,
+            });
+        } else {
+            objects.push(Instance::new(floor_model, [0.16, 0.32, 0.24, 1.0], false)?);
+        }
         for (index, pose) in poses.iter().enumerate() {
             let orientation = Quat::from_array(pose.rotation);
             let scale = match pose.mesh {
@@ -991,18 +1124,20 @@ impl Renderer {
             {
                 return Err("Pose de caja no finita o cuaternión no unitario".into());
             }
+            let model = Mat4::from_scale_rotation_translation(
+                scale,
+                orientation,
+                Vec3::from_array(pose.position),
+            );
+            let color = pose.color.unwrap_or(if index % 2 == 0 {
+                [0.95, 0.31, 0.08, 1.0]
+            } else {
+                [0.08, 0.42, 0.95, 1.0]
+            });
             let instance = Instance::new(
-                Mat4::from_scale_rotation_translation(
-                    scale,
-                    orientation,
-                    Vec3::from_array(pose.position),
-                ),
-                pose.color.unwrap_or(if index % 2 == 0 {
-                    [0.95, 0.31, 0.08, 1.0]
-                } else {
-                    [0.08, 0.42, 0.95, 1.0]
-                }),
-                lighting.is_some() && pose.render_mesh.is_some(),
+                model,
+                color,
+                (lighting.is_some() || is_diorama) && pose.render_mesh.is_some(),
             )?;
             if let Some(blob) = &pose.blob {
                 if blob_data.is_some() {
@@ -1020,32 +1155,13 @@ impl Renderer {
                 {
                     return Err("Geometría o color del blob inválido".into());
                 }
-                let light = Vec3::new(0.3, 0.8, 0.5).normalize();
-                let vertices = blob
-                    .vertices
-                    .iter()
-                    .map(|vertex| Vertex {
-                        position: vertex.position,
-                        shade: 0.45
-                            + 0.55
-                                * Vec3::from_array(vertex.normal)
-                                    .normalize_or_zero()
-                                    .dot(light)
-                                    .abs(),
-                    })
-                    .collect::<Vec<_>>();
-                blob_data = Some((
-                    vertices,
-                    Instance::new(
-                        Mat4::from_scale_rotation_translation(
-                            scale,
-                            orientation,
-                            Vec3::from_array(pose.position),
-                        ),
-                        blob.color,
-                        false,
-                    )?,
-                ));
+                blob_data = Some(BlobPoseData {
+                    blob: blob.clone(),
+                    position: pose.position,
+                    rotation: pose.rotation,
+                    half_extents: pose.half_extents,
+                    scale: scale.to_array(),
+                });
                 continue;
             }
             match &pose.mesh {
@@ -1078,7 +1194,7 @@ impl Renderer {
                             },
                         );
                     }
-                    if lighting.is_some()
+                    if (lighting.is_some() || is_diorama)
                         && let Some(render_mesh) = &pose.render_mesh
                         && self.meshes[&key].lit_primitives.is_none()
                     {
@@ -1091,7 +1207,22 @@ impl Renderer {
                     mesh_objects.push(instance);
                     mesh_draws.push(key);
                 }
-                None => objects.push(instance),
+                None => {
+                    if is_diorama {
+                        diorama_props.push(crate::diorama::DioramaProp {
+                            transform: model,
+                            half_extents: pose.half_extents,
+                            color,
+                            material: pose.material,
+                            shape: pose.shape,
+                            emissive: pose.emissive,
+                            fog_boost: 0.0,
+                            casts_shadow: pose.casts_shadow,
+                        });
+                    } else {
+                        objects.push(instance);
+                    }
+                }
             }
         }
         let box_count = u32::try_from(objects.len()).map_err(|_| "Demasiadas cajas")?;
@@ -1108,24 +1239,76 @@ impl Renderer {
             })
             .collect::<Result<Vec<_>, _>>()?;
         objects.extend(mesh_objects);
-        let blob = if let Some((vertices, instance)) = blob_data {
-            let vertex_count =
-                u32::try_from(vertices.len()).map_err(|_| "Blob con demasiados vértices")?;
-            if vertices.len() > self.blob_vertex_capacity {
-                self.blob_vertex_capacity = vertices.len().next_power_of_two();
-                self.blob_vertices = dynamic_buffer::<Vertex>(
-                    &self.device,
-                    "blob vertices",
-                    self.blob_vertex_capacity,
+        let mut classic_blob = None;
+        let mut diorama_blob = None;
+        if let Some(BlobPoseData {
+            blob,
+            position,
+            rotation,
+            half_extents,
+            scale,
+        }) = blob_data
+        {
+            if is_diorama {
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(half_extents),
+                    Quat::from_array(rotation),
+                    Vec3::from_array(position),
                 );
+                diorama_blob = Some((blob, model, half_extents));
+            } else {
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(scale),
+                    Quat::from_array(rotation),
+                    Vec3::from_array(position),
+                );
+                let light = Vec3::new(0.3, 0.8, 0.5).normalize();
+                let vertices = blob
+                    .vertices
+                    .iter()
+                    .map(|vertex| Vertex {
+                        position: vertex.position,
+                        shade: 0.45
+                            + 0.55
+                                * Vec3::from_array(vertex.normal)
+                                    .normalize_or_zero()
+                                    .dot(light)
+                                    .abs(),
+                    })
+                    .collect::<Vec<_>>();
+                let vertex_count =
+                    u32::try_from(vertices.len()).map_err(|_| "Blob con demasiados vértices")?;
+                if vertices.len() > self.blob_vertex_capacity {
+                    self.blob_vertex_capacity = vertices.len().next_power_of_two();
+                    self.blob_vertices = dynamic_buffer::<Vertex>(
+                        &self.device,
+                        "blob vertices",
+                        self.blob_vertex_capacity,
+                    );
+                }
+                self.queue
+                    .write_buffer(&self.blob_vertices, 0, bytemuck::cast_slice(&vertices));
+                let instance_index = box_count
+                    .checked_add(mesh_count)
+                    .ok_or("Demasiadas instancias")?;
+                objects.push(Instance::new(model, blob.color, false)?);
+                classic_blob = Some((vertex_count, instance_index));
             }
-            self.queue
-                .write_buffer(&self.blob_vertices, 0, bytemuck::cast_slice(&vertices));
-            let instance_index = box_count
-                .checked_add(mesh_count)
-                .ok_or("Demasiadas instancias")?;
-            objects.push(instance);
-            Some((vertex_count, instance_index))
+        }
+        let diorama = if is_diorama {
+            diorama_props.extend(crate::diorama::build_ruin_backdrop(
+                visuals.bounds_x,
+                self.camera_focus_x,
+            ));
+            Some(self.diorama.prepare(
+                &self.device,
+                &self.queue,
+                &diorama_props,
+                diorama_blob,
+                visuals,
+                self.size,
+                self.camera_focus_x,
+            )?)
         } else {
             None
         };
@@ -1172,8 +1355,9 @@ impl Renderer {
             boxes: box_count,
             lines: line_count,
             meshes,
-            blob,
-            lit: lighting.is_some(),
+            blob: classic_blob,
+            lit: lighting.is_some() || is_diorama,
+            diorama,
         })
     }
 
@@ -1457,7 +1641,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         camera: &wgpu::BindGroup,
-        counts: SceneCounts,
+        counts: &SceneCounts,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene pass"),
@@ -1493,7 +1677,7 @@ impl Renderer {
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(0..INDICES.len() as u32, 0, 0..counts.boxes);
-        for (key, instance) in counts.meshes {
+        for &(key, instance) in &counts.meshes {
             let mesh = &self.meshes[&key];
             if counts.lit
                 && let Some(primitives) = &mesh.lit_primitives
@@ -1527,15 +1711,311 @@ impl Renderer {
         }
     }
 
+    fn encode_diorama_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        final_view: &wgpu::TextureView,
+        targets: &DioramaTargets,
+        camera: &wgpu::BindGroup,
+        frame_bg: &wgpu::BindGroup,
+        counts: &SceneCounts,
+    ) {
+        let Some(diorama_counts) = &counts.diorama else {
+            return;
+        };
+        let d = &self.diorama;
+        // 1. Directional Shadow Map (2048x2048 Depth32Float)
+        {
+            let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("diorama shadow pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &d.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            shadow_pass.set_pipeline(&d.shadow_pipeline);
+            shadow_pass.set_bind_group(0, &d.shadow_bind_group, &[]);
+            shadow_pass.set_vertex_buffer(1, d.instances.slice(..));
+            for (shape_idx, range) in diorama_counts.shapes.iter().enumerate() {
+                if range.shadow_count > 0 {
+                    let mesh = &d.shape_meshes[shape_idx];
+                    shadow_pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    shadow_pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+                    shadow_pass.draw_indexed(
+                        0..mesh.index_count,
+                        0,
+                        range.start..range.start + range.shadow_count,
+                    );
+                }
+            }
+            if let Some((vertex_count, instance)) = diorama_counts.blob {
+                shadow_pass.set_pipeline(&d.shadow_blob_pipeline);
+                shadow_pass.set_bind_group(0, &d.shadow_bind_group, &[]);
+                shadow_pass.set_vertex_buffer(0, d.blob_vertices.slice(..));
+                shadow_pass.set_vertex_buffer(1, d.instances.slice(..));
+                shadow_pass.draw(0..vertex_count, instance..instance + 1);
+            }
+        }
+
+        // 2. Main 4x MSAA HDR Pass -> resolve into Rgba16Float resolved_view
+        {
+            let (color_view, resolve_target) = match &targets.msaa_view {
+                Some(msaa) => (msaa, Some(&targets.resolved_view)),
+                None => (&targets.resolved_view, None),
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("diorama hdr pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.18,
+                            g: 0.21,
+                            b: 0.16,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            // Sunlit Sky + God Rays
+            pass.set_pipeline(&d.sky_pipeline);
+            pass.set_bind_group(0, frame_bg, &[]);
+            pass.draw(0..3, 0..1);
+
+            // Beveled procedural PBR foreground + parallax ruins
+            pass.set_pipeline(&d.scene_pipeline);
+            pass.set_bind_group(0, frame_bg, &[]);
+            pass.set_vertex_buffer(1, d.instances.slice(..));
+            for (shape_idx, range) in diorama_counts.shapes.iter().enumerate() {
+                if range.total_count > 0 {
+                    let mesh = &d.shape_meshes[shape_idx];
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+                    pass.draw_indexed(
+                        0..mesh.index_count,
+                        0,
+                        range.start..range.start + range.total_count,
+                    );
+                }
+            }
+
+            // Optional glTF meshes inside Diorama scene
+            for &(key, instance) in &counts.meshes {
+                let mesh = &self.meshes[&key];
+                if let Some(primitives) = &mesh.lit_primitives {
+                    pass.set_pipeline(&d.lit_gltf_pipeline);
+                    pass.set_bind_group(0, camera, &[]);
+                    pass.set_bind_group(1, &self.light_bind_group, &[]);
+                    pass.set_vertex_buffer(1, self.instances.slice(..));
+                    for primitive in primitives {
+                        pass.set_bind_group(2, &primitive.material, &[]);
+                        pass.set_vertex_buffer(0, primitive.vertices.slice(..));
+                        pass.draw(0..primitive.vertex_count, instance..instance + 1);
+                    }
+                } else {
+                    pass.set_pipeline(&d.unlit_gltf_pipeline);
+                    pass.set_bind_group(0, camera, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_vertex_buffer(1, self.instances.slice(..));
+                    pass.draw(0..mesh.vertex_count, instance..instance + 1);
+                }
+            }
+
+            // Glossy translucent jelly player + cohesive metaball liquid
+            if let Some((vertex_count, instance)) = diorama_counts.blob {
+                pass.set_pipeline(&d.jelly_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                pass.set_vertex_buffer(0, d.blob_vertices.slice(..));
+                pass.set_vertex_buffer(1, d.instances.slice(..));
+                pass.draw(0..vertex_count, instance..instance + 1);
+            }
+
+            // Diagnostic debug lines (if enabled)
+            if counts.lines != 0 {
+                pass.set_pipeline(&d.line_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                pass.set_vertex_buffer(0, self.lines.slice(..));
+                pass.draw(0..counts.lines, 0..1);
+            }
+        }
+
+        // 3. Multi-pass HDR Bloom (half-res ping-pong A -> B -> A -> B -> A)
+        let run_post = |encoder: &mut wgpu::CommandEncoder,
+                        label: &str,
+                        pipeline: &wgpu::RenderPipeline,
+                        bg: &wgpu::BindGroup,
+                        target: &wgpu::TextureView| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bg, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        run_post(
+            encoder,
+            "bloom extract",
+            &d.bloom_extract_pipeline,
+            &targets.extract_bg,
+            &targets.bloom_a_view,
+        );
+        run_post(
+            encoder,
+            "bloom blur h1",
+            &d.bloom_blur_pipeline,
+            &targets.blur_h1_bg,
+            &targets.bloom_b_view,
+        );
+        run_post(
+            encoder,
+            "bloom blur v1",
+            &d.bloom_blur_pipeline,
+            &targets.blur_v1_bg,
+            &targets.bloom_a_view,
+        );
+        run_post(
+            encoder,
+            "bloom blur h2",
+            &d.bloom_blur_pipeline,
+            &targets.blur_h2_bg,
+            &targets.bloom_b_view,
+        );
+        run_post(
+            encoder,
+            "bloom blur v2",
+            &d.bloom_blur_pipeline,
+            &targets.blur_v2_bg,
+            &targets.bloom_a_view,
+        );
+
+        // 4. ACES Filmic Tone Mapping + Bloom Composite -> sRGB output
+        run_post(
+            encoder,
+            "diorama tonemap",
+            &d.tonemap_pipeline,
+            &targets.tonemap_bg,
+            final_view,
+        );
+    }
+
+    fn encode_diorama_capture_depth(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        depth_view: &wgpu::TextureView,
+        counts: &SceneCounts,
+        camera_uniform_bg: &wgpu::BindGroup,
+    ) {
+        let Some(diorama_counts) = &counts.diorama else {
+            return;
+        };
+        let d = &self.diorama;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("diorama capture depth pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&d.shadow_pipeline);
+        pass.set_bind_group(0, camera_uniform_bg, &[]);
+        pass.set_vertex_buffer(1, d.instances.slice(..));
+        for (shape_idx, range) in diorama_counts.shapes.iter().enumerate() {
+            if range.total_count > 0 {
+                let mesh = &d.shape_meshes[shape_idx];
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(
+                    0..mesh.index_count,
+                    0,
+                    range.start..range.start + range.total_count,
+                );
+            }
+        }
+        if let Some((vertex_count, instance)) = diorama_counts.blob {
+            pass.set_pipeline(&d.shadow_blob_pipeline);
+            pass.set_bind_group(0, camera_uniform_bg, &[]);
+            pass.set_vertex_buffer(0, d.blob_vertices.slice(..));
+            pass.set_vertex_buffer(1, d.instances.slice(..));
+            pass.draw(0..vertex_count, instance..instance + 1);
+        }
+    }
+
     /// Renders the given scene state once into a bounded offscreen target and reads color
     /// (and optionally depth) back to the CPU. Resources live only for this call, so there
     /// is no readback cost when capture is unused. Never presents nor touches physics.
+    #[allow(dead_code)]
     pub fn capture(
         &mut self,
         poses: &[BoxPose],
         floor: Option<BoxPose>,
         debug_lines: &[DebugLine],
         lighting: Option<&flex_scene::Lighting>,
+        [width, height]: [u32; 2],
+        include_depth: bool,
+    ) -> Result<CaptureOutput, CaptureError> {
+        self.capture_with_visuals(
+            poses,
+            floor,
+            debug_lines,
+            RenderVisuals {
+                lighting,
+                ..Default::default()
+            },
+            [width, height],
+            include_depth,
+        )
+    }
+
+    /// Theme-aware offscreen capture; never presents nor mutates physics.
+    pub fn capture_with_visuals(
+        &mut self,
+        poses: &[BoxPose],
+        floor: Option<BoxPose>,
+        debug_lines: &[DebugLine],
+        visuals: RenderVisuals<'_>,
         [width, height]: [u32; 2],
         include_depth: bool,
     ) -> Result<CaptureOutput, CaptureError> {
@@ -1564,7 +2044,7 @@ impl Renderer {
             poses,
             floor,
             debug_lines,
-            lighting,
+            visuals,
             [width, height],
             include_depth,
         );
@@ -1663,11 +2143,11 @@ impl Renderer {
         poses: &[BoxPose],
         floor: Option<BoxPose>,
         debug_lines: &[DebugLine],
-        lighting: Option<&flex_scene::Lighting>,
+        visuals: RenderVisuals<'_>,
         [width, height]: [u32; 2],
         include_depth: bool,
     ) -> Result<(wgpu::SubmissionIndex, wgpu::Buffer, Option<wgpu::Buffer>), String> {
-        let counts = self.prepare_scene(poses, floor, debug_lines, lighting)?;
+        let counts = self.prepare_scene(poses, floor, debug_lines, visuals)?;
         let extent = wgpu::Extent3d {
             width,
             height,
@@ -1689,14 +2169,12 @@ impl Renderer {
         let depth = target("capture depth", DEPTH_FORMAT);
         // Same framing as the window: the projection follows the window aspect, not the
         // rounded capture size.
+        let cam_mat = camera_matrix(self.size.width, self.size.height, self.camera_focus_x);
         let camera = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("capture camera"),
-                contents: bytemuck::cast_slice(
-                    &camera_matrix(self.size.width, self.size.height, self.camera_focus_x)
-                        .to_cols_array(),
-                ),
+                contents: bytemuck::cast_slice(&cam_mat.to_cols_array()),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
         let camera_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1723,13 +2201,72 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("capture encoder"),
             });
-        self.encode_scene(
-            &mut encoder,
-            &color.create_view(&Default::default()),
-            &depth.create_view(&Default::default()),
-            &camera_group,
-            counts,
-        );
+        if counts.diorama.is_some() {
+            let capture_targets = self
+                .diorama
+                .create_targets(&self.device, &self.queue, width, height);
+            let frame_buf = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("capture diorama frame"),
+                    contents: bytemuck::bytes_of(&self.diorama.build_frame_uniforms(
+                        cam_mat,
+                        visuals,
+                        self.camera_focus_x,
+                    )),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let frame_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("capture diorama frame bg"),
+                layout: &self.diorama.frame_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: frame_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.diorama.shadow_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.diorama.shadow_sampler),
+                    },
+                ],
+            });
+            self.encode_diorama_scene(
+                &mut encoder,
+                &color.create_view(&Default::default()),
+                &capture_targets,
+                &camera_group,
+                &frame_bg,
+                &counts,
+            );
+            if include_depth {
+                let cap_shadow_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("capture depth cam bg"),
+                    layout: &self.diorama.shadow_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: camera.as_entire_binding(),
+                    }],
+                });
+                self.encode_diorama_capture_depth(
+                    &mut encoder,
+                    &depth.create_view(&Default::default()),
+                    &counts,
+                    &cap_shadow_bg,
+                );
+            }
+        } else {
+            self.encode_scene(
+                &mut encoder,
+                &color.create_view(&Default::default()),
+                &depth.create_view(&Default::default()),
+                &camera_group,
+                &counts,
+            );
+        }
         let layout = wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(row),
@@ -1891,6 +2428,1200 @@ fn create_depth(device: &wgpu::Device, size: PhysicalSize<u32>) -> wgpu::Texture
             view_formats: &[],
         })
         .create_view(&Default::default())
+}
+
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const SHADOW_SIZE: u32 = 2048;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ShadowUniform {
+    light_view_proj: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FrameUniforms {
+    view_proj: [[f32; 4]; 4],
+    light_view_proj: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    sun_color: [f32; 4],
+    sky_top: [f32; 4],
+    sky_mid: [f32; 4],
+    sky_bot: [f32; 4],
+    hemi_sky: [f32; 4],
+    hemi_ground: [f32; 4],
+    point_pos_rad: [[f32; 4]; 4],
+    point_col_int: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PostUniform {
+    texel_and_dir: [f32; 4],
+    params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct DioramaInstance {
+    model: [[f32; 4]; 4],
+    normal: [[f32; 4]; 3],
+    color: [f32; 4],
+    extents_mat: [f32; 4],
+    params: [f32; 4],
+}
+
+impl DioramaInstance {
+    fn from_mat(
+        model: Mat4,
+        color: [f32; 4],
+        extents_mat: [f32; 4],
+        params: [f32; 4],
+    ) -> Result<Self, String> {
+        let normal = Mat3::from_mat4(model).inverse().transpose();
+        if !normal.is_finite() {
+            return Err("La matriz normal diorama no es finita".into());
+        }
+        Ok(Self {
+            model: model.to_cols_array_2d(),
+            normal: normal
+                .to_cols_array_2d()
+                .map(|c| [c[0], c[1], c[2], 0.0]),
+            color,
+            extents_mat,
+            params,
+        })
+    }
+}
+
+struct ShapeMeshGpu {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ShapeRange {
+    start: u32,
+    shadow_count: u32,
+    total_count: u32,
+}
+
+struct DioramaCounts {
+    shapes: [ShapeRange; 4],
+    blob: Option<(u32, u32)>,
+}
+
+struct DioramaTargets {
+    msaa_view: Option<wgpu::TextureView>,
+    resolved_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    bloom_a_view: wgpu::TextureView,
+    bloom_b_view: wgpu::TextureView,
+    extract_bg: wgpu::BindGroup,
+    blur_h1_bg: wgpu::BindGroup,
+    blur_v1_bg: wgpu::BindGroup,
+    blur_h2_bg: wgpu::BindGroup,
+    blur_v2_bg: wgpu::BindGroup,
+    tonemap_bg: wgpu::BindGroup,
+}
+
+struct DioramaRenderer {
+    msaa_samples: u32,
+    shape_meshes: [ShapeMeshGpu; 4],
+    instances: wgpu::Buffer,
+    instance_capacity: usize,
+    blob_vertices: wgpu::Buffer,
+    blob_vertex_capacity: usize,
+    shadow_view: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    shadow_buf: wgpu::Buffer,
+    shadow_layout: wgpu::BindGroupLayout,
+    shadow_bind_group: wgpu::BindGroup,
+    frame_buf: wgpu::Buffer,
+    frame_layout: wgpu::BindGroupLayout,
+    frame_bind_group: wgpu::BindGroup,
+    post_layout: wgpu::BindGroupLayout,
+    post_sampler: wgpu::Sampler,
+    dummy_black_view: wgpu::TextureView,
+    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_blob_pipeline: wgpu::RenderPipeline,
+    sky_pipeline: wgpu::RenderPipeline,
+    scene_pipeline: wgpu::RenderPipeline,
+    jelly_pipeline: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    lit_gltf_pipeline: wgpu::RenderPipeline,
+    unlit_gltf_pipeline: wgpu::RenderPipeline,
+    bloom_extract_pipeline: wgpu::RenderPipeline,
+    bloom_blur_pipeline: wgpu::RenderPipeline,
+    tonemap_pipeline: wgpu::RenderPipeline,
+    targets: Option<DioramaTargets>,
+}
+
+fn diorama_sun_dir() -> Vec3 {
+    Vec3::new(0.38, -0.82, -0.42).normalize()
+}
+
+fn diorama_light_view_proj(focus_x: f32) -> Mat4 {
+    let dir = diorama_sun_dir();
+    let target = Vec3::new(focus_x, 2.0, 0.0);
+    let eye = target - dir * 24.0;
+    let proj = Mat4::orthographic_rh(-14.0, 14.0, -9.0, 9.0, 2.0, 52.0);
+    let view = Mat4::look_at_rh(eye, target, Vec3::Y);
+    proj * view
+}
+
+fn diorama_default_gltf_light(camera_focus_x: f32) -> LightUniform {
+    let dir = diorama_sun_dir();
+    LightUniform {
+        direction: [dir.x, dir.y, dir.z, 0.0],
+        directional_radiance: [2.2, 2.0, 1.6, 0.0],
+        ambient_radiance: [0.45, 0.44, 0.38, 0.0],
+        camera: [camera_focus_x, CAMERA_EYE[1], CAMERA_EYE[2], 1.0],
+    }
+}
+
+fn shape_index(shape: crate::diorama::DioramaShape) -> usize {
+    match shape {
+        crate::diorama::DioramaShape::BeveledBox => 0,
+        crate::diorama::DioramaShape::Sphere => 1,
+        crate::diorama::DioramaShape::Crystal => 2,
+        crate::diorama::DioramaShape::Cylinder => 3,
+    }
+}
+
+impl DioramaRenderer {
+    fn new(
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        classic_shader: &wgpu::ShaderModule,
+        classic_lit_layout: &wgpu::PipelineLayout,
+        classic_pipe_layout: &wgpu::PipelineLayout,
+        surface_format: wgpu::TextureFormat,
+    ) -> Self {
+        let msaa_samples = if adapter
+            .get_texture_format_features(HDR_FORMAT)
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4)
+            && adapter
+                .get_texture_format_features(DEPTH_FORMAT)
+                .flags
+                .contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4)
+        {
+            4
+        } else {
+            1
+        };
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("diorama shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("diorama.wgsl").into()),
+        });
+
+        let upload_shape = |label: &str, data: crate::diorama::MeshData| ShapeMeshGpu {
+            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(&data.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(&data.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            index_count: data.indices.len() as u32,
+        };
+        let shape_meshes = [
+            upload_shape("diorama beveled box", crate::diorama::beveled_box_mesh()),
+            upload_shape("diorama sphere", crate::diorama::sphere_mesh(16, 24)),
+            upload_shape("diorama crystal", crate::diorama::crystal_mesh()),
+            upload_shape("diorama cylinder", crate::diorama::cylinder_mesh(16)),
+        ];
+
+        let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("diorama shadow map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_SIZE,
+                height: SHADOW_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_tex.create_view(&Default::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("diorama shadow cmp sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+
+        let dummy_black = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("diorama dummy black"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &dummy_black,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[0_u8; 8],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let dummy_black_view = dummy_black.create_view(&Default::default());
+
+        let post_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("diorama post sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let shadow_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("diorama shadow uniform"),
+            contents: bytemuck::bytes_of(&ShadowUniform::zeroed()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("diorama shadow layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("diorama shadow bg"),
+            layout: &shadow_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: shadow_buf.as_entire_binding(),
+            }],
+        });
+
+        let frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("diorama frame uniform"),
+            contents: bytemuck::bytes_of(&FrameUniforms::zeroed()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("diorama frame layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("diorama frame bg"),
+            layout: &frame_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
+
+        let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("diorama post layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let mesh_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::diorama::DioramaVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+        };
+        let blob_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<BlobVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        };
+        let inst_attrs = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 3,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16,
+                shader_location: 4,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 32,
+                shader_location: 5,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 48,
+                shader_location: 6,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 64,
+                shader_location: 7,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 80,
+                shader_location: 8,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 96,
+                shader_location: 9,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 112,
+                shader_location: 10,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 128,
+                shader_location: 11,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 144,
+                shader_location: 12,
+            },
+        ];
+        let inst_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<DioramaInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &inst_attrs,
+        };
+
+        let shadow_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("diorama shadow pipe layout"),
+            bind_group_layouts: &[Some(&shadow_layout)],
+            immediate_size: 0,
+        });
+        let shadow_depth_state = wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 2,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+        };
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama shadow pipeline"),
+            layout: Some(&shadow_pipe_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[Some(mesh_vertex_layout.clone()), Some(inst_layout.clone())],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(shadow_depth_state.clone()),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let shadow_blob_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama shadow blob pipeline"),
+            layout: Some(&shadow_pipe_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_shadow_blob"),
+                compilation_options: Default::default(),
+                buffers: &[Some(blob_vertex_layout.clone()), Some(inst_layout.clone())],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(shadow_depth_state),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let frame_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("diorama frame pipe layout"),
+            bind_group_layouts: &[Some(&frame_layout)],
+            immediate_size: 0,
+        });
+        let msaa_state = wgpu::MultisampleState {
+            count: msaa_samples,
+            ..Default::default()
+        };
+        let hdr_replace = [Some(wgpu::ColorTargetState {
+            format: HDR_FORMAT,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let hdr_alpha = [Some(wgpu::ColorTargetState {
+            format: HDR_FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama sky pipeline"),
+            layout: Some(&frame_pipe_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_fullscreen"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: msaa_state,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_diorama_sky"),
+                compilation_options: Default::default(),
+                targets: &hdr_replace,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let scene_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama scene pipeline"),
+            layout: Some(&frame_pipe_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_diorama"),
+                compilation_options: Default::default(),
+                buffers: &[Some(mesh_vertex_layout), Some(inst_layout.clone())],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: msaa_state,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_diorama"),
+                compilation_options: Default::default(),
+                targets: &hdr_replace,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let jelly_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama jelly pipeline"),
+            layout: Some(&frame_pipe_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_diorama_jelly"),
+                compilation_options: Default::default(),
+                buffers: &[Some(blob_vertex_layout), Some(inst_layout)],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: msaa_state,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_diorama_jelly"),
+                compilation_options: Default::default(),
+                targets: &hdr_alpha,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama line pipeline"),
+            layout: Some(&frame_pipe_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_diorama_line"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LineVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: msaa_state,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_diorama_line"),
+                compilation_options: Default::default(),
+                targets: &hdr_alpha,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let gltf_inst_attrs = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 4,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16,
+                shader_location: 5,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 32,
+                shader_location: 6,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 48,
+                shader_location: 7,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 80,
+                shader_location: 8,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 96,
+                shader_location: 9,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 112,
+                shader_location: 10,
+            },
+        ];
+        let lit_gltf_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama glTF lit pipeline"),
+            layout: Some(classic_lit_layout),
+            vertex: wgpu::VertexState {
+                module: classic_shader,
+                entry_point: Some("vs_lit"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<LitVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &gltf_inst_attrs,
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: msaa_state,
+            fragment: Some(wgpu::FragmentState {
+                module: classic_shader,
+                entry_point: Some("fs_lit"),
+                compilation_options: Default::default(),
+                targets: &hdr_replace,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let unlit_gltf_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama glTF unlit pipeline"),
+            layout: Some(classic_pipe_layout),
+            vertex: wgpu::VertexState {
+                module: classic_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Instance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4],
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: msaa_state,
+            fragment: Some(wgpu::FragmentState {
+                module: classic_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &hdr_replace,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let post_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("diorama post pipe layout"),
+            bind_group_layouts: &[Some(&post_layout)],
+            immediate_size: 0,
+        });
+        let make_post = |label: &str, entry: &str, format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&post_pipe_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let bloom_extract_pipeline =
+            make_post("diorama bloom extract", "fs_bloom_extract", HDR_FORMAT);
+        let bloom_blur_pipeline = make_post("diorama bloom blur", "fs_bloom_blur", HDR_FORMAT);
+        let tonemap_pipeline = make_post("diorama tonemap", "fs_tonemap", surface_format);
+
+        Self {
+            msaa_samples,
+            shape_meshes,
+            instances: dynamic_buffer::<DioramaInstance>(device, "diorama instances", 32),
+            instance_capacity: 32,
+            blob_vertices: dynamic_buffer::<BlobVertex>(device, "diorama blob vertices", 32),
+            blob_vertex_capacity: 32,
+            shadow_view,
+            shadow_sampler,
+            shadow_buf,
+            shadow_layout,
+            shadow_bind_group,
+            frame_buf,
+            frame_layout,
+            frame_bind_group,
+            post_layout,
+            post_sampler,
+            dummy_black_view,
+            shadow_pipeline,
+            shadow_blob_pipeline,
+            sky_pipeline,
+            scene_pipeline,
+            jelly_pipeline,
+            line_pipeline,
+            lit_gltf_pipeline,
+            unlit_gltf_pipeline,
+            bloom_extract_pipeline,
+            bloom_blur_pipeline,
+            tonemap_pipeline,
+            targets: None,
+        }
+    }
+
+    fn resize_targets(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) {
+        self.targets = Some(self.create_targets(device, queue, width, height));
+    }
+
+    fn create_targets(
+        &self,
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        width: u32,
+        height: u32,
+    ) -> DioramaTargets {
+        let make_tex = |label: &str, w: u32, h: u32, samples: u32, format: wgpu::TextureFormat, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: w.max(1),
+                        height: h.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+
+        let msaa_view = (self.msaa_samples > 1).then(|| {
+            make_tex(
+                "diorama hdr msaa",
+                width,
+                height,
+                self.msaa_samples,
+                HDR_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+        });
+        let resolved_view = make_tex(
+            "diorama hdr resolved",
+            width,
+            height,
+            1,
+            HDR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let depth_view = make_tex(
+            "diorama hdr depth",
+            width,
+            height,
+            self.msaa_samples,
+            DEPTH_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let bw = width.div_ceil(2).max(1);
+        let bh = height.div_ceil(2).max(1);
+        let bloom_a_view = make_tex(
+            "diorama bloom a",
+            bw,
+            bh,
+            1,
+            HDR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let bloom_b_view = make_tex(
+            "diorama bloom b",
+            bw,
+            bh,
+            1,
+            HDR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+
+        let make_post_bg = |label: &str,
+                            tex_a: &wgpu::TextureView,
+                            tex_b: &wgpu::TextureView,
+                            uniform: PostUniform| {
+            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::bytes_of(&uniform),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.post_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(tex_a),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(tex_b),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.post_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: buf.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+
+        let inv_bloom = [1.0 / bw as f32, 1.0 / bh as f32];
+        let extract_bg = make_post_bg(
+            "bloom extract bg",
+            &resolved_view,
+            &self.dummy_black_view,
+            PostUniform {
+                texel_and_dir: [1.0 / width.max(1) as f32, 1.0 / height.max(1) as f32, 0.0, 0.0],
+                params: [1.15, 0.0, 1.0, 1.0],
+            },
+        );
+        let blur_h1_bg = make_post_bg(
+            "bloom blur h1 bg",
+            &bloom_a_view,
+            &self.dummy_black_view,
+            PostUniform {
+                texel_and_dir: [inv_bloom[0], inv_bloom[1], 1.0, 0.0],
+                params: [0.0, 0.0, 1.0, 1.2],
+            },
+        );
+        let blur_v1_bg = make_post_bg(
+            "bloom blur v1 bg",
+            &bloom_b_view,
+            &self.dummy_black_view,
+            PostUniform {
+                texel_and_dir: [inv_bloom[0], inv_bloom[1], 0.0, 1.0],
+                params: [0.0, 0.0, 1.0, 1.2],
+            },
+        );
+        let blur_h2_bg = make_post_bg(
+            "bloom blur h2 bg",
+            &bloom_a_view,
+            &self.dummy_black_view,
+            PostUniform {
+                texel_and_dir: [inv_bloom[0], inv_bloom[1], 1.0, 0.0],
+                params: [0.0, 0.0, 1.0, 2.4],
+            },
+        );
+        let blur_v2_bg = make_post_bg(
+            "bloom blur v2 bg",
+            &bloom_b_view,
+            &self.dummy_black_view,
+            PostUniform {
+                texel_and_dir: [inv_bloom[0], inv_bloom[1], 0.0, 1.0],
+                params: [0.0, 0.0, 1.0, 2.4],
+            },
+        );
+        let tonemap_bg = make_post_bg(
+            "diorama tonemap bg",
+            &resolved_view,
+            &bloom_a_view,
+            PostUniform {
+                texel_and_dir: [0.0; 4],
+                params: [1.15, 0.38, 0.98, 1.0],
+            },
+        );
+
+        DioramaTargets {
+            msaa_view,
+            resolved_view,
+            depth_view,
+            bloom_a_view,
+            bloom_b_view,
+            extract_bg,
+            blur_h1_bg,
+            blur_v1_bg,
+            blur_h2_bg,
+            blur_v2_bg,
+            tonemap_bg,
+        }
+    }
+
+    fn build_frame_uniforms(
+        &self,
+        view_proj: Mat4,
+        visuals: RenderVisuals<'_>,
+        focus_x: f32,
+    ) -> FrameUniforms {
+        let sun = diorama_sun_dir();
+        let light_vp = diorama_light_view_proj(focus_x);
+        let mut point_pos_rad = [[0.0; 4]; 4];
+        let mut point_col_int = [[0.0; 4]; 4];
+        for (i, light) in visuals.point_lights.iter().take(4).enumerate() {
+            point_pos_rad[i] = [light.position[0], light.position[1], light.position[2], light.radius];
+            point_col_int[i] = [light.color[0], light.color[1], light.color[2], light.intensity];
+        }
+        FrameUniforms {
+            view_proj: view_proj.to_cols_array_2d(),
+            light_view_proj: light_vp.to_cols_array_2d(),
+            camera_pos: [focus_x, CAMERA_EYE[1], CAMERA_EYE[2], visuals.time_seconds],
+            sun_dir: [sun.x, sun.y, sun.z, 1.0 / SHADOW_SIZE as f32],
+            sun_color: [2.35, 1.98, 1.38, 1.0],
+            sky_top: [0.62, 0.50, 0.30, 1.0],
+            sky_mid: [0.22, 0.19, 0.13, 1.0],
+            sky_bot: [0.04, 0.055, 0.04, 1.0],
+            hemi_sky: [0.26, 0.24, 0.19, 1.0],
+            hemi_ground: [0.05, 0.07, 0.05, 1.0],
+            point_pos_rad,
+            point_col_int,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        props: &[crate::diorama::DioramaProp],
+        blob: Option<(BlobMesh, Mat4, [f32; 3])>,
+        visuals: RenderVisuals<'_>,
+        size: PhysicalSize<u32>,
+        focus_x: f32,
+    ) -> Result<DioramaCounts, String> {
+        let mut shadow_buckets: [Vec<DioramaInstance>; 4] = Default::default();
+        let mut unlit_buckets: [Vec<DioramaInstance>; 4] = Default::default();
+
+        for prop in props {
+            let idx = shape_index(prop.shape);
+            let inst = DioramaInstance::from_mat(
+                prop.transform,
+                prop.color,
+                [
+                    prop.half_extents[0] * 2.0,
+                    prop.half_extents[1] * 2.0,
+                    prop.half_extents[2] * 2.0,
+                    prop.material.as_f32(),
+                ],
+                [prop.emissive, prop.fog_boost, 0.0, 0.0],
+            )?;
+            if prop.casts_shadow {
+                shadow_buckets[idx].push(inst);
+            } else {
+                unlit_buckets[idx].push(inst);
+            }
+        }
+
+        let mut all_instances = Vec::with_capacity(props.len() + 1);
+        let mut shapes = [ShapeRange::default(); 4];
+        for i in 0..4 {
+            let start = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
+            let shadow_count = u32::try_from(shadow_buckets[i].len()).map_err(|_| "Demasiadas instancias sombra")?;
+            all_instances.append(&mut shadow_buckets[i]);
+            all_instances.append(&mut unlit_buckets[i]);
+            let total_count = u32::try_from(all_instances.len())
+                .ok()
+                .and_then(|end| end.checked_sub(start))
+                .ok_or("Demasiadas instancias diorama")?;
+            shapes[i] = ShapeRange {
+                start,
+                shadow_count,
+                total_count,
+            };
+        }
+
+        let blob_draw = if let Some((blob_mesh, model, scale)) = blob {
+            let vertex_count = u32::try_from(blob_mesh.vertices.len())
+                .map_err(|_| "Blob diorama con demasiados vértices")?;
+            if blob_mesh.vertices.len() > self.blob_vertex_capacity {
+                self.blob_vertex_capacity = blob_mesh.vertices.len().next_power_of_two();
+                self.blob_vertices = dynamic_buffer::<BlobVertex>(
+                    device,
+                    "diorama blob vertices",
+                    self.blob_vertex_capacity,
+                );
+            }
+            queue.write_buffer(
+                &self.blob_vertices,
+                0,
+                bytemuck::cast_slice(&blob_mesh.vertices),
+            );
+            let mode_flag = if blob_mesh.liquid {
+                1.0
+            } else if blob_mesh.heavy {
+                2.0
+            } else {
+                0.0
+            };
+            let inst_idx = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
+            all_instances.push(DioramaInstance::from_mat(
+                model,
+                blob_mesh.color,
+                [scale[0], scale[1], scale[2], 0.0],
+                [0.0, 0.0, blob_mesh.facing_x, mode_flag],
+            )?);
+            Some((vertex_count, inst_idx))
+        } else {
+            None
+        };
+
+        if all_instances.len() > self.instance_capacity {
+            self.instance_capacity = all_instances.len().next_power_of_two();
+            self.instances = dynamic_buffer::<DioramaInstance>(
+                device,
+                "diorama instances",
+                self.instance_capacity,
+            );
+        }
+        if !all_instances.is_empty() {
+            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&all_instances));
+        }
+
+        let cam_mat = camera_matrix(size.width.max(1), size.height.max(1), focus_x);
+        queue.write_buffer(
+            &self.shadow_buf,
+            0,
+            bytemuck::bytes_of(&ShadowUniform {
+                light_view_proj: diorama_light_view_proj(focus_x).to_cols_array_2d(),
+            }),
+        );
+        queue.write_buffer(
+            &self.frame_buf,
+            0,
+            bytemuck::bytes_of(&self.build_frame_uniforms(cam_mat, visuals, focus_x)),
+        );
+
+        Ok(DioramaCounts {
+            shapes,
+            blob: blob_draw,
+        })
+    }
 }
 
 #[cfg(test)]

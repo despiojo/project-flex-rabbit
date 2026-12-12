@@ -46,23 +46,72 @@ fn run_scene(mut scene: Scene, missing: Option<AbilityName>, idle: bool) -> Rout
     let gameplay = scene.gameplay().unwrap().clone();
     let mut simulation = scene.build().unwrap();
     let mut state = GameplayState::new(&gameplay, &simulation);
-    let max_steps = 900;
+    let max_steps = if scene_name == "La rejilla fluida" {
+        1500
+    } else {
+        900
+    };
     for step in 0..max_steps {
-        let jump = !idle
-            && match scene_name.as_str() {
+        let input = if idle {
+            ControlInput::default()
+        } else if scene_name == "La rejilla fluida" {
+            let player = simulation.box_state(scene.player().unwrap()).unwrap();
+            let px = player.pose.translation[0];
+            let py = player.pose.translation[1];
+            let bx = heavy_box
+                .map(|id| simulation.box_state(id).unwrap().pose.translation[0])
+                .unwrap_or(0.0);
+            if px < 7.0 {
+                ControlInput {
+                    move_x: 1.0,
+                    ..ControlInput::default()
+                }
+            } else if px < 9.5 && py > 2.0 {
+                ControlInput {
+                    move_x: 1.0,
+                    melt: true,
+                    ..ControlInput::default()
+                }
+            } else if py > 2.0 && px < 19.0 && bx < 15.6 {
+                ControlInput {
+                    move_x: 1.0,
+                    heavy: true,
+                    ..ControlInput::default()
+                }
+            } else if py > 2.0 && px < 19.0 {
+                ControlInput {
+                    move_x: if px > 13.8 { -1.0 } else { 0.0 },
+                    melt: px <= 14.3,
+                    ..ControlInput::default()
+                }
+            } else if px < 23.8 {
+                ControlInput {
+                    move_x: 1.0,
+                    melt: true,
+                    ..ControlInput::default()
+                }
+            } else {
+                ControlInput {
+                    move_x: 1.0,
+                    jump: (step % 72) < 36,
+                    ..ControlInput::default()
+                }
+            }
+        } else {
+            let jump = match scene_name.as_str() {
                 "La pared pegajosa" => step >= 160 && (step - 160) % 64 < 24,
                 "La caja pesada" => step >= 250 && (step - 250) % 72 < 36,
                 _ => false,
             };
-        simulation
-            .set_control_input(ControlInput {
-                move_x: if idle { 0.0 } else { 1.0 },
+            ControlInput {
+                move_x: 1.0,
                 jump,
-                squeeze: !idle,
-                heavy: !idle,
+                squeeze: true,
+                heavy: true,
                 melt: false,
-            })
-            .unwrap();
+            }
+        };
+        simulation.set_control_input(input).unwrap();
         simulation.advance_steps(1).unwrap();
         assert!(simulation.diagnostics().fault.is_none(), "step {step}");
         for id in simulation.box_ids() {
@@ -109,6 +158,7 @@ fn scene_path(name: &str) -> PathBuf {
         "El tunel estrecho" => "level-1.scene.json",
         "La pared pegajosa" => "level-2.scene.json",
         "La caja pesada" => "level-3.scene.json",
+        "La rejilla fluida" => "level-4.scene.json",
         _ => panic!("unknown campaign-2 scene {name}"),
     };
     campaign_path().parent().unwrap().join(file)
@@ -117,14 +167,14 @@ fn scene_path(name: &str) -> PathBuf {
 #[test]
 fn campaign_2_routes_win_idle_does_not_and_required_abilities_gate_routes() {
     let campaign = load_campaign(&campaign_path()).unwrap();
-    assert_eq!(campaign.levels.len(), 3);
+    assert_eq!(campaign.levels.len(), 4);
     for (index, path) in campaign.levels.iter().enumerate() {
         let scene = parse(&fs::read(path).unwrap()).unwrap();
         let result = run_scene(scene.clone(), None, false);
         println!(
-            "level {}: won_at_step={}, player=({:.3},{:.3}), jumps={}, abilities={:?}, heavy_box_x={:?}",
+            "level {}: win_step={:?}, player=({:.3},{:.3}), jumps={}, abilities={:?}, heavy_box_x={:?}",
             index + 1,
-            result.win_step.unwrap(),
+            result.win_step,
             result.player_x,
             result.player_y,
             result.jumps,
@@ -136,6 +186,12 @@ fn campaign_2_routes_win_idle_does_not_and_required_abilities_gate_routes() {
             "level {} route did not win: {result:?}",
             index + 1
         );
+        match index {
+            0 => assert_eq!(result.win_step, Some(342)),
+            1 => assert_eq!(result.win_step, Some(514)),
+            2 => assert_eq!(result.win_step, Some(529)),
+            _ => {}
+        }
         assert!(
             result.abilities.squeeze,
             "level {} route never obtained squeeze: {result:?}",
@@ -154,9 +210,17 @@ fn campaign_2_routes_win_idle_does_not_and_required_abilities_gate_routes() {
                 "level {} route never obtained heavy: {result:?}",
                 index + 1
             );
+            let min_box_x = if index == 2 { 17.0 } else { 15.5 };
             assert!(
-                result.heavy_box_x.is_some_and(|x| x > 17.0),
-                "level {} route did not push the heavy box past the low roof: {result:?}",
+                result.heavy_box_x.is_some_and(|x| x > min_box_x),
+                "level {} route did not push the heavy box past {min_box_x}: {result:?}",
+                index + 1
+            );
+        }
+        if index > 2 {
+            assert!(
+                result.abilities.melt,
+                "level {} route never obtained melt: {result:?}",
                 index + 1
             );
         }
@@ -166,16 +230,19 @@ fn campaign_2_routes_win_idle_does_not_and_required_abilities_gate_routes() {
             "level {} idle route won: {idle:?}",
             index + 1
         );
-        let required = match index {
-            0 => AbilityName::Squeeze,
-            1 => AbilityName::Stick,
-            _ => AbilityName::Heavy,
+        let required: &[AbilityName] = match index {
+            0 => &[AbilityName::Squeeze],
+            1 => &[AbilityName::Stick],
+            2 => &[AbilityName::Heavy],
+            _ => &[AbilityName::Melt, AbilityName::Heavy, AbilityName::Stick],
         };
-        let without_required = run_scene(scene, Some(required), false);
-        assert!(
-            without_required.win_step.is_none(),
-            "level {} won without {required:?}: {without_required:?}",
-            index + 1
-        );
+        for &ability in required {
+            let without_required = run_scene(scene.clone(), Some(ability), false);
+            assert!(
+                without_required.win_step.is_none(),
+                "level {} won without {ability:?}: {without_required:?}",
+                index + 1
+            );
+        }
     }
 }

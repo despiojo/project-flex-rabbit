@@ -174,8 +174,8 @@ predeterminado y live anuncian `false`. Recursos y prompts anuncian
 | `sim_load_scene` | Valida una escena `flex-scene` v1 (`scene`) o un ejemplo incorporado (`example`) y sustituye la simulación por su `Scenario` y sus uniones, también en live. |
 | `sim_reset` | Reconstruye el escenario (o la escena cargada, con sus uniones) y elimina cajas añadidas y fallos. |
 | `sim_step` | Avanza N pasos fijos (máx. 36.000) y devuelve penetración máxima, \|Z\| máximo, velocidad máxima y diagnósticos. |
-| `sim_control` | Fija la entrada horizontal, salto, aplastarse (`squeeze`) y peso (`heavy`) del jugador, sin avanzar física (headless y live). |
-| `sim_set_abilities` | Sustituye las habilidades concedidas al jugador (`squeeze`, `stick`, `heavy`), sin avanzar física (headless y live). |
+| `sim_control` | Fija la entrada horizontal, salto, aplastarse (`squeeze`), peso (`heavy`) y licuado (`melt`) del jugador, sin avanzar física (headless y live). |
+| `sim_set_abilities` | Sustituye las habilidades concedidas al jugador (`squeeze`, `stick`, `heavy`, `melt`), sin avanzar física (headless y live). |
 | `sim_state` | Diagnósticos, suelo, plataformas, controlador y estado de cada caja. |
 | `sim_add_box` | Añade una caja dinámica restringida al plano XY (máx. 1.000 cajas). |
 | `sim_configure` | Cambia gravedad, paso fijo o iteraciones; valida todo antes de aplicar. |
@@ -228,9 +228,10 @@ red, pero los plugins nativos de confianza pueden hacerlo.
 
 Cada plataforma es una caja estática: `center` (predeterminado `[0,1,0]`),
 `half_extents` (`[1,0.25,0.5]`, componentes > 0), `angle_z` (0 rad),
-`friction` (0.5, ≥ 0) y `restitution` (0, entre 0 y 1). Máximo 1.000
-plataformas headless, 64 live; el límite de cajas dinámicas sigue siendo
-1.000/64 respectivamente.
+`friction` (0.5, ≥ 0), `restitution` (0, entre 0 y 1) y `permeable`
+(booleano, `false` por defecto; si es `true`, el jugador licuado la atraviesa).
+Máximo 1.000 plataformas headless, 64 live; el límite de cajas dinámicas sigue
+siendo 1.000/64 respectivamente.
 
 El controlador referencia `body`, índice de una caja del escenario
 (predeterminado 0, no una plataforma). Parámetros predeterminados:
@@ -256,20 +257,22 @@ aterrizar. En el flanco de liberación, `jump_release_scale` multiplica la
 velocidad ascendente positiva.
 
 `sim_control` admite además `squeeze`, `heavy` y `melt` (mantenidos, `false`
-por defecto); `squeeze` y `heavy` solo actúan si la habilidad correspondiente
-está concedida y `melt` solo si la escena usa `appearance: "jelly"`.
-`sim_set_abilities` recibe `{squeeze, stick, heavy}` (booleanos, `false` por
-defecto) y sustituye el conjunto completo; `sim_reset` lo conserva, y se graba
-y reproduce como los demás comandos de mutación. El controlador admite los
-ajustes `squeeze_height_scale` (0.5, 0.2–1), `squeeze_width_scale` (1.3, 1–2),
+por defecto); cada uno solo actúa si la habilidad correspondiente está
+concedida (`melt` también licúa la piel `jelly` si existe).
+`sim_set_abilities` recibe `{squeeze, stick, heavy, melt}` (booleanos, `false`
+por defecto) y sustituye el conjunto completo; `sim_reset` lo conserva, y se
+graba y reproduce como los demás comandos de mutación. El controlador admite
+los ajustes `squeeze_height_scale` (0.5, 0.2–1), `squeeze_width_scale` (1.3, 1–2),
 `wall_normal_min_x` (0.7, 0–1), `wall_slide_speed` (1 m/s, ≥ 0),
-`wall_jump_speed_x` (4 m/s, ≥ 0) y `heavy_mass_scale` (4, 1–20). La mecánica
+`wall_jump_speed_x` (4 m/s, ≥ 0), `heavy_mass_scale` (4, 1–20),
+`melt_height_scale` (0.25, 0.15–1), `melt_width_scale` (1, 0.5–2),
+`melt_speed_scale` (0.65, 0.1–1) y `melt_mass_scale` (0.1, 0.01–1). La mecánica
 y sus medidas están en [`crates/scene/README.md`](../scene/README.md#habilidades-del-jugador-2026-12-01).
 
 `sim_state`, los comandos que devuelven estado y el informe de `sim_step`
-incluyen `platforms: [{id, pose, half_extents, collider}]` y
+incluyen `platforms: [{id, pose, half_extents, collider, permeable}]` y
 `controller: {spec, input: {move_x, jump, squeeze, heavy, melt}, grounded, jumps,
-abilities: {squeeze, stick, heavy}, squeezed, clinging, heavy, liquid}` (o `null`)
+abilities: {squeeze, stick, heavy, melt}, squeezed, clinging, heavy, liquid}` (o `null`)
 y `soft_body: {liquid, particle_radius, particles: [{position, home,
 touching}]}` (o `null` sin piel).
 `include_boxes: false` solo omite las cajas, no estas dos propiedades.

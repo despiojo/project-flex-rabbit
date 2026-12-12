@@ -4,6 +4,7 @@ const ALL: Abilities = Abilities {
     squeeze: true,
     stick: true,
     heavy: true,
+    melt: true,
 };
 
 fn player_scenario(extra: Vec<BoxSpec>, platforms: Vec<PlatformSpec>) -> Scenario {
@@ -106,10 +107,11 @@ fn ability_inputs_without_the_ability_change_nothing() {
         move_x: 1.0,
         squeeze: true,
         heavy: true,
+        melt: true,
         ..ControlInput::default()
     });
     assert_eq!((plain.0, plain.1), (pressed.0, pressed.1));
-    assert!(!pressed.2.squeezed && !pressed.2.heavy);
+    assert!(!pressed.2.squeezed && !pressed.2.heavy && !pressed.2.liquid);
 }
 
 fn low_gap() -> PlatformSpec {
@@ -490,4 +492,279 @@ fn a_jump_pressed_on_the_squeeze_step_still_fires() {
     let c = controller(&sim);
     assert!(c.squeezed && c.grounded);
     assert_eq!(c.jumps, 1);
+}
+
+#[test]
+fn melt_crosses_vertical_grate_and_waits_for_clearance_before_solidifying() {
+    let grate = PlatformSpec {
+        center: [2.5, 1.5, 0.0],
+        half_extents: [0.3, 1.5, 0.5],
+        permeable: true,
+        ..PlatformSpec::default()
+    };
+    let mut blocked = Simulation::new(player_scenario(Vec::new(), vec![grate])).unwrap();
+    blocked.set_abilities(ALL).unwrap();
+    hold(
+        &mut blocked,
+        ControlInput {
+            move_x: 1.0,
+            squeeze: true,
+            ..ControlInput::default()
+        },
+        180,
+    );
+    assert!(
+        player(&blocked).pose.translation[0] < 2.0,
+        "solid/squeezed player must not cross vertical grate: {:?}",
+        player(&blocked)
+    );
+
+    let mut melted = Simulation::new(player_scenario(Vec::new(), vec![grate])).unwrap();
+    melted.set_abilities(ALL).unwrap();
+    hold(
+        &mut melted,
+        ControlInput {
+            move_x: 1.0,
+            melt: true,
+            ..ControlInput::default()
+        },
+        120,
+    );
+    assert!(
+        player(&melted).pose.translation[0] > 3.5,
+        "melted player crosses vertical grate: {:?}",
+        player(&melted)
+    );
+
+    // Releasing melt while overlapping the grate stays liquid until clear.
+    let mut release_inside = Simulation::new(player_scenario(Vec::new(), vec![grate])).unwrap();
+    release_inside.set_abilities(ALL).unwrap();
+    hold(
+        &mut release_inside,
+        ControlInput {
+            move_x: 1.0,
+            melt: true,
+            ..ControlInput::default()
+        },
+        55,
+    );
+    let mid_x = player(&release_inside).pose.translation[0];
+    assert!((2.0..=3.0).contains(&mid_x), "player inside grate: {mid_x}");
+    hold(
+        &mut release_inside,
+        ControlInput {
+            move_x: 1.0,
+            melt: false,
+            ..ControlInput::default()
+        },
+        1,
+    );
+    assert!(
+        controller(&release_inside).liquid,
+        "must remain liquid while overlapping the grate"
+    );
+    hold(
+        &mut release_inside,
+        ControlInput {
+            move_x: 1.0,
+            melt: false,
+            ..ControlInput::default()
+        },
+        90,
+    );
+    assert!(
+        !controller(&release_inside).liquid,
+        "re-solidifies once clear of the grate"
+    );
+    assert!(player(&release_inside).pose.translation[0] > 3.5);
+}
+
+#[test]
+fn floor_grate_holds_solid_boxes_and_solid_player_but_melted_player_falls_through() {
+    let deck = PlatformSpec {
+        center: [0.0, 2.0, 0.0],
+        half_extents: [4.0, 0.2, 1.0],
+        permeable: true,
+        ..PlatformSpec::default()
+    };
+    let crate_box = BoxSpec {
+        center: [1.5, 2.7, 0.0],
+        mass: 4.0,
+        ..BoxSpec::default()
+    };
+    let mut sim = Simulation::new(Scenario {
+        boxes: vec![
+            BoxSpec {
+                center: [0.0, 2.7, 0.0],
+                ..BoxSpec::default()
+            },
+            crate_box,
+        ],
+        platforms: vec![deck],
+        controller: Some(ControllerSpec::default()),
+        ..Scenario::default()
+    })
+    .unwrap();
+    sim.set_abilities(ALL).unwrap();
+    hold(&mut sim, ControlInput::default(), 60);
+    assert!(player(&sim).pose.translation[1] > 2.2);
+    assert!(sim.box_state(BoxId::from_index(1)).unwrap().pose.translation[1] > 2.2);
+
+    hold(
+        &mut sim,
+        ControlInput {
+            melt: true,
+            ..ControlInput::default()
+        },
+        90,
+    );
+    assert!(
+        player(&sim).pose.translation[1] < 0.5,
+        "melted player falls through floor grate: {:?}",
+        player(&sim)
+    );
+    assert!(
+        sim.box_state(BoxId::from_index(1)).unwrap().pose.translation[1] > 2.2,
+        "crate stays supported on the floor grate"
+    );
+}
+
+#[test]
+fn melt_passes_ultra_low_slit_and_disables_jump_stick_and_heavy_push() {
+    // Underside at y = 0.38 m: blocks squeezed (0.5 m), fits liquid (0.25 m).
+    let ultra_low = PlatformSpec {
+        center: [3.0, 0.63, 0.0],
+        half_extents: [1.0, 0.25, 0.5],
+        ..PlatformSpec::default()
+    };
+    // Underside at y = 0.6 m: fits squeezed (0.5 m), blocks normal (1.0 m).
+    let low_roof = PlatformSpec {
+        center: [6.0, 0.85, 0.0],
+        half_extents: [1.0, 0.25, 0.5],
+        ..PlatformSpec::default()
+    };
+    let mut sim = Simulation::new(player_scenario(Vec::new(), vec![ultra_low, low_roof])).unwrap();
+    sim.set_abilities(ALL).unwrap();
+    hold(
+        &mut sim,
+        ControlInput {
+            move_x: 1.0,
+            squeeze: true,
+            ..ControlInput::default()
+        },
+        120,
+    );
+    assert!(player(&sim).pose.translation[0] < 1.6);
+
+    hold(
+        &mut sim,
+        ControlInput {
+            move_x: 1.0,
+            melt: true,
+            jump: true,
+            ..ControlInput::default()
+        },
+        120,
+    );
+    assert!(
+        player(&sim).pose.translation[0] > 4.2,
+        "melted player clears ultra-low slit: {:?}",
+        player(&sim)
+    );
+    assert_eq!(
+        controller(&sim).jumps,
+        0,
+        "jump must not fire while liquid"
+    );
+
+    // Move under the 0.6 m roof and release melt while holding squeeze -> Squeezed.
+    hold(
+        &mut sim,
+        ControlInput {
+            move_x: 1.0,
+            melt: true,
+            ..ControlInput::default()
+        },
+        45,
+    );
+    hold(
+        &mut sim,
+        ControlInput {
+            squeeze: true,
+            melt: false,
+            ..ControlInput::default()
+        },
+        5,
+    );
+    let c = controller(&sim);
+    assert!(!c.liquid && c.squeezed, "transitions Liquid -> Squeezed under 0.6 m roof: {c:?}");
+
+    // Stick does not cling while liquid, and heavy push does not overpower a 4 kg crate.
+    let wall = PlatformSpec {
+        center: [2.0, 2.0, 0.0],
+        half_extents: [0.25, 2.0, 0.5],
+        ..PlatformSpec::default()
+    };
+    let mut wall_sim = Simulation::new(player_scenario(Vec::new(), vec![wall])).unwrap();
+    wall_sim.set_abilities(ALL).unwrap();
+    hold(&mut wall_sim, ControlInput::default(), 10);
+    hold(
+        &mut wall_sim,
+        ControlInput {
+            move_x: 1.0,
+            jump: true,
+            ..ControlInput::default()
+        },
+        20,
+    );
+    hold(
+        &mut wall_sim,
+        ControlInput {
+            move_x: 1.0,
+            melt: true,
+            ..ControlInput::default()
+        },
+        5,
+    );
+    assert!(!controller(&wall_sim).clinging);
+
+    let push_crate = |melt: bool| {
+        let crate_box = BoxSpec {
+            center: [1.5, 0.5, 0.0],
+            mass: 4.0,
+            ..BoxSpec::default()
+        };
+        let mut sim = Simulation::new(player_scenario(vec![crate_box], Vec::new())).unwrap();
+        sim.set_abilities(ALL).unwrap();
+        hold(
+            &mut sim,
+            ControlInput {
+                move_x: 1.0,
+                melt,
+                heavy: melt,
+                ..ControlInput::default()
+            },
+            120,
+        );
+        (
+            controller(&sim),
+            player(&sim).pose.translation[0],
+            sim.box_state(BoxId::from_index(1))
+                .unwrap()
+                .pose
+                .translation[0],
+        )
+    };
+    let (c_normal, _, normal_crate_x) = push_crate(false);
+    let (c_liquid, liquid_player_x, liquid_crate_x) = push_crate(true);
+    assert!(!c_normal.liquid);
+    assert!(c_liquid.liquid && !c_liquid.heavy);
+    assert!(
+        liquid_crate_x > 1.5 && liquid_crate_x < normal_crate_x - 0.5,
+        "liquid collides with crate but pushes less than solid: normal={normal_crate_x}, liquid={liquid_crate_x}"
+    );
+    assert!(
+        liquid_player_x < liquid_crate_x,
+        "liquid player collides with crate instead of passing through it: player={liquid_player_x}, crate={liquid_crate_x}"
+    );
 }

@@ -2,7 +2,7 @@
 goal: Define the foundation plan for project-flex-rabbit
 version: 1.0
 date_created: 2026-11-28
-last_updated: 2026-12-11
+last_updated: 2026-12-12
 owner: project-flex-rabbit
 status: 'In progress'
 tags: [architecture, rust, windows, vulkan, rapier, physics, ragdoll]
@@ -41,6 +41,7 @@ This plan tracks the architecture and validation of a Windows-first, custom 3D g
 - [x] Integrate the sponge as an optional render profile for the second campaign and fix blob drawing in scenes without lit meshes. The wall route still wins at step 458 with identical physics to the box profile; a live Vulkan jump, landing and squeeze capture is in the album.
 - [x] Add an opt-in physical sponge playground (`--features physics-blob -- --physics-blob`): 19 Rapier particles, distance springs and floor contacts at 240 Hz; forces for movement, impulses for jumps, and a continuous-state switch to weakly compressible 2D SPH. Five new regression tests pass. The 12-second drop/rest/melt test measures 2.230 mm maximum floor penetration and zero Z drift. A separate 10-second live Vulkan route is preserved as a 301-frame APNG. No pose animation drives deformation. Campaign integration, general 3D fluid behavior and human keyboard acceptance remain out of scope and unverified.
 - [x] Make the playable second-campaign player physically soft (`appearance: "jelly"`): a Rapier skin of 20 particles around the unchanged gameplay box, with force-based joint motors to home points, neighbour springs and world contacts; melt (F / `sim_control.melt`) releases the shape joints into a cohesive, self-colliding puddle that flows with input and reforms on release. Measured: 25% landing squash from 2.5 m, 5.42 mm maximum particle penetration, puddle 1.125×0.239 m, 12.5 mm reform error; routes win at 342/514/529. Vulkan test and a 228-frame APNG are in the album. Keyboard acceptance and performance remain unverified.
+- [x] Promote `melt` to the 4th unlockable progression ability (`Abilities::melt`, `start_abilities`, `pickups`, `sim_set_abilities`, HUD `melt (F)`) with `platforms[].permeable` grates (`GRATE_GROUP`, render-only 3D cyan bars), clearance-gated re-solidification, per-particle `jelly` grate recovery (`pass_grates`), and `campaign-2` Level 4 ("La rejilla fluida"). Validated on 2026-12-12: `physics` 69, `scene` 36 (campaign-2 routes win at 342/514/529/678 steps; idle and missing `melt`/`heavy`/`stick` fail), `agent` 75, root 76, strict clippy `--all-targets` across all four workspaces, ignored Vulkan test `jelly_skin_lands_and_melts_in_vulkan_from_rapier_particles`, and a 354-frame 640×360 live Vulkan APNG of Level 4 (`docs\album\2026-12-12-melt-grates-level-4.png`, step 682).
 - [ ] Complete TASK-022 and TASK-024 APNG captures; the current connected `flex-motor` server exposes headless recording only, not live frame recording or screenshots.
 
 ## 1. Requirements & Constraints

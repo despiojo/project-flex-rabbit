@@ -159,9 +159,7 @@ fn convert(frame: FrameFile) -> Result<Frame, String> {
                 rotation: b.rotation.map(|v| v / norm),
                 half_extents: b.half_extents,
                 color: Some(color(b.color)?),
-                mesh: None,
-                render_mesh: None,
-                blob: None,
+                ..Default::default()
             })
         })
         .collect::<Result<_, _>>()?;

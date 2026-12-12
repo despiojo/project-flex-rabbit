@@ -171,10 +171,14 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   espacio de nombres con los cuerpos. `contacts_enabled` vale `true` por
   defecto. Se insertan en el orden del archivo.
 - `platforms` es un array opcional de cajas estáticas: `center`,
-  `half_extents`, `angle_z`, `friction`, `restitution` e `id` opcional.
+  `half_extents`, `angle_z`, `friction`, `restitution`, `permeable`
+  (predeterminado `false`) e `id` opcional.
   Los valores omitidos usan `PlatformSpec::default()`; los ids comparten
   espacio de nombres con cuerpos y uniones, pero no son cuerpos dinámicos
-  ni extremos válidos de uniones.
+  ni extremos válidos de uniones. Si `permeable: true`, la plataforma actúa
+  como rejilla: bloquea al jugador sólido y a las cajas dinámicas, pero el
+  jugador licuado (`melt`) la atraviesa y la aplicación la dibuja como
+  barrotes 3D de color cian sin añadir más colisionadores.
 - `player` es opcional y exige `body`, el id de una caja en `bodies`.
   Los parámetros opcionales usan `ControllerSpec::default()`: `max_speed`
   5 m/s, `acceleration` 40 m/s², `air_acceleration` 15 m/s², `jump_speed`
@@ -188,10 +192,12 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   buffer de salto, y soltarlo reduce la velocidad ascendente según la escala.
   Ajustes de habilidades: `squeeze_height_scale` 0.5 (0.2–1),
   `squeeze_width_scale` 1.3 (1–2), `wall_normal_min_x` 0.7 (0–1),
-  `wall_slide_speed` 1 m/s y `wall_jump_speed_x` 4 m/s (≥ 0) y
-  `heavy_mass_scale` 4 (1–20). `start_abilities` (predeterminado `[]`) es una
-  lista sin repetir de `squeeze`, `stick` y `heavy` que `Scene::build`
-  concede al cargar la escena sola. Ver
+  `wall_slide_speed` 1 m/s y `wall_jump_speed_x` 4 m/s (≥ 0),
+  `heavy_mass_scale` 4 (1–20), `melt_height_scale` 0.25 (0.15–1),
+  `melt_width_scale` 1 (0.5–2), `melt_speed_scale` 0.65 (0.1–1) y
+  `melt_mass_scale` 0.1 (0.01–1). `start_abilities` (predeterminado `[]`) es
+  una lista sin repetir de `squeeze`, `stick`, `heavy` y `melt` que
+  `Scene::build` concede al cargar la escena sola. Ver
   [habilidades del jugador](#habilidades-del-jugador-2026-12-01).
 - `player.appearance` admite `box` (predeterminado), `blob`, `sponge` o
   `jelly`. `sponge` usa una superelipse tridimensional y un muelle visual de 5 Hz:
@@ -216,7 +222,7 @@ medidas CPU en el equipo real; no se infiere rendimiento del número de cajas.
   contra la meta y el plano de caída, usando las semiextensiones actuales del
   jugador. Si ambos se alcanzan en un paso, gana el evento de entrada
   anterior; en empate pierde. `pickups` es opcional (máximo 16) y cada elemento
-  declara `id`, `ability` (`squeeze`, `stick` o `heavy`), `center` y
+  declara `id`, `ability` (`squeeze`, `stick`, `heavy` o `melt`), `center` y
   `half_extents` positivos. Las recogidas se prueban antes que la meta, se
   conceden una sola vez por partida y se aplican mediante el comando explícito
   de habilidades. `GameplayState` evalúa estos eventos sin mutar la física.
@@ -492,7 +498,33 @@ de esta campaña sigue pendiente.
 La tabla anterior es de la apariencia `sponge` (física idéntica a la caja).
 Con `jelly`, la piel aplica fuerzas reales al núcleo y las mismas rutas ganan
 en los pasos **342, 514 y 529** (nivel 2: 6 saltos; nivel 3: caja en
-X=18,750 m). Las rutas idle y sin habilidad siguen sin ganar.
+X=18,750 m).
+
+#### Nivel 4 (`melt` y rejillas permeables) — 2026-12-12
+
+`schemas\examples\campaign-2\campaign.json` añade un cuarto nivel
+(`level-4.scene.json`, «La rejilla fluida») que comienza con `squeeze`, `stick`
+y `heavy`, concede el pickup `melt` y combina una pared de rejilla vertical
+(`permeable: true`), una caja de 40 kg apoyada sobre una rejilla de suelo
+(`permeable: true`) que debe empujarse con `heavy` antes de licuarse y caer a
+la planta inferior, una rendija sólida de 0,38 m (bloquea `squeeze` de 0,5 m)
+y una pared final para escalar con `stick`.
+
+- En `campaign_2`, el nivel 4 gana en el **paso 678** (4 saltos, las cuatro
+  habilidades concedidas, `heavy_box` empujada a X=17,226 m) y no gana en
+  espera (`idle`) ni al retirar `melt`, `heavy` o `stick`. Los niveles 1–3
+  conservan sus victorias en **342, 514 y 529** pasos.
+- En live Vulkan (RTX 4090, `--scene schemas\examples\campaign-2\level-4.scene.json`,
+  `sim_step(2)` por pipe), el nivel 4 alcanzó la meta en el paso **682**
+  (`heavy_box` en X=17,306 m) y quedó grabado en
+  `docs\album\2026-12-12-melt-grates-level-4.png` (354 fotogramas a 640×360).
+- Límite observado durante la prueba live: al retroceder sólido (sin `melt`)
+  sobre una unión enrasada entre una plataforma sólida y una rejilla de suelo
+  (`x = 14,4`), el colisionador sólido del jugador y las partículas pueden
+  engancharse en el borde si no se mantiene `melt` al cruzar la junta; activar
+  `melt` antes de retroceder sobre la rejilla evita el enganche porque el
+  jugador licuado ignora `GRATE_GROUP`. La aceptación humana por teclado de los
+  cuatro niveles sigue pendiente.
 
 ### Piel Rapier (`jelly`) — 2026-12-11
 
@@ -509,11 +541,17 @@ La caja del jugador conserva su collider, el controlador, `grounded`,
 - Las bolas chocan con suelo, plataformas, mallas y otras cajas, pero no con
   el núcleo ni entre sí (grupo de colisión 32). La sonda de expansión de
   `squeeze` ignora ese grupo.
-- **Líquido**: mientras `ControlInput::melt` está activo (tecla F,
-  `melt` en `sim_control`), los anclajes pasan al pie de la caja con
-  0,015 N/m, se anulan los muelles vecinos, las bolas chocan entre sí con
-  fricción 0,02 y, si hay entrada horizontal, cada una recibe una fuerza Rapier
-  hacia la velocidad objetivo del controlador. Al soltar, todo vuelve.
+- **Líquido**: mientras `Abilities::melt` está concedida y `ControlInput::melt`
+  está activo (tecla F, `melt` en `sim_control`), el controlador licúa también
+  al jugador rígido (`melt_height_scale` 0,25; `melt_speed_scale` 0,65;
+  `melt_mass_scale` 0,1; sin salto, `stick` ni `heavy` e ignorando rejillas
+  `permeable`) y las partículas pasan a fase líquida: anclaje débil al pie de
+  la caja con 0,015 N/m, sin muelles vecinos, colisiones entre partículas con
+  fricción 0,02, paso libre por rejillas y fuerza hacia la velocidad objetivo
+  del controlador cuando hay entrada horizontal. Al soltar F, el núcleo espera
+  a tener hueco libre (incluidas rejillas) antes de re-solidificarse, y cada
+  partícula rezagada mantiene el paso libre a través de rejillas hasta
+  acercarse a su punto de reposo fuera de ellas.
 - `Simulation::soft_body_state()` y `sim_state.soft_body` exponen posiciones,
   posiciones previas, velocidades, puntos de reposo y contacto por partícula.
   `PhysicalScene::poses` construye la malla desde esas posiciones

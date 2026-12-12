@@ -97,6 +97,11 @@ fn landing_squashes_the_skin_through_floor_contacts_and_it_recovers() {
 #[test]
 fn melting_spreads_a_puddle_that_follows_the_core_and_reforms() {
     let mut sim = Simulation::new(scenario(0.5, Vec::new())).unwrap();
+    sim.set_abilities(Abilities {
+        melt: true,
+        ..Abilities::default()
+    })
+    .unwrap();
     step(&mut sim, ControlInput::default(), 60);
     let (rest_width, rest_height, _) = extents(&check(&sim));
     let melt = ControlInput {
@@ -185,6 +190,12 @@ fn soft_runs_are_deterministic_and_reset_rebuilds_the_skin() {
     };
     let mut first = Simulation::new(scenario(1.5, Vec::new())).unwrap();
     let mut second = Simulation::new(scenario(1.5, Vec::new())).unwrap();
+    let melt = Abilities {
+        melt: true,
+        ..Abilities::default()
+    };
+    first.set_abilities(melt).unwrap();
+    second.set_abilities(melt).unwrap();
     let a = route(&mut first);
     assert_eq!(a, route(&mut second));
     first.reset();
@@ -232,6 +243,73 @@ fn squeezed_soft_player_passes_a_low_gap_and_expands_again() {
     assert!(!c.squeezed, "skin particles must not block expanding");
     println!("crossed_x={x:.3} max_particle_top_under_roof={max_top:.4}");
     assert!(max_top < 0.96 + 0.01, "particles stay under the roof");
+}
+
+#[test]
+fn melt_input_without_ability_keeps_jelly_skin_solid() {
+    let mut sim = Simulation::new(scenario(0.5, Vec::new())).unwrap();
+    step(&mut sim, ControlInput::default(), 60);
+    let (_, rest_height, _) = extents(&check(&sim));
+    step(
+        &mut sim,
+        ControlInput {
+            melt: true,
+            ..ControlInput::default()
+        },
+        90,
+    );
+    let c = sim.controller_state().unwrap();
+    assert!(!c.liquid);
+    let (_, height, _) = extents(&check(&sim));
+    assert!((height - rest_height).abs() < 0.02);
+}
+
+#[test]
+fn jelly_skin_crosses_vertical_grate_and_recovers_all_particles() {
+    let grate = PlatformSpec {
+        center: [2.2, 1.5, 0.0],
+        half_extents: [0.25, 1.5, 0.5],
+        permeable: true,
+        ..PlatformSpec::default()
+    };
+    let mut sim = Simulation::new(scenario(0.5, vec![grate])).unwrap();
+    sim.set_abilities(Abilities {
+        melt: true,
+        ..Abilities::default()
+    })
+    .unwrap();
+    step(
+        &mut sim,
+        ControlInput {
+            move_x: 1.0,
+            melt: true,
+            ..ControlInput::default()
+        },
+        120,
+    );
+    let x = sim
+        .box_state(BoxId::from_index(0))
+        .unwrap()
+        .pose
+        .translation[0];
+    assert!(x > 3.2, "jelly core crossed vertical grate: x={x}");
+
+    let reform = step(&mut sim, ControlInput::default(), 120);
+    assert!(!sim.controller_state().unwrap().liquid);
+    let last = reform.last().unwrap();
+    let max_home_error = last
+        .particles
+        .iter()
+        .map(|p| {
+            let dx = p.position[0] - p.home[0];
+            let dy = p.position[1] - p.home[1];
+            (dx * dx + dy * dy).sqrt()
+        })
+        .fold(0.0, f32::max);
+    assert!(
+        max_home_error < 0.05,
+        "all 20 particles recovered past the grate without snagging: max_home_error={max_home_error}"
+    );
 }
 
 #[test]

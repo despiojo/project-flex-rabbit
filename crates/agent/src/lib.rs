@@ -214,6 +214,7 @@ struct PlatformInput {
     angle_z: f32,
     friction: f32,
     restitution: f32,
+    permeable: bool,
 }
 
 impl Default for PlatformInput {
@@ -225,6 +226,7 @@ impl Default for PlatformInput {
             angle_z: p.angle_z,
             friction: p.friction,
             restitution: p.restitution,
+            permeable: p.permeable,
         }
     }
 }
@@ -237,6 +239,7 @@ impl From<PlatformInput> for PlatformSpec {
             angle_z: p.angle_z,
             friction: p.friction,
             restitution: p.restitution,
+            permeable: p.permeable,
         }
     }
 }
@@ -259,6 +262,10 @@ struct ControllerInput {
     wall_slide_speed: f32,
     wall_jump_speed_x: f32,
     heavy_mass_scale: f32,
+    melt_height_scale: f32,
+    melt_width_scale: f32,
+    melt_speed_scale: f32,
+    melt_mass_scale: f32,
 }
 
 impl Default for ControllerInput {
@@ -280,6 +287,10 @@ impl Default for ControllerInput {
             wall_slide_speed: c.wall_slide_speed,
             wall_jump_speed_x: c.wall_jump_speed_x,
             heavy_mass_scale: c.heavy_mass_scale,
+            melt_height_scale: c.melt_height_scale,
+            melt_width_scale: c.melt_width_scale,
+            melt_speed_scale: c.melt_speed_scale,
+            melt_mass_scale: c.melt_mass_scale,
         }
     }
 }
@@ -302,6 +313,10 @@ impl From<ControllerInput> for ControllerSpec {
             wall_slide_speed: c.wall_slide_speed,
             wall_jump_speed_x: c.wall_jump_speed_x,
             heavy_mass_scale: c.heavy_mass_scale,
+            melt_height_scale: c.melt_height_scale,
+            melt_width_scale: c.melt_width_scale,
+            melt_speed_scale: c.melt_speed_scale,
+            melt_mass_scale: c.melt_mass_scale,
             soft_body: None,
         }
     }
@@ -326,6 +341,7 @@ struct AbilitiesInput {
     squeeze: bool,
     stick: bool,
     heavy: bool,
+    melt: bool,
 }
 
 impl ControlToolInput {
@@ -567,7 +583,8 @@ fn platform_schema() -> Value {
             "half_extents": vec3_schema("Positive half extents; default [1, 0.25, 0.5]."),
             "angle_z": { "type": "number", "description": "Radians; default 0." },
             "friction": { "type": "number", "minimum": 0, "default": 0.5 },
-            "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 }
+            "restitution": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+            "permeable": { "type": "boolean", "default": false }
         }
     })
 }
@@ -590,7 +607,11 @@ fn controller_schema() -> Value {
             "wall_normal_min_x": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7 },
             "wall_slide_speed": { "type": "number", "minimum": 0, "default": 1 },
             "wall_jump_speed_x": { "type": "number", "minimum": 0, "default": 4 },
-            "heavy_mass_scale": { "type": "number", "minimum": 1, "maximum": 20, "default": 4 }
+            "heavy_mass_scale": { "type": "number", "minimum": 1, "maximum": 20, "default": 4 },
+            "melt_height_scale": { "type": "number", "minimum": 0.15, "maximum": 1, "default": 0.25 },
+            "melt_width_scale": { "type": "number", "minimum": 0.5, "maximum": 2, "default": 1 },
+            "melt_speed_scale": { "type": "number", "minimum": 0.1, "maximum": 1, "default": 0.65 },
+            "melt_mass_scale": { "type": "number", "minimum": 0.01, "maximum": 1, "default": 0.1 }
         }
     })
 }
@@ -601,7 +622,7 @@ fn control_properties_schema() -> Value {
         "jump": { "type": "boolean", "description": "Held jump; fires on press edge, with controller coyote time and buffering if configured. Also wall-jumps while clinging with stick." },
         "squeeze": { "type": "boolean", "default": false, "description": "Held squeeze; shrinks the player only while the squeeze ability is granted, and expands back only when there is room." },
         "heavy": { "type": "boolean", "default": false, "description": "Held heavy; multiplies the player's mass only while the heavy ability is granted." },
-        "melt": { "type": "boolean", "default": false, "description": "Held melt; turns the player's Rapier soft skin liquid when the scene uses appearance jelly; ignored otherwise." }
+        "melt": { "type": "boolean", "default": false, "description": "Held melt; liquefies the player (plus the jelly soft skin if present) to pass permeable grates and ultra-low gaps while the melt ability is granted." }
     })
 }
 
@@ -673,13 +694,14 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "sim_set_abilities",
-            "description": "Replace the set of abilities granted to the player (omitted abilities are revoked), without advancing physics. squeeze: holding the squeeze input shrinks the collider; stick: pushing into a wall while airborne clings and jump pushes off; heavy: holding the heavy input multiplies mass. Requires a controller; available headless and live. Reset keeps the granted set.",
+            "description": "Replace the set of abilities granted to the player (omitted abilities are revoked), without advancing physics. squeeze: holding the squeeze input shrinks the collider; stick: pushing into a wall while airborne clings and jump pushes off; heavy: holding the heavy input multiplies mass; melt: holding the melt input liquefies the player to pass permeable grates and ultra-low gaps. Requires a controller; available headless and live. Reset keeps the granted set.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "squeeze": { "type": "boolean", "default": false },
                     "stick": { "type": "boolean", "default": false },
-                    "heavy": { "type": "boolean", "default": false }
+                    "heavy": { "type": "boolean", "default": false },
+                    "melt": { "type": "boolean", "default": false }
                 },
                 "additionalProperties": false
             }
@@ -1146,7 +1168,12 @@ impl Server {
                     .filter(|a| *a != Abilities::default())
                     .map(|a| RecordedCommand {
                         name: "sim_set_abilities".to_owned(),
-                        arguments: json!({ "squeeze": a.squeeze, "stick": a.stick, "heavy": a.heavy }),
+                        arguments: json!({
+                            "squeeze": a.squeeze,
+                            "stick": a.stick,
+                            "heavy": a.heavy,
+                            "melt": a.melt,
+                        }),
                     })
                     .into_iter()
                     .collect();
@@ -1522,6 +1549,7 @@ impl SimulationTools<'_> {
             "platforms": self.sim.platform_states().iter().enumerate().map(|(id, p)| json!({
                 "id": id, "pose": pose_json(&p.pose),
                 "half_extents": p.half_extents, "collider": p.collider_handle,
+                "permeable": p.permeable,
             })).collect::<Vec<_>>(),
             "controller": self.sim.controller_state().map(|c| json!({
                 "spec": controller_json(&c.spec),
@@ -1533,7 +1561,7 @@ impl SimulationTools<'_> {
                 "grounded": c.grounded, "jumps": c.jumps,
                 "abilities": {
                     "squeeze": c.abilities.squeeze, "stick": c.abilities.stick,
-                    "heavy": c.abilities.heavy,
+                    "heavy": c.abilities.heavy, "melt": c.abilities.melt,
                 },
                 "squeezed": c.squeezed, "clinging": c.clinging, "heavy": c.heavy,
                 "liquid": c.liquid,
@@ -1622,6 +1650,7 @@ impl SimulationTools<'_> {
                 squeeze: input.squeeze,
                 stick: input.stick,
                 heavy: input.heavy,
+                melt: input.melt,
             })
             .map_err(|e| physics_error(&e))?;
         Ok(self.state(false))
@@ -1850,6 +1879,10 @@ fn controller_json(c: &ControllerSpec) -> Value {
         "wall_slide_speed": c.wall_slide_speed,
         "wall_jump_speed_x": c.wall_jump_speed_x,
         "heavy_mass_scale": c.heavy_mass_scale,
+        "melt_height_scale": c.melt_height_scale,
+        "melt_width_scale": c.melt_width_scale,
+        "melt_speed_scale": c.melt_speed_scale,
+        "melt_mass_scale": c.melt_mass_scale,
     })
 }
 
@@ -1863,7 +1896,7 @@ fn scenario_json(scenario: &Scenario) -> Value {
         "solver_iterations": scenario.solver_iterations,
         "platforms": scenario.platforms.iter().map(|p| json!({
             "center": p.center, "half_extents": p.half_extents, "angle_z": p.angle_z,
-            "friction": p.friction, "restitution": p.restitution,
+            "friction": p.friction, "restitution": p.restitution, "permeable": p.permeable,
         })).collect::<Vec<_>>(),
         "controller": scenario.controller.as_ref().map(controller_json),
         "boxes": scenario.boxes.iter().map(|b| {

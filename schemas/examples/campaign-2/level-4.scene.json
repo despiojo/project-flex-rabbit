@@ -1,0 +1,108 @@
+{
+  "format": "flex-scene",
+  "version": 1,
+  "name": "La rejilla fluida",
+  "theme": "diorama",
+  "floor": { "half_extents": [36.0, 0.5, 2.0] },
+  "bodies": [
+    {
+      "id": "player",
+      "center": [0.0, 2.9, 0.0],
+      "shape": { "type": "box", "half_extents": [0.3, 0.5, 0.3] },
+      "ccd": true
+    },
+    {
+      "id": "heavy_box",
+      "center": [13.7, 3.2, 0.0],
+      "shape": { "type": "box", "half_extents": [0.9, 0.8, 0.8] },
+      "mass": 40.0,
+      "friction": 0.9
+    }
+  ],
+  "platforms": [
+    {
+      "id": "upper_deck_left",
+      "center": [6.0, 2.2, 0.0],
+      "half_extents": [7.0, 0.2, 1.5]
+    },
+    {
+      "id": "lower_divider",
+      "center": [11.5, 1.0, 0.0],
+      "half_extents": [0.5, 1.0, 1.5]
+    },
+    {
+      "id": "vertical_grate",
+      "center": [8.0, 3.6, 0.0],
+      "half_extents": [0.25, 1.2, 1.5],
+      "permeable": true
+    },
+    {
+      "id": "grate_cap",
+      "center": [9.75, 5.05, 0.0],
+      "half_extents": [2.75, 0.25, 1.5]
+    },
+    {
+      "id": "floor_grate",
+      "center": [13.7, 2.2, 0.0],
+      "half_extents": [0.7, 0.2, 1.5],
+      "permeable": true
+    },
+    {
+      "id": "upper_deck_right",
+      "center": [16.7, 2.2, 0.0],
+      "half_extents": [2.3, 0.2, 1.5]
+    },
+    {
+      "id": "heavy_box_roof",
+      "center": [15.5, 4.45, 0.0],
+      "half_extents": [3.5, 0.25, 1.5]
+    },
+    {
+      "id": "upper_end_wall",
+      "center": [18.8, 3.3, 0.0],
+      "half_extents": [0.2, 0.9, 1.5]
+    },
+    {
+      "id": "ultra_low_slit",
+      "center": [21.0, 1.39, 0.0],
+      "half_extents": [2.0, 1.01, 1.5]
+    },
+    {
+      "id": "climb_wall",
+      "center": [26.5, 1.35, 0.0],
+      "half_extents": [0.35, 1.35, 1.5]
+    },
+    {
+      "id": "high_ledge",
+      "center": [30.5, 2.45, 0.0],
+      "half_extents": [3.5, 0.25, 1.5]
+    }
+  ],
+  "player": {
+    "body": "player",
+    "coyote_steps": 6,
+    "jump_buffer_steps": 6,
+    "jump_release_scale": 0.5,
+    "heavy_mass_scale": 20.0,
+    "start_abilities": ["squeeze", "stick", "heavy"],
+    "appearance": "jelly"
+  },
+  "gameplay": {
+    "detection": "swept_bounds",
+    "goal": { "center": [32.5, 3.5, 0.0], "half_extents": [0.8, 0.8, 0.8] },
+    "kill_y": -3.0,
+    "pickups": [
+      {
+        "id": "melt",
+        "ability": "melt",
+        "center": [3.0, 3.1, 0.0],
+        "half_extents": [0.35, 0.8, 0.8]
+      }
+    ]
+  },
+  "camera": {
+    "follow": true,
+    "bounds_x": [-2.0, 35.0],
+    "dead_zone_x": 1.5
+  }
+}

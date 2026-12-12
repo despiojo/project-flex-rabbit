@@ -4,7 +4,7 @@ use flex_physics::{
 };
 use flex_scene::{
     AbilityName, Appearance, CameraConfig, Detection, ErrorCode, GameplayState, Goal,
-    MAX_SCENE_BYTES, Outcome, SCHEMA, parse, swept_entry,
+    MAX_SCENE_BYTES, Outcome, SCHEMA, VisualTheme, parse, swept_entry,
 };
 use serde_json::{Value, json};
 
@@ -105,6 +105,29 @@ fn errors(doc: &Value) -> Vec<(ErrorCode, String)> {
         .into_iter()
         .map(|e| (e.code, e.path))
         .collect()
+}
+
+#[test]
+fn theme_defaults_to_classic_and_diorama_leaves_physics_unchanged() {
+    let classic = scene(json!({ "bodies": [{ "id": "box", "center": [0, 2, 0] }] }));
+    let mut diorama = classic.clone();
+    diorama["theme"] = json!("diorama");
+    assert!(schema_accepts(&classic));
+    assert!(schema_accepts(&diorama));
+    let classic = parse(classic.to_string().as_bytes()).unwrap();
+    let diorama = parse(diorama.to_string().as_bytes()).unwrap();
+    assert_eq!(classic.theme(), VisualTheme::Classic);
+    assert_eq!(diorama.theme(), VisualTheme::Diorama);
+    assert_eq!(classic.to_physics(), diorama.to_physics());
+    let mut invalid = scene(json!({ "theme": "neon" }));
+    assert!(!schema_accepts(&invalid));
+    let err = parse(invalid.to_string().as_bytes()).unwrap_err();
+    assert_eq!(err[0].code, ErrorCode::InvalidJson);
+    invalid["theme"] = json!("classic");
+    assert_eq!(
+        parse(invalid.to_string().as_bytes()).unwrap().theme(),
+        VisualTheme::Classic
+    );
 }
 
 #[test]
@@ -520,7 +543,8 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
     let doc = scene(json!({
         "bodies": [{"id": "a"}, {"id": "b"}],
         "platforms": [{}, {"id": "ledge", "center": [2, 3, 0],
-            "half_extents": [2, 0.1, 1], "angle_z": 0.2, "friction": 0.9, "restitution": 0.3}],
+            "half_extents": [2, 0.1, 1], "angle_z": 0.2, "friction": 0.9, "restitution": 0.3,
+            "permeable": true}],
         "player": {"body": "b"}
     }));
     assert!(schema_accepts(&doc));
@@ -543,7 +567,8 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
                 half_extents: [2.0, 0.1, 1.0],
                 angle_z: 0.2,
                 friction: 0.9,
-                restitution: 0.3
+                restitution: 0.3,
+                permeable: true,
             }
         ]
     );
@@ -553,7 +578,8 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
         "jump_buffer_steps": 5, "jump_release_scale": 0.5, "ground_normal_min_y": 0.5,
         "squeeze_height_scale": 0.4, "squeeze_width_scale": 1.5, "wall_normal_min_x": 0.8,
         "wall_slide_speed": 0.5, "wall_jump_speed_x": 3, "heavy_mass_scale": 6,
-        "start_abilities": ["stick", "squeeze"]});
+        "melt_height_scale": 0.3, "melt_width_scale": 1.2, "melt_speed_scale": 0.5,
+        "melt_mass_scale": 0.2, "start_abilities": ["stick", "squeeze", "melt"]});
     assert!(schema_accepts(&doc));
     let s = parse(doc.to_string().as_bytes()).unwrap();
     assert_eq!(
@@ -574,6 +600,10 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
             wall_slide_speed: 0.5,
             wall_jump_speed_x: 3.0,
             heavy_mass_scale: 6.0,
+            melt_height_scale: 0.3,
+            melt_width_scale: 1.2,
+            melt_speed_scale: 0.5,
+            melt_mass_scale: 0.2,
             soft_body: None,
         })
     );
@@ -581,6 +611,7 @@ fn platforms_and_player_map_defaults_and_explicit_parameters() {
         squeeze: true,
         stick: true,
         heavy: false,
+        melt: true,
     };
     assert_eq!(s.start_abilities(), expected);
     let mut sim = s.build().unwrap();
@@ -605,6 +636,10 @@ fn player_ability_fields_report_precise_paths() {
         ("wall_slide_speed", json!(-1)),
         ("wall_jump_speed_x", json!(-0.5)),
         ("heavy_mass_scale", json!(0.5)),
+        ("melt_height_scale", json!(0.1)),
+        ("melt_width_scale", json!(0.2)),
+        ("melt_speed_scale", json!(1.5)),
+        ("melt_mass_scale", json!(0.0)),
     ] {
         let mut doc = base.clone();
         doc["player"][field] = value;

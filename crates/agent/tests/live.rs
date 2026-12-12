@@ -123,7 +123,7 @@ fn live_abilities_are_granted_and_kept_by_sim_reset() {
         json!({ "squeeze": true, "stick": true }),
     )
     .unwrap();
-    let expected = json!({ "squeeze": true, "stick": true, "heavy": false });
+    let expected = json!({ "squeeze": true, "stick": true, "heavy": false, "melt": false });
     assert_eq!(state["controller"]["abilities"], expected);
     call_live_tool(
         &mut sim,

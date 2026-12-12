@@ -30,6 +30,8 @@ pub struct Options {
     /// Starts with physics paused, so no automatic step (or plugin hook)
     /// runs before an agent or the user resumes it.
     pub start_paused: bool,
+    /// Optional render-only theme override (`--theme classic|diorama`).
+    pub theme_override: Option<flex_scene::VisualTheme>,
 }
 
 /// Upper bound of `--plugin-wasm` modules per run, shared with `flex-mcp`.
@@ -99,6 +101,19 @@ impl Options {
                 options.trace = Some(path.into());
             } else if arg == "--start-paused" {
                 options.start_paused = true;
+            } else if arg == "--theme" {
+                if options.theme_override.is_some() {
+                    return Err("--theme duplicado".into());
+                }
+                let value = args
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or("--theme requiere classic o diorama")?;
+                options.theme_override = Some(match value.as_str() {
+                    "classic" => flex_scene::VisualTheme::Classic,
+                    "diorama" => flex_scene::VisualTheme::Diorama,
+                    _ => return Err("--theme debe ser classic o diorama".into()),
+                });
             } else if arg == "--plugin-wasm" {
                 let path = args.next().ok_or("--plugin-wasm requiere una ruta")?;
                 if path.is_empty() || path.to_string_lossy().starts_with("--") {

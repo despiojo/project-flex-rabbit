@@ -137,9 +137,20 @@ barre recogidas, meta y caída entre observaciones.
   se recompone con 12,5 mm de error. Las rutas ganan en 342/514/529 pasos.
   Prueba Vulkan y APNG de 228 fotogramas en el [álbum](album/README.md);
   medidas en `crates\scene\README.md`. Falta la aceptación por teclado.
-- [ ] Completar TASK-023 con juego real por teclado en Vulkan, pérdidas
-  deliberadas y aceptación visual del blob y la cámara; no se ha realizado
-  esta sesión de aceptación.
+- [x] `melt` jugable y rejillas permeables (2026-12-12): `Abilities::melt` pasa
+  a ser la 4.ª habilidad desbloqueable (`start_abilities`, `pickups`,
+  `sim_set_abilities`, HUD `melt (F)`). Al mantener `melt` (F), el jugador
+  reduce altura (0,25×), velocidad (0,65×) y masa (0,1×), desactiva salto,
+  `stick` y `heavy`, atraviesa plataformas `permeable: true` (rejillas 3D cian)
+  y espera espacio libre antes de re-solidificarse; en `jelly`, las partículas
+  rezagadas conservan paso libre por rejillas hasta volver a su punto de
+  reposo. El nivel 4 de `campaign-2` («La rejilla fluida») gana en 678 pasos
+  headless (682 pasos en captura live Vulkan de 354 fotogramas a 640×360 en el
+  [álbum](album/README.md)) y falla en `idle` o sin `melt`, `heavy` o `stick`.
+  Validación del 2026-12-12: `physics` 69, `scene` 36, `agent` 75, raíz 76,
+  `live_capture::jelly_skin_lands_and_melts_in_vulkan_from_rapier_particles` y
+  clippy estricto `--all-targets` OK. Sigue pendiente la aceptación humana por
+  teclado (TASK-023) y las capturas pendientes de TASK-022 y TASK-024.
 - [ ] Capturar los APNG de TASK-022 y TASK-024 en el álbum. La traza headless
   existe en `target\traces`; el servidor `flex-motor` conectado solo expone
   `sim_record`, no `frame_record` ni `frame_screenshot`, por lo que no se

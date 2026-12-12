@@ -104,12 +104,12 @@ medido en rampas, con cajas apiladas encima ni con pasos distintos de 60 Hz.
 
 ## Habilidades opt-in
 
-`Abilities` concede `squeeze`, `stick` y `heavy`; `Simulation::set_abilities`
-es el comando explícito que cambia el conjunto, y `reset` lo conserva. Cada
-habilidad solo actúa si está concedida y su entrada correspondiente está
-activa: `ControlInput::squeeze` o `heavy`, o `move_x`/salto hacia una pared
-para `stick`. Sin habilidades y con las nuevas entradas neutras, la regresión
-de 300 pasos conserva el hash anterior bit a bit.
+`Abilities` concede `squeeze`, `stick`, `heavy` y `melt`;
+`Simulation::set_abilities` es el comando explícito que cambia el conjunto, y
+`reset` lo conserva. Cada habilidad solo actúa si está concedida y su entrada
+correspondiente está activa: `ControlInput::squeeze`, `heavy`, `melt`, o
+`move_x`/salto hacia una pared para `stick`. Sin habilidades y con las nuevas
+entradas neutras, la regresión de 300 pasos conserva el hash anterior bit a bit.
 
 - `squeeze` cambia la altura a 0,5 y el ancho a 1,3 veces el tamaño normal.
   Mantiene la base y la velocidad; solo vuelve al tamaño normal si la forma
@@ -119,9 +119,16 @@ de 300 pasos conserva el hash anterior bit a bit.
   usa contactos del solver y el umbral de separación existente.
 - `heavy` multiplica la masa por 4 mientras se mantiene la entrada y la
   restaura al soltarla.
+- `melt` (en suelo o en aire, con cualquier apariencia) reduce el colisionador
+  (`melt_height_scale` 0,25; `melt_width_scale` 1,0), reduce velocidad y masa
+  (`melt_speed_scale` 0,65; `melt_mass_scale` 0,1), desactiva salto, `stick` y
+  `heavy`, e ignora las plataformas marcadas con `PlatformSpec::permeable`
+  (rejillas, grupo 31) sin atravesar cajas dinámicas ni superficies sólidas.
+  Al soltar `melt`, permanece licuado hasta salir de rejillas y tener espacio
+  para el tamaño objetivo (`squeeze` si se mantiene y cabe, o normal).
 
 Los valores se pueden ajustar en `ControllerSpec`; sus rangos y los resultados
-medidos al empujar una caja están en
+medidos al empujar una caja o cruzar rejillas están en
 [`crates/scene/README.md`](../scene/README.md#habilidades-del-jugador-2026-12-01).
 No se han medido rampas, otros pasos de simulación ni cargas apiladas durante
 la transición de masa.
@@ -133,11 +140,16 @@ la caja controlada con un anillo de bolas dinámicas de Rapier unidas a puntos
 de reposo de la caja (motores de junta `ForceBased` en X/Y) y a sus vecinas
 (`SpringJoint`). Chocan con el mundo pero no con el núcleo ni entre sí; la
 sonda de expansión de `squeeze` las ignora y los anclajes siguen al tamaño
-actual. `ControlInput::melt` las vuelve líquidas: anclaje débil al pie, sin
-muelles vecinos, colisiones entre partículas, poca fricción y fuerza hacia la
-velocidad objetivo cuando hay `move_x`. `Simulation::soft_body_state()` y
-`ControllerState::liquid` exponen el estado; `reset` reconstruye la piel. Sin
-`soft_body`, `melt` no hace nada y la regresión bit a bit no cambia. Medidas y
+actual. Cuando el controlador entra en estado líquido (`Abilities::melt` +
+`ControlInput::melt`, `ControllerState::liquid`), las partículas pasan también
+a estado líquido: anclaje débil al pie, sin muelles vecinos, colisiones entre
+partículas, poca fricción, ignoran rejillas (`permeable`) y reciben fuerza
+hacia la velocidad objetivo del controlador. Al re-solidificarse el núcleo,
+cada partícula rezagada mantiene el paso libre a través de rejillas hasta
+acercarse a su punto de reposo sin solapar rejillas.
+`Simulation::soft_body_state()` y `ControllerState::liquid` exponen el estado;
+`reset` reconstruye la piel. Sin `Abilities::melt`, `ControlInput::melt` no
+licúa la piel ni el colisionador y la regresión bit a bit no cambia. Medidas y
 límites en [`crates/scene/README.md`](../scene/README.md#piel-rapier-jelly--2026-12-11).
 
 ## Articulaciones

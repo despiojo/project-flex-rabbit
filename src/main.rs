@@ -1,6 +1,7 @@
 mod blob;
 mod camera;
 mod campaign;
+mod diorama;
 mod input;
 mod pacing;
 #[cfg(feature = "physics-blob")]
@@ -89,6 +90,7 @@ fn gameplay_title(campaign: Option<&CampaignRun>, outcome: Option<flex_scene::Ou
                 flex_scene::AbilityName::Squeeze => "squeeze (↓/C)",
                 flex_scene::AbilityName::Stick => "stick (mover + Espacio)",
                 flex_scene::AbilityName::Heavy => "heavy (Shift/X)",
+                flex_scene::AbilityName::Melt => "melt (F)",
             })
             .collect::<Vec<_>>();
         let abilities = if abilities.is_empty() {
@@ -435,15 +437,16 @@ impl App {
         let poses = scene.poses().map_err(failed)?;
         let lines = scene.debug_lines().map_err(failed)?;
         let floor = Some(scene.floor_pose());
+        let point_lights = scene.point_lights();
+        let visuals = render::RenderVisuals {
+            lighting: scene.lighting(),
+            theme: scene.theme(),
+            time_seconds: scene.visual_time_seconds(),
+            point_lights: &point_lights,
+            bounds_x: scene.visual_bounds_x(),
+        };
         let output = renderer
-            .capture(
-                &poses,
-                floor,
-                &lines,
-                scene.lighting(),
-                output_size,
-                include_depth,
-            )
+            .capture_with_visuals(&poses, floor, &lines, visuals, output_size, include_depth)
             .map_err(|error| match error {
                 render::CaptureError::Timeout(message) => {
                     ToolError::new("capture_timeout", message)
@@ -782,10 +785,12 @@ impl App {
                 .as_ref()
                 .and_then(PhysicalScene::gameplay_outcome),
         );
-        if self
-            .scene
-            .as_ref()
-            .is_some_and(PhysicalScene::has_soft_body)
+        if self.campaign.is_none()
+            && self
+                .scene
+                .as_ref()
+                .and_then(PhysicalScene::abilities)
+                .is_some_and(|abilities| abilities.melt)
         {
             title.push_str(" | F: licuar");
         }
@@ -827,7 +832,28 @@ impl App {
         let mut output = None;
         let started = profiling.then(Instant::now);
         let lighting = self.scene.as_ref().and_then(PhysicalScene::lighting);
-        let result = renderer.render(&boxes, floor, &lines, lighting, |encoder, view| {
+        let point_lights = self
+            .scene
+            .as_ref()
+            .map(PhysicalScene::point_lights)
+            .unwrap_or_default();
+        let visuals = render::RenderVisuals {
+            lighting,
+            theme: self
+                .scene
+                .as_ref()
+                .map_or(flex_scene::VisualTheme::Classic, PhysicalScene::theme),
+            time_seconds: self
+                .scene
+                .as_ref()
+                .map_or(0.0, PhysicalScene::visual_time_seconds),
+            point_lights: &point_lights,
+            bounds_x: self
+                .scene
+                .as_ref()
+                .map_or([-16.0, 16.0], PhysicalScene::visual_bounds_x),
+        };
+        let result = renderer.render_with_visuals(&boxes, floor, &lines, visuals, |encoder, view| {
             if let (Some(tools), Some(snapshot)) = (&mut self.tools, &snapshot) {
                 output = Some(tools.paint(&device, &queue, encoder, view, snapshot));
             }
@@ -1510,6 +1536,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .set_paused(true, Instant::now());
         eprintln!("Física en pausa al inicio (--start-paused)");
     }
+    if let Some(theme) = options.theme_override
+        && let Some(scene) = scene.as_mut()
+    {
+        scene.set_theme_override(Some(theme));
+    }
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     #[cfg(windows)]
@@ -1621,6 +1652,14 @@ mod campaign_title_tests {
         assert_eq!(
             gameplay_title(Some(&run), Some(flex_scene::Outcome::Won)),
             "Project Flex Rabbit — Nivel 2/2 | ¡Campaña completada! | 0.0 s | Caídas: 1 | Habilidades: ninguna | R: reiniciar"
+        );
+        run.set_abilities(flex_physics::Abilities {
+            melt: true,
+            ..flex_physics::Abilities::default()
+        });
+        assert!(
+            gameplay_title(Some(&run), Some(flex_scene::Outcome::Won))
+                .contains("Habilidades: melt (F)")
         );
     }
 }

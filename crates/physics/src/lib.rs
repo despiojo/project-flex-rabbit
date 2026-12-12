@@ -197,6 +197,8 @@ pub struct PlatformSpec {
     pub angle_z: f32,
     pub friction: f32,
     pub restitution: f32,
+    /// Allows a melted (`liquid`) player to pass through this platform.
+    pub permeable: bool,
 }
 
 impl Default for PlatformSpec {
@@ -207,6 +209,7 @@ impl Default for PlatformSpec {
             angle_z: 0.0,
             friction: 0.5,
             restitution: 0.0,
+            permeable: false,
         }
     }
 }
@@ -216,6 +219,7 @@ pub struct PlatformState {
     pub pose: Pose,
     pub half_extents: [f32; 3],
     pub collider_handle: (u32, u32),
+    pub permeable: bool,
 }
 
 /// Gameplay controller for one dynamic box (the player). It is applied at the
@@ -256,6 +260,14 @@ pub struct ControllerSpec {
     pub wall_jump_speed_x: f32,
     /// Mass multiplier while `heavy` is active, in `1.0..=20.0`.
     pub heavy_mass_scale: f32,
+    /// Collider height multiplier while melted (`liquid`), in `0.15..=1.0`.
+    pub melt_height_scale: f32,
+    /// Collider width (X) multiplier while melted (`liquid`), in `0.5..=2.0`.
+    pub melt_width_scale: f32,
+    /// Maximum horizontal speed multiplier while melted (`liquid`), in `0.1..=1.0`.
+    pub melt_speed_scale: f32,
+    /// Mass multiplier while melted (`liquid`), in `0.01..=1.0`.
+    pub melt_mass_scale: f32,
     /// Optional Rapier skin of particles around the controlled cuboid.
     pub soft_body: Option<SoftBodySpec>,
 }
@@ -278,6 +290,10 @@ impl Default for ControllerSpec {
             wall_slide_speed: 1.0,
             wall_jump_speed_x: 4.0,
             heavy_mass_scale: 4.0,
+            melt_height_scale: 0.25,
+            melt_width_scale: 1.0,
+            melt_speed_scale: 0.65,
+            melt_mass_scale: 0.1,
             soft_body: None,
         }
     }
@@ -294,7 +310,7 @@ pub struct ControlInput {
     pub squeeze: bool,
     /// Held state; multiplies the player's mass while `heavy` is granted.
     pub heavy: bool,
-    /// Held state; turns the soft skin liquid when the controller has one.
+    /// Held state; liquefies the player while the `melt` ability is granted.
     pub melt: bool,
 }
 
@@ -309,6 +325,8 @@ pub struct Abilities {
     pub stick: bool,
     /// Holding `ControlInput::heavy` multiplies the player's mass.
     pub heavy: bool,
+    /// Holding `ControlInput::melt` liquefies the player to pass grates and ultra-low gaps.
+    pub melt: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -326,7 +344,7 @@ pub struct ControllerState {
     pub clinging: bool,
     /// The heavy mass is currently applied.
     pub heavy: bool,
-    /// The soft skin is liquid (only with `ControllerSpec::soft_body`).
+    /// The player is currently melted (`liquid`).
     pub liquid: bool,
 }
 
@@ -577,6 +595,20 @@ struct BoxEntry {
     mesh: Option<Arc<MeshShape>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyShape {
+    Normal,
+    Squeezed,
+    Liquid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MassMode {
+    Normal,
+    Heavy,
+    Liquid,
+}
+
 struct ControllerRuntime {
     spec: ControllerSpec,
     input: ControlInput,
@@ -587,9 +619,9 @@ struct ControllerRuntime {
     grounded: bool,
     jumps: u64,
     abilities: Abilities,
-    squeezed: bool,
+    shape: BodyShape,
     clinging: bool,
-    heavy: bool,
+    mass_mode: MassMode,
 }
 
 /// Separation (m) removed from each half-extent of the clearance probe used
@@ -610,7 +642,7 @@ pub struct Simulation {
     floor_body: RigidBodyHandle,
     floor_collider: ColliderHandle,
     floor_half_extents: [f32; 3],
-    platforms: Vec<(RigidBodyHandle, ColliderHandle, [f32; 3])>,
+    platforms: Vec<(RigidBodyHandle, ColliderHandle, [f32; 3], bool)>,
     static_meshes: Vec<(RigidBodyHandle, ColliderHandle, Arc<MeshShape>)>,
     controller: Option<ControllerRuntime>,
     soft_body: Option<SoftBodyRuntime>,
@@ -702,6 +734,10 @@ fn valid_controller(c: &ControllerSpec, boxes: &[BoxSpec]) -> bool {
             .iter()
             .all(|x| x.is_finite() && *x >= 0.0)
         && (1.0..=20.0).contains(&c.heavy_mass_scale)
+        && (0.15..=1.0).contains(&c.melt_height_scale)
+        && (0.5..=2.0).contains(&c.melt_width_scale)
+        && (0.1..=1.0).contains(&c.melt_speed_scale)
+        && (0.01..=1.0).contains(&c.melt_mass_scale)
         && c.soft_body.as_ref().is_none_or(|s| {
             boxes[c.body.0].mesh.is_none() && valid_soft_body(s, boxes[c.body.0].half_extents)
         })
@@ -754,15 +790,23 @@ impl Simulation {
             .iter()
             .map(|p| {
                 let [x, y, z] = p.half_extents;
+                let mut collider = ColliderBuilder::cuboid(x, y, z)
+                    .friction(p.friction)
+                    .restitution(p.restitution);
+                if p.permeable {
+                    collider = collider.collision_groups(InteractionGroups::new(
+                        soft_body::GRATE_GROUP,
+                        Group::ALL,
+                        InteractionTestMode::And,
+                    ));
+                }
                 let (body, collider) = world.insert(
                     RigidBodyBuilder::fixed()
                         .translation(vector(p.center))
                         .rotation(Vector::Z * p.angle_z),
-                    ColliderBuilder::cuboid(x, y, z)
-                        .friction(p.friction)
-                        .restitution(p.restitution),
+                    collider,
                 );
-                (body, collider, p.half_extents)
+                (body, collider, p.half_extents, p.permeable)
             })
             .collect();
         let mut static_meshes = Vec::with_capacity(scenario.static_meshes.len());
@@ -823,9 +867,9 @@ impl Simulation {
                 grounded: false,
                 jumps: 0,
                 abilities: Abilities::default(),
-                squeezed: false,
+                shape: BodyShape::Normal,
                 clinging: false,
-                heavy: false,
+                mass_mode: MassMode::Normal,
             });
             if let Some(soft) = spec.soft_body {
                 let entry = &sim.boxes[spec.body.0];
@@ -845,10 +889,11 @@ impl Simulation {
     pub fn platform_states(&self) -> Vec<PlatformState> {
         self.platforms
             .iter()
-            .map(|&(body, collider, half_extents)| PlatformState {
+            .map(|&(body, collider, half_extents, permeable)| PlatformState {
                 pose: pose(&self.world.bodies[body]),
                 half_extents,
                 collider_handle: collider.into_raw_parts(),
+                permeable,
             })
             .collect()
     }
@@ -883,10 +928,10 @@ impl Simulation {
             grounded: c.grounded,
             jumps: c.jumps,
             abilities: c.abilities,
-            squeezed: c.squeezed,
+            squeezed: c.shape == BodyShape::Squeezed,
             clinging: c.clinging,
-            heavy: c.heavy,
-            liquid: self.soft_body.as_ref().is_some_and(|s| s.is_liquid()),
+            heavy: c.mass_mode == MassMode::Heavy,
+            liquid: c.shape == BodyShape::Liquid,
         })
     }
 
@@ -965,33 +1010,61 @@ impl Simulation {
         })
     }
 
-    /// Swaps the player's cuboid between full and squeezed size, keeping its
-    /// bottom face at the same height and its velocity unchanged. Expanding
-    /// only happens when the full-size box fits; returns the resulting state.
-    fn update_squeeze(&mut self, spec: &ControllerSpec, want: bool, squeezed: bool) -> bool {
+    fn shape_extents(full: [f32; 3], spec: &ControllerSpec, shape: BodyShape) -> [f32; 3] {
+        match shape {
+            BodyShape::Normal => full,
+            BodyShape::Squeezed => [
+                full[0] * spec.squeeze_width_scale,
+                full[1] * spec.squeeze_height_scale,
+                full[2],
+            ],
+            BodyShape::Liquid => [
+                full[0] * spec.melt_width_scale,
+                full[1] * spec.melt_height_scale,
+                full[2],
+            ],
+        }
+    }
+
+    /// Swaps the player's cuboid among normal, squeezed and liquid sizes,
+    /// keeping its bottom face at the same height and its velocity unchanged.
+    /// Expanding or exiting liquid only happens when the target box fits
+    /// (including clearance from permeable grates).
+    fn update_body_shape(
+        &mut self,
+        spec: &ControllerSpec,
+        want_liquid: bool,
+        want_squeeze: bool,
+        current: BodyShape,
+    ) -> BodyShape {
+        let target = if want_liquid {
+            BodyShape::Liquid
+        } else if want_squeeze {
+            BodyShape::Squeezed
+        } else {
+            BodyShape::Normal
+        };
         let index = spec.body.0;
-        if want == squeezed || self.boxes[index].mesh.is_some() {
-            return squeezed;
+        if target == current || self.boxes[index].mesh.is_some() {
+            return current;
         }
         let full = self.scenario.boxes[index].half_extents;
-        let small = [
-            full[0] * spec.squeeze_width_scale,
-            full[1] * spec.squeeze_height_scale,
-            full[2],
-        ];
-        let (target, dy) = if want {
-            (small, small[1] - full[1])
-        } else {
-            (full, full[1] - small[1])
-        };
+        let current_extents = Self::shape_extents(full, spec, current);
+        let target_extents = Self::shape_extents(full, spec, target);
+        let dy = target_extents[1] - current_extents[1];
         let entry = &self.boxes[index];
         let mut position = *self.world.bodies[entry.body].position();
         position.translation.y += dy;
-        if !want {
+        let need_probe = current == BodyShape::Liquid
+            || target == BodyShape::Normal
+            || (target == BodyShape::Liquid
+                && (target_extents[0] > current_extents[0]
+                    || target_extents[1] > current_extents[1]));
+        if need_probe {
             let probe = Cuboid::new(Vector::new(
-                (full[0] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
-                (full[1] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
-                (full[2] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
+                (target_extents[0] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
+                (target_extents[1] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
+                (target_extents[2] - SQUEEZE_CLEARANCE_MARGIN).max(SQUEEZE_CLEARANCE_MARGIN),
             ));
             let filter = QueryFilter::default()
                 .exclude_rigid_body(entry.body)
@@ -1002,17 +1075,26 @@ impl Simulation {
                 .next()
                 .is_some()
             {
-                return true;
+                return current;
             }
         }
         let (body, collider) = (entry.body, entry.collider);
-        self.world.colliders[collider]
-            .set_shape(SharedShape::cuboid(target[0], target[1], target[2]));
+        self.world.colliders[collider].set_shape(SharedShape::cuboid(
+            target_extents[0],
+            target_extents[1],
+            target_extents[2],
+        ));
+        if (target == BodyShape::Liquid) != (current == BodyShape::Liquid) {
+            self.world.colliders[collider].set_collision_groups(soft_body::core_groups(
+                self.soft_body.is_some(),
+                target == BodyShape::Liquid,
+            ));
+        }
         self.world.bodies[body].set_position(position, true);
-        self.boxes[index].half_extents = target;
+        self.boxes[index].half_extents = target_extents;
         // The bottom face does not move, so last step's contacts still describe
         // ground and walls for this step's controller.
-        want
+        target
     }
 
     fn apply_controller(&mut self) {
@@ -1020,36 +1102,46 @@ impl Simulation {
             return;
         };
         let spec = c.spec;
-        let (abilities, input, was_squeezed, was_heavy) =
-            (c.abilities, c.input, c.squeezed, c.heavy);
-        let squeezed = self.update_squeeze(&spec, abilities.squeeze && input.squeeze, was_squeezed);
-        let heavy = abilities.heavy && input.heavy;
-        if heavy != was_heavy {
+        let (abilities, input, was_shape, was_mass_mode) =
+            (c.abilities, c.input, c.shape, c.mass_mode);
+        let want_liquid = abilities.melt && input.melt;
+        let want_squeeze = !want_liquid && abilities.squeeze && input.squeeze;
+        let shape = self.update_body_shape(&spec, want_liquid, want_squeeze, was_shape);
+        let liquid = shape == BodyShape::Liquid;
+        let heavy = !liquid && abilities.heavy && input.heavy;
+        let mass_mode = if liquid {
+            MassMode::Liquid
+        } else if heavy {
+            MassMode::Heavy
+        } else {
+            MassMode::Normal
+        };
+        if mass_mode != was_mass_mode {
             let base = self.scenario.boxes[spec.body.0].mass;
-            let mass = if heavy {
-                base * spec.heavy_mass_scale
-            } else {
-                base
+            let mass = match mass_mode {
+                MassMode::Normal => base,
+                MassMode::Heavy => base * spec.heavy_mass_scale,
+                MassMode::Liquid => base * spec.melt_mass_scale,
             };
             let entry = &self.boxes[spec.body.0];
             self.world.colliders[entry.collider].set_mass(mass);
             self.world.bodies[entry.body].wake_up(true);
         }
         let grounded = self.contacts_valid && self.is_grounded(&spec);
-        let wall_x = (abilities.stick && !grounded && self.contacts_valid)
+        let wall_x = (!liquid && abilities.stick && !grounded && self.contacts_valid)
             .then(|| self.wall_normal_x(&spec))
             .flatten()
             // The wall lies opposite its normal; cling only when pushing into it.
             .filter(|x| input.move_x * -x.signum() > 0.0);
         let c = self.controller.as_mut().expect("checked above");
-        c.squeezed = squeezed;
-        c.heavy = heavy;
+        c.shape = shape;
+        c.mass_mode = mass_mode;
         c.clinging = wall_x.is_some();
         c.grounded = grounded;
         let jump_pressed = c.input.jump && !c.jump_was_held;
         let jump_released = !c.input.jump && c.jump_was_held;
         c.jump_was_held = c.input.jump;
-        if jump_pressed {
+        if jump_pressed && !liquid {
             c.buffered_jump = spec.jump_buffer_steps.saturating_add(1);
         }
         if grounded {
@@ -1058,11 +1150,14 @@ impl Simulation {
         } else {
             c.steps_since_grounded = c.steps_since_grounded.saturating_add(1);
         }
-        let jump = c.buffered_jump > 0
+        let jump = !liquid
+            && c.buffered_jump > 0
             && !c.jumped_since_grounded
             && (grounded || c.steps_since_grounded <= spec.coyote_steps);
-        let wall_jump = !jump && c.buffered_jump > 0 && wall_x.is_some();
-        if jump || wall_jump {
+        let wall_jump = !liquid && !jump && c.buffered_jump > 0 && wall_x.is_some();
+        if liquid {
+            c.buffered_jump = 0;
+        } else if jump || wall_jump {
             c.buffered_jump = 0;
             c.jumped_since_grounded = true;
         } else {
@@ -1075,7 +1170,12 @@ impl Simulation {
         let dt = self.world.integration_parameters.dt;
         let body = &mut self.world.bodies[self.boxes[spec.body.0].body];
         let mut v = body.linvel();
-        let target = input.move_x * spec.max_speed;
+        let max_speed = if liquid {
+            spec.max_speed * spec.melt_speed_scale
+        } else {
+            spec.max_speed
+        };
+        let target = input.move_x * max_speed;
         let rate = if grounded {
             spec.acceleration
         } else {
@@ -1085,7 +1185,7 @@ impl Simulation {
         v.x += (target - v.x).clamp(-max_dv, max_dv);
         if jump {
             v.y = v.y.max(spec.jump_speed);
-        } else if jump_released && v.y > 0.0 && spec.jump_release_scale != 1.0 {
+        } else if !liquid && jump_released && v.y > 0.0 && spec.jump_release_scale != 1.0 {
             v.y *= spec.jump_release_scale;
         }
         if let Some(x) = wall_x {

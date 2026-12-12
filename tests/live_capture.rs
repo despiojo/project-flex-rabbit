@@ -296,6 +296,7 @@ fn jelly_skin_lands_and_melts_in_vulkan_from_rapier_particles() {
         .filter(|p| p["touching"] == true)
         .count();
     assert!(touching >= 3, "{state}");
+    call("sim_set_abilities", json!({"melt": true}));
     call(
         "sim_control",
         json!({"move_x": 0.0, "jump": false, "melt": true}),
@@ -318,6 +319,7 @@ fn jelly_skin_lands_and_melts_in_vulkan_from_rapier_particles() {
     );
     if let Ok(path) = std::env::var("FLEX_JELLY_RECORD") {
         load("jelly");
+        call("sim_set_abilities", json!({"melt": true}));
         call(
             "frame_record",
             json!({"action": "start", "path": path, "every_steps": 2, "max_side": 640}),
@@ -756,4 +758,166 @@ fn paused_live_capture_reads_back_rendered_color_and_depth() {
         covered.iter().all(|&i| !is_clear(i)),
         "toda la geometría con profundidad se dibuja con color propio"
     );
+}
+
+#[test]
+#[ignore = "necesita Vulkan y un escritorio interactivo"]
+fn diorama_theme_renders_level_4_in_vulkan_and_supports_depth_capture() {
+    let pipe = format!("flex-diorama-test-{}", std::process::id());
+    let scene_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("schemas")
+        .join("examples")
+        .join("campaign-2")
+        .join("level-4.scene.json");
+    let record_name = std::env::var("FLEX_DIORAMA_RECORD").ok();
+    let out_dir = std::env::var_os("FLEX_DIORAMA_CAPTURE_DIR").map(std::path::PathBuf::from);
+    if let Some(dir) = &out_dir {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let work_dir = if record_name.is_some() {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs")
+            .join("album")
+    } else if let Some(dir) = &out_dir {
+        dir.clone()
+    } else {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    };
+    let _app = App(Command::new(env!("CARGO_BIN_EXE_project-flex-rabbit"))
+        .args([
+            "--agent-pipe",
+            &pipe,
+            "--start-paused",
+            "--scene",
+            scene_path.to_str().unwrap(),
+        ])
+        .current_dir(&work_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while request(&pipe, "sim_state", json!({})).is_err() {
+        assert!(Instant::now() < deadline, "aplicación live no disponible");
+        thread::sleep(Duration::from_millis(100));
+    }
+    let call = |tool: &str, arguments: Value| {
+        let result = request(&pipe, tool, arguments).unwrap();
+        assert!(error_code(&result).is_none(), "{tool}: {result}");
+        result
+    };
+    let capture_depth = || loop {
+        let result = request(
+            &pipe,
+            "frame_capture",
+            json!({"max_side": 256, "include_depth": true}),
+        )
+        .unwrap();
+        match error_code(&result).as_deref() {
+            None => break result,
+            Some("window_not_visible") if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Some(code) => panic!("captura diorama falló con {code}: {result}"),
+        }
+    };
+    let advance = |mut ticks: u32| {
+        while ticks > 0 {
+            let chunk = ticks.min(60);
+            call("sim_step", json!({"steps": chunk}));
+            ticks -= chunk;
+        }
+    };
+
+    // Frame 1: initial start view (player jelly, cyan pickup orb, grates, ruins)
+    let start_cap = capture_depth();
+    let start_summary = text(&start_cap, 1);
+    assert!(start_summary["depth"]["covered_pixels"].as_u64().unwrap() > 1_000);
+    let (w, h, rgba) = decode_png(&base64_decode(
+        start_cap["content"][0]["data"].as_str().unwrap(),
+    ));
+    assert!(w > 0 && h > 0);
+    let distinct = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|&[r, g, b, _]| (r as i32 - CLEAR_SRGB[0] as i32).abs() > 20 && g > 30 && b < 250);
+    assert!(distinct, "el render diorama debe superar el fondo plano");
+
+    if out_dir.is_some() {
+        call(
+            "frame_screenshot",
+            json!({"path": "level4_start.png", "max_side": 1280}),
+        );
+    }
+
+    if let Some(name) = &record_name {
+        call(
+            "frame_record",
+            json!({"action": "start", "path": name, "every_steps": 4, "max_side": 640}),
+        );
+    }
+
+    // Drive Level 4 route through pickup, vertical grate, crate push, floor grate, and climb to goal
+    let mut melted_grate_shot = false;
+    let mut floor_melt_shot = false;
+    let mut goal_shot = false;
+    for iter in 0..380_u32 {
+        let sim_step = iter * 4;
+        let state = text(&call("sim_state", json!({})), 0);
+        let px = state["boxes"][0]["pose"]["translation"][0].as_f64().unwrap() as f32;
+        let py = state["boxes"][0]["pose"]["translation"][1].as_f64().unwrap() as f32;
+        let bx = state["boxes"][1]["pose"]["translation"][0].as_f64().unwrap() as f32;
+        let (move_x, jump, heavy, melt) = if px < 7.0 {
+            (1.0, false, false, false)
+        } else if px < 9.5 && py > 2.0 {
+            (1.0, false, false, true)
+        } else if py > 2.0 && px < 19.0 && bx < 15.6 {
+            (1.0, (px - 12.7).abs() < 0.05, true, false)
+        } else if py > 2.0 && px < 19.0 {
+            (if px > 13.8 { -1.0 } else { 0.0 }, false, false, px <= 14.3)
+        } else if px < 23.8 {
+            (1.0, false, false, true)
+        } else {
+            (1.0, (sim_step % 72) < 36, false, false)
+        };
+        call(
+            "sim_control",
+            json!({"move_x": move_x, "jump": jump, "heavy": heavy, "melt": melt}),
+        );
+        advance(4);
+        if out_dir.is_some() && record_name.is_none() {
+            if !melted_grate_shot && melt && px >= 7.7 && py > 2.0 {
+                melted_grate_shot = true;
+                call(
+                    "frame_screenshot",
+                    json!({"path": "level4_melt_grate.png", "max_side": 1280}),
+                );
+            } else if !floor_melt_shot
+                && bx >= 15.6
+                && melt
+                && (12.8..=14.8).contains(&px)
+                && py <= 2.8
+            {
+                floor_melt_shot = true;
+                call(
+                    "frame_screenshot",
+                    json!({"path": "level4_floor_melt.png", "max_side": 1280}),
+                );
+            } else if !goal_shot && px >= 27.5 && py > 2.0 {
+                goal_shot = true;
+                call(
+                    "frame_screenshot",
+                    json!({"path": "level4_near_goal.png", "max_side": 1280}),
+                );
+            }
+        }
+        if px >= 31.5 || (sim_step >= 1200 && goal_shot) {
+            break;
+        }
+    }
+    if record_name.is_some() {
+        call("frame_record", json!({"action": "stop"}));
+    }
 }

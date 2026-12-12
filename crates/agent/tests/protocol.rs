@@ -819,6 +819,52 @@ fn invalid_scenes_report_accumulated_pointer_errors_and_keep_the_simulation() {
 }
 
 #[test]
+fn melt_ability_and_permeable_grates_work_and_replay_via_mcp() {
+    let mut server = Server::new();
+    let created = call(
+        &mut server,
+        "sim_create",
+        json!({
+            "boxes": [{ "center": [0, 0.5, 0], "half_extents": [0.3, 0.5, 0.3] }],
+            "platforms": [{
+                "center": [2.2, 1.5, 0],
+                "half_extents": [0.25, 1.5, 0.5],
+                "permeable": true
+            }],
+            "controller": { "body": 0, "melt_height_scale": 0.25 }
+        }),
+    );
+    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(created["structuredContent"]["platforms"][0]["permeable"], true);
+    assert_eq!(
+        created["structuredContent"]["controller"]["spec"]["melt_height_scale"],
+        0.25
+    );
+
+    call(&mut server, "sim_record", json!({ "action": "start" }));
+    let granted = call(&mut server, "sim_set_abilities", json!({ "melt": true }));
+    assert_eq!(
+        granted["structuredContent"]["controller"]["abilities"],
+        json!({ "squeeze": false, "stick": false, "heavy": false, "melt": true })
+    );
+    call(
+        &mut server,
+        "sim_control",
+        json!({ "move_x": 1.0, "jump": false, "melt": true }),
+    );
+    let stepped = call(&mut server, "sim_step", json!({ "steps": 120 }))["structuredContent"].clone();
+    assert_eq!(stepped["controller"]["liquid"], true);
+    let full = call(&mut server, "sim_state", json!({}))["structuredContent"].clone();
+    let player_x = full["boxes"][0]["pose"]["translation"][0].as_f64().unwrap();
+    assert!(player_x > 3.0, "melted player crossed permeable grate: {player_x}");
+
+    let recording = call(&mut server, "sim_record", json!({ "action": "stop" }))["structuredContent"].clone();
+    let replay = call(&mut server, "sim_replay", json!({ "recording": recording }));
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(replay["structuredContent"]["final_state"], full);
+}
+
+#[test]
 fn recordings_keep_scene_baselines_and_resolved_documents() {
     let mut server = Server::new();
     load(&mut server, json!({ "example": "two-link-chain" }));
@@ -1354,7 +1400,7 @@ fn loaded_scene_start_abilities_reach_the_simulation_and_its_replay() {
     });
     let loaded = call(&mut server, "sim_load_scene", json!({ "scene": scene }));
     assert_eq!(loaded["isError"], false, "{loaded}");
-    let expected = json!({ "squeeze": false, "stick": true, "heavy": true });
+    let expected = json!({ "squeeze": false, "stick": true, "heavy": true, "melt": false });
     assert_eq!(
         loaded["structuredContent"]["controller"]["abilities"], expected,
         "{loaded}"
@@ -1406,7 +1452,7 @@ fn abilities_are_granted_applied_recorded_and_kept_by_reset() {
     assert_eq!(granted["isError"], false, "{granted}");
     assert_eq!(
         granted["structuredContent"]["controller"]["abilities"],
-        json!({ "squeeze": true, "stick": false, "heavy": true })
+        json!({ "squeeze": true, "stick": false, "heavy": true, "melt": false })
     );
     call(&mut server, "sim_step", json!({ "steps": 30 }));
     call(
@@ -1440,7 +1486,7 @@ fn abilities_are_granted_applied_recorded_and_kept_by_reset() {
     let reset = call(&mut server, "sim_reset", json!({}))["structuredContent"].clone();
     assert_eq!(
         reset["controller"]["abilities"],
-        json!({ "squeeze": true, "stick": false, "heavy": true })
+        json!({ "squeeze": true, "stick": false, "heavy": true, "melt": false })
     );
     assert_eq!(reset["controller"]["squeezed"], false);
     let listed =
