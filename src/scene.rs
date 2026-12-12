@@ -1454,25 +1454,35 @@ impl PhysicalScene {
                     flex_scene::AbilityName::Stick => [0.85, 0.48, 1.0, 1.0],
                     flex_scene::AbilityName::Heavy => [1.0, 0.78, 0.25, 1.0],
                 };
-                // Glowing faceted ability crystal + bright inner energy core
+                // Glowing faceted ability crystal + bright inner energy core + outer translucent aura
                 poses.push(BoxPose {
                     position: [pickup.center[0], pickup.center[1] + bob, pickup.center[2]],
                     rotation: spin,
-                    half_extents: [0.24, 0.34, 0.24],
+                    half_extents: [0.22, 0.31, 0.22],
                     color: Some(color),
                     material: crate::diorama::SurfaceMaterial::PickupOrb,
                     shape: crate::diorama::DioramaShape::Crystal,
-                    emissive: 1.55,
+                    emissive: 1.60,
                     casts_shadow: false,
                     ..Default::default()
                 });
                 poses.push(BoxPose {
                     position: [pickup.center[0], pickup.center[1] + bob, pickup.center[2]],
                     half_extents: [0.10, 0.10, 0.10],
-                    color: Some([0.65, 0.94, 1.0, 1.0]),
+                    color: Some([0.75, 0.96, 1.0, 1.0]),
                     material: crate::diorama::SurfaceMaterial::PickupOrb,
                     shape: crate::diorama::DioramaShape::Sphere,
-                    emissive: 1.9,
+                    emissive: 2.1,
+                    casts_shadow: false,
+                    ..Default::default()
+                });
+                poses.push(BoxPose {
+                    position: [pickup.center[0], pickup.center[1] + bob, pickup.center[2]],
+                    half_extents: [0.34, 0.34, 0.34],
+                    color: Some(color),
+                    material: crate::diorama::SurfaceMaterial::PickupAura,
+                    shape: crate::diorama::DioramaShape::Sphere,
+                    emissive: 1.45,
                     casts_shadow: false,
                     ..Default::default()
                 });
@@ -1482,9 +1492,19 @@ impl PhysicalScene {
             let [gx, gy, gz] = gameplay.goal.center;
             let [ghx, ghy, _ghz] = gameplay.goal.half_extents;
             let base_y = gy - ghy;
+            // Lower stepped stone altar plinth + upper step
             poses.push(BoxPose {
-                position: [gx, base_y + 0.08, gz],
-                half_extents: [ghx * 0.92, 0.08, 0.48],
+                position: [gx, base_y + 0.06, gz],
+                half_extents: [ghx * 0.96, 0.06, 0.50],
+                color: Some([0.46, 0.41, 0.34, 1.0]),
+                material: crate::diorama::SurfaceMaterial::GoalFrame,
+                shape: crate::diorama::DioramaShape::BeveledBox,
+                casts_shadow: true,
+                ..Default::default()
+            });
+            poses.push(BoxPose {
+                position: [gx, base_y + 0.15, gz],
+                half_extents: [ghx * 0.78, 0.05, 0.38],
                 color: Some([0.46, 0.41, 0.34, 1.0]),
                 material: crate::diorama::SurfaceMaterial::GoalFrame,
                 shape: crate::diorama::DioramaShape::BeveledBox,
@@ -1493,18 +1513,28 @@ impl PhysicalScene {
             });
             for side in [-1.0_f32, 1.0] {
                 poses.push(BoxPose {
-                    position: [gx + side * ghx * 0.70, base_y + ghy * 0.76, gz],
-                    half_extents: [0.13, ghy * 0.70, 0.22],
+                    position: [gx + side * ghx * 0.68, base_y + ghy * 0.80, gz],
+                    half_extents: [0.13, ghy * 0.68, 0.24],
                     color: Some([0.46, 0.41, 0.34, 1.0]),
                     material: crate::diorama::SurfaceMaterial::GoalFrame,
                     shape: crate::diorama::DioramaShape::BeveledBox,
                     casts_shadow: true,
                     ..Default::default()
                 });
+                // Brass shrine pillar cap
+                poses.push(BoxPose {
+                    position: [gx + side * ghx * 0.68, base_y + ghy * 1.40, gz],
+                    half_extents: [0.17, 0.06, 0.27],
+                    color: Some([0.78, 0.58, 0.24, 1.0]),
+                    material: crate::diorama::SurfaceMaterial::RuinBrass,
+                    shape: crate::diorama::DioramaShape::BeveledBox,
+                    casts_shadow: true,
+                    ..Default::default()
+                });
             }
             poses.push(BoxPose {
-                position: [gx, base_y + ghy * 1.48, gz],
-                half_extents: [ghx * 0.88, 0.11, 0.24],
+                position: [gx, base_y + ghy * 1.52, gz],
+                half_extents: [ghx * 0.90, 0.10, 0.26],
                 color: Some([0.46, 0.41, 0.34, 1.0]),
                 material: crate::diorama::SurfaceMaterial::GoalFrame,
                 shape: crate::diorama::DioramaShape::BeveledBox,
@@ -1512,12 +1542,12 @@ impl PhysicalScene {
                 ..Default::default()
             });
             poses.push(BoxPose {
-                position: [gx, base_y + ghy * 0.74, gz],
-                half_extents: [ghx * 0.46, ghy * 0.64, 0.18],
-                color: Some([0.06, 0.90, 0.38, 1.0]),
+                position: [gx, base_y + ghy * 0.80, gz],
+                half_extents: [ghx * 0.48, ghy * 0.64, 0.20],
+                color: Some([0.08, 0.95, 0.42, 1.0]),
                 material: crate::diorama::SurfaceMaterial::GoalCore,
                 shape: crate::diorama::DioramaShape::Cylinder,
-                emissive: 1.4,
+                emissive: 1.80,
                 casts_shadow: false,
                 ..Default::default()
             });
@@ -1572,6 +1602,17 @@ fn grate_bar_poses(state: flex_physics::PlatformState, is_diorama: bool) -> Vec<
             Quat::IDENTITY,
             crate::diorama::DioramaShape::BeveledBox,
         ));
+        if is_diorama {
+            let end_hx = (hx * 0.10).min(0.07);
+            for side in [-1.0_f32, 1.0] {
+                bars.push(bar(
+                    Vec3::new(side * (hx - end_hx), 0.0, 0.0),
+                    [end_hx, hy * 1.04, hz * 1.02],
+                    Quat::IDENTITY,
+                    crate::diorama::DioramaShape::BeveledBox,
+                ));
+            }
+        }
         let span = (hx - bar_hx).max(0.0);
         for i in 0..count {
             let t = i as f32 / (count - 1) as f32 * 2.0 - 1.0;

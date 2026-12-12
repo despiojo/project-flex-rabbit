@@ -481,6 +481,26 @@ fn build_metaball_liquid_mesh(
     if points.is_empty() {
         return;
     }
+    let r_eff = (radius * 2.95).max(0.18);
+    let r2 = r_eff * r_eff;
+    let pad = r_eff * 1.05;
+    let mut all_points = points.to_vec();
+    let half = points.len() / 2;
+    if half > 0 {
+        for i in 0..half {
+            let a = points[i];
+            let b = points[i + half];
+            let dist = a.distance(b);
+            if dist > r_eff * 0.5 && dist < (radius * 14.0).max(1.15) {
+                let steps = ((dist / (r_eff * 0.75)).ceil() as usize).clamp(2, 6);
+                for s in 1..steps {
+                    let t = s as f32 / steps as f32;
+                    all_points.push(a.lerp(b, t));
+                }
+            }
+        }
+    }
+    let points = &all_points;
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut min_y = f32::INFINITY;
@@ -491,23 +511,19 @@ fn build_metaball_liquid_mesh(
         min_y = min_y.min(p.y);
         max_y = max_y.max(p.y);
     }
-    let r_eff = radius * 1.48;
-    let soft_c = 0.12 * r_eff * r_eff;
-    let r2 = r_eff * r_eff;
-    let pad = radius * 2.8;
     min_x -= pad;
     max_x += pad;
     min_y -= pad;
     max_y += pad;
     let span_x = (max_x - min_x).max(0.1);
     let span_y = (max_y - min_y).max(0.1);
-    let step = (span_x / 52.0).max(span_y / 44.0).max(radius * 0.36);
-    let nx = ((span_x / step).ceil() as usize).clamp(4, 56);
-    let ny = ((span_y / step).ceil() as usize).clamp(4, 48);
+    let step = (span_x / 54.0).max(span_y / 46.0).max(radius * 0.34);
+    let nx = ((span_x / step).ceil() as usize).clamp(4, 58);
+    let ny = ((span_y / step).ceil() as usize).clamp(4, 50);
     let dx_cell = span_x / nx as f32;
     let dy_cell = span_y / ny as f32;
 
-    const THRESHOLD: f32 = 1.0;
+    const THRESHOLD: f32 = 0.24;
     let stride = nx + 1;
     let mut field = Vec::with_capacity((nx + 1) * (ny + 1));
     let mut grads = Vec::with_capacity((nx + 1) * (ny + 1));
@@ -522,12 +538,15 @@ fn build_metaball_liquid_mesh(
             for p in points {
                 let dx = x - p.x;
                 let dy = y - p.y;
-                let denom = dx * dx + dy * dy + soft_c;
-                let term = r2 / denom;
-                val += term;
-                let df = -2.0 * term / denom;
-                gx += dx * df;
-                gy += dy * df;
+                let d2 = dx * dx + dy * dy;
+                if d2 < r2 {
+                    let q = 1.0 - d2 / r2;
+                    let q2 = q * q;
+                    val += q2 * q;
+                    let df = -6.0 * q2 / r2;
+                    gx += dx * df;
+                    gy += dy * df;
+                }
             }
             field.push(val);
             grads.push([gx, gy]);
@@ -804,5 +823,20 @@ mod tests {
             v.position.iter().all(|x| x.is_finite() && x.abs() < 15.0)
                 && Vec3::from_array(v.normal).is_normalized()
         }));
+        let max_p_y = soft
+            .particles
+            .iter()
+            .map(|p| (p.position[1] - state.pose.translation[1]) / state.half_extents[1].max(0.05))
+            .fold(f32::NEG_INFINITY, f32::max);
+        let max_v_y = liquid
+            .vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let r_norm = soft.spec.particle_radius / state.half_extents[1].max(0.05);
+        assert!(
+            max_v_y <= max_p_y + r_norm * 2.6 + 0.05,
+            "liquid mesh bloated above particles: max_v_y={max_v_y}, max_p_y={max_p_y}"
+        );
     }
 }

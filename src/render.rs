@@ -1852,6 +1852,17 @@ impl Renderer {
                 pass.draw(0..vertex_count, instance..instance + 1);
             }
 
+            // Translucent glowing energy auras around ability pickups
+            if let Some((start, count)) = diorama_counts.aura_spheres {
+                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::Sphere)];
+                pass.set_pipeline(&d.aura_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, d.instances.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..mesh.index_count, 0, start..start + count);
+            }
+
             // Diagnostic debug lines (if enabled)
             if counts.lines != 0 {
                 pass.set_pipeline(&d.line_pipeline);
@@ -2201,7 +2212,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("capture encoder"),
             });
-        if counts.diorama.is_some() {
+        if let Some(diorama_counts) = &counts.diorama {
             let capture_targets = self
                 .diorama
                 .create_targets(&self.device, &self.queue, width, height);
@@ -2213,6 +2224,7 @@ impl Renderer {
                         cam_mat,
                         visuals,
                         self.camera_focus_x,
+                        diorama_counts.occluders,
                     )),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
@@ -2454,6 +2466,7 @@ struct FrameUniforms {
     hemi_ground: [f32; 4],
     point_pos_rad: [[f32; 4]; 4],
     point_col_int: [[f32; 4]; 4],
+    occluders: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -2511,7 +2524,9 @@ struct ShapeRange {
 
 struct DioramaCounts {
     shapes: [ShapeRange; 4],
+    aura_spheres: Option<(u32, u32)>,
     blob: Option<(u32, u32)>,
+    occluders: [[f32; 4]; 4],
 }
 
 struct DioramaTargets {
@@ -2550,6 +2565,7 @@ struct DioramaRenderer {
     shadow_blob_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    aura_pipeline: wgpu::RenderPipeline,
     jelly_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     lit_gltf_pipeline: wgpu::RenderPipeline,
@@ -3011,7 +3027,7 @@ impl DioramaRenderer {
                 module: &shader,
                 entry_point: Some("vs_diorama"),
                 compilation_options: Default::default(),
-                buffers: &[Some(mesh_vertex_layout), Some(inst_layout.clone())],
+                buffers: &[Some(mesh_vertex_layout.clone()), Some(inst_layout.clone())],
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode: Some(wgpu::Face::Back),
@@ -3030,6 +3046,36 @@ impl DioramaRenderer {
                 entry_point: Some("fs_diorama"),
                 compilation_options: Default::default(),
                 targets: &hdr_replace,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let aura_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("diorama aura pipeline"),
+            layout: Some(&frame_pipe_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_diorama"),
+                compilation_options: Default::default(),
+                buffers: &[Some(mesh_vertex_layout), Some(inst_layout.clone())],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: msaa_state,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_diorama_aura"),
+                compilation_options: Default::default(),
+                targets: &hdr_alpha,
             }),
             multiview_mask: None,
             cache: None,
@@ -3278,6 +3324,7 @@ impl DioramaRenderer {
             shadow_blob_pipeline,
             sky_pipeline,
             scene_pipeline,
+            aura_pipeline,
             jelly_pipeline,
             line_pipeline,
             lit_gltf_pipeline,
@@ -3410,7 +3457,7 @@ impl DioramaRenderer {
             &self.dummy_black_view,
             PostUniform {
                 texel_and_dir: [1.0 / width.max(1) as f32, 1.0 / height.max(1) as f32, 0.0, 0.0],
-                params: [1.15, 0.0, 1.0, 1.0],
+                params: [0.92, 0.0, 1.0, 1.0],
             },
         );
         let blur_h1_bg = make_post_bg(
@@ -3455,7 +3502,7 @@ impl DioramaRenderer {
             &bloom_a_view,
             PostUniform {
                 texel_and_dir: [0.0; 4],
-                params: [1.15, 0.38, 0.98, 1.0],
+                params: [0.92, 0.42, 1.04, 1.0],
             },
         );
 
@@ -3479,6 +3526,7 @@ impl DioramaRenderer {
         view_proj: Mat4,
         visuals: RenderVisuals<'_>,
         focus_x: f32,
+        occluders: [[f32; 4]; 4],
     ) -> FrameUniforms {
         let sun = diorama_sun_dir();
         let light_vp = diorama_light_view_proj(focus_x);
@@ -3501,6 +3549,7 @@ impl DioramaRenderer {
             hemi_ground: [0.05, 0.07, 0.05, 1.0],
             point_pos_rad,
             point_col_int,
+            occluders,
         }
     }
 
@@ -3517,8 +3566,24 @@ impl DioramaRenderer {
     ) -> Result<DioramaCounts, String> {
         let mut shadow_buckets: [Vec<DioramaInstance>; 4] = Default::default();
         let mut unlit_buckets: [Vec<DioramaInstance>; 4] = Default::default();
+        let mut aura_instances = Vec::new();
+        let mut occluders = [[0.0_f32; 4]; 4];
+        let mut next_occ = 1_usize;
 
         for prop in props {
+            if prop.material == crate::diorama::SurfaceMaterial::Crate
+                && prop.casts_shadow
+                && next_occ < 4
+            {
+                let pos = prop.transform.w_axis.truncate();
+                occluders[next_occ] = [
+                    pos.x,
+                    pos.y - prop.half_extents[1],
+                    pos.z,
+                    (prop.half_extents[0] * 1.25).max(0.30),
+                ];
+                next_occ += 1;
+            }
             let idx = shape_index(prop.shape);
             let inst = DioramaInstance::from_mat(
                 prop.transform,
@@ -3531,7 +3596,9 @@ impl DioramaRenderer {
                 ],
                 [prop.emissive, prop.fog_boost, 0.0, 0.0],
             )?;
-            if prop.casts_shadow {
+            if prop.material == crate::diorama::SurfaceMaterial::PickupAura {
+                aura_instances.push(inst);
+            } else if prop.casts_shadow {
                 shadow_buckets[idx].push(inst);
             } else {
                 unlit_buckets[idx].push(inst);
@@ -3555,8 +3622,23 @@ impl DioramaRenderer {
                 total_count,
             };
         }
+        let aura_spheres = if !aura_instances.is_empty() {
+            let start = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
+            let count = u32::try_from(aura_instances.len()).map_err(|_| "Demasiadas instancias aura")?;
+            all_instances.append(&mut aura_instances);
+            Some((start, count))
+        } else {
+            None
+        };
 
         let blob_draw = if let Some((blob_mesh, model, scale)) = blob {
+            let bpos = model.w_axis.truncate();
+            occluders[0] = [
+                bpos.x,
+                bpos.y - scale[1],
+                bpos.z,
+                (scale[0] * 1.45).max(0.28),
+            ];
             let vertex_count = u32::try_from(blob_mesh.vertices.len())
                 .map_err(|_| "Blob diorama con demasiados vértices")?;
             if blob_mesh.vertices.len() > self.blob_vertex_capacity {
@@ -3614,12 +3696,14 @@ impl DioramaRenderer {
         queue.write_buffer(
             &self.frame_buf,
             0,
-            bytemuck::bytes_of(&self.build_frame_uniforms(cam_mat, visuals, focus_x)),
+            bytemuck::bytes_of(&self.build_frame_uniforms(cam_mat, visuals, focus_x, occluders)),
         );
 
         Ok(DioramaCounts {
             shapes,
+            aura_spheres,
             blob: blob_draw,
+            occluders,
         })
     }
 }

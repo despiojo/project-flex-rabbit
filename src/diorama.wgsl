@@ -17,6 +17,7 @@ struct FrameUniforms {
     hemi_ground: vec4<f32>,
     point_pos_rad: array<vec4<f32>, 4>,
     point_col_int: array<vec4<f32>, 4>,
+    occluders: array<vec4<f32>, 4>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -97,23 +98,32 @@ fn vs_fullscreen(@builtin(vertex_index) idx: u32) -> FullscreenOut {
 @fragment
 fn fs_diorama_sky(in: FullscreenOut) -> @location(0) vec4<f32> {
     let y = clamp(1.0 - in.uv.y, 0.0, 1.0);
-    var sky = mix(frame.sky_bot.rgb, frame.sky_mid.rgb, smoothstep(0.0, 0.52, y));
-    sky = mix(sky, frame.sky_top.rgb, smoothstep(0.45, 0.98, y));
+    var sky = mix(frame.sky_bot.rgb, frame.sky_mid.rgb, smoothstep(0.0, 0.50, y));
+    sky = mix(sky, frame.sky_top.rgb, smoothstep(0.42, 0.96, y));
 
-    // Sun glow in upper-left background
-    let sun_uv = vec2<f32>(0.20, 0.08);
+    // Warm golden sun halo in upper-left background ruins
+    let sun_uv = vec2<f32>(0.22, 0.06);
     let d = length((in.uv - sun_uv) * vec2<f32>(1.45, 1.0));
-    let sun_halo = exp(-d * 2.8) * 0.34;
-    sky += vec3<f32>(1.0, 0.88, 0.60) * sun_halo;
+    let sun_halo = exp(-d * 2.5) * 0.48 + exp(-d * 7.5) * 0.35;
+    sky += vec3<f32>(1.0, 0.89, 0.62) * sun_halo;
 
-    // Soft diagonal sunbeams streaming from upper-left ruins
-    let beam_coord = in.uv.x * 0.85 + in.uv.y * 0.55;
+    // Multi-layered diagonal volumetric sunbeams streaming across the valley
+    let beam_coord = in.uv.x * 0.78 + in.uv.y * 0.58;
     let time = frame.camera_pos.w;
-    let b1 = pow(0.5 + 0.5 * sin(beam_coord * 21.0 + time * 0.12), 3.0);
-    let b2 = pow(0.5 + 0.5 * sin(beam_coord * 37.0 - 1.4), 4.0);
-    let shaft_mask = smoothstep(0.95, 0.12, in.uv.y) * smoothstep(0.95, 0.05, in.uv.x);
-    let rays = (b1 * 0.65 + b2 * 0.35) * shaft_mask * 0.18;
-    sky += vec3<f32>(1.0, 0.90, 0.65) * rays;
+    let b1 = pow(0.5 + 0.5 * sin(beam_coord * 19.0 + time * 0.10), 2.8);
+    let b2 = pow(0.5 + 0.5 * sin(beam_coord * 34.0 - 1.2 - time * 0.06), 3.6);
+    let b3 = pow(0.5 + 0.5 * sin(beam_coord * 11.0 + 0.7), 2.0);
+    let shaft_mask = smoothstep(0.98, 0.10, in.uv.y) * smoothstep(0.96, 0.04, in.uv.x);
+    let rays = (b1 * 0.52 + b2 * 0.28 + b3 * 0.20) * shaft_mask * 0.30;
+    sky += vec3<f32>(1.0, 0.91, 0.66) * rays;
+
+    // Subtle sunlit atmospheric dust motes drifting inside rays
+    let mote_grid = floor(in.uv * vec2<f32>(48.0, 28.0) + vec2<f32>(time * 0.12, -time * 0.18));
+    let mote_cell = fract(in.uv * vec2<f32>(48.0, 28.0) + vec2<f32>(time * 0.12, -time * 0.18));
+    let mote_seed = hash21(mote_grid);
+    let mote_dot = 1.0 - smoothstep(0.02, 0.18, length(mote_cell - vec2<f32>(0.5)));
+    let motes = select(0.0, mote_dot * 0.22, mote_seed > 0.955) * shaft_mask;
+    sky += vec3<f32>(1.0, 0.94, 0.72) * motes;
 
     return vec4<f32>(sky * frame.sun_color.w, 1.0);
 }
@@ -249,6 +259,29 @@ fn vs_diorama(v: MeshVertexInput, inst: InstanceInput) -> DioramaOut {
     return out;
 }
 
+struct MasonrySample {
+    albedo_rough: vec4<f32>,
+    metal_ao: vec4<f32>,
+    normal: vec3<f32>,
+};
+
+fn stone_height(p: vec2<f32>, col_w: f32, row_h: f32) -> vec3<f32> {
+    // Returns (height, mortar_mask, cell_var)
+    let row = floor(p.y / row_h);
+    let stagger = (row - floor(row * 0.5) * 2.0) * 0.5;
+    let u = p.x / col_w + stagger;
+    let v = p.y / row_h;
+    let cell_id = vec2<f32>(floor(u), row);
+    let cell_f = fract(vec2<f32>(u, v));
+    let edge_x = min(cell_f.x, 1.0 - cell_f.x) * col_w;
+    let edge_y = min(cell_f.y, 1.0 - cell_f.y) * row_h;
+    let mortar = 1.0 - smoothstep(0.012, 0.046, min(edge_x, edge_y));
+    let micro = fbm2(p * 12.0);
+    let bevel = smoothstep(0.012, 0.065, min(edge_x, edge_y));
+    let h = bevel * 0.58 + micro * 0.24 - mortar * 0.65;
+    return vec3<f32>(h, mortar, hash21(cell_id));
+}
+
 fn stone_masonry_sample(
     world_pos: vec3<f32>,
     local_pos: vec3<f32>,
@@ -257,84 +290,93 @@ fn stone_masonry_sample(
     base_tint: vec3<f32>,
     allow_frieze: bool,
     moss_strength: f32,
-) -> array<vec4<f32>, 2> {
-    // Result[0]: rgb = albedo, a = roughness; Result[1]: x = metallic, y = ao, zw = unused
+) -> MasonrySample {
     let an = abs(n);
     var p = world_pos.xy;
+    var u_dir = vec3<f32>(1.0, 0.0, 0.0);
+    var v_dir = vec3<f32>(0.0, 1.0, 0.0);
     if an.y > an.x && an.y > an.z {
         p = world_pos.xz + vec2<f32>(0.0, world_pos.y * 0.25);
+        u_dir = vec3<f32>(1.0, 0.0, 0.0);
+        v_dir = vec3<f32>(0.0, 0.0, 1.0);
     } else if an.x > an.z {
         p = world_pos.zy;
+        u_dir = vec3<f32>(0.0, 0.0, 1.0);
+        v_dir = vec3<f32>(0.0, 1.0, 0.0);
     }
 
     let grain = fbm2(p * 3.6);
-    let fine = fbm2(p * 14.0);
-
-    // Ashlar block courses in world metres
+    let fine = fbm2(p * 16.0);
     let row_h = 0.34;
     let col_w = 0.72;
-    let row = floor(p.y / row_h);
-    let stagger = (row - floor(row * 0.5) * 2.0) * 0.5;
-    let u = p.x / col_w + stagger;
-    let v = p.y / row_h;
-    let cell_id = vec2<f32>(floor(u), row);
-    let cell_f = fract(vec2<f32>(u, v));
+    let eps = 0.016;
+    let h_c = stone_height(p, col_w, row_h);
+    let h_u = stone_height(p + vec2<f32>(eps, 0.0), col_w, row_h);
+    let h_v = stone_height(p + vec2<f32>(0.0, eps), col_w, row_h);
+    let grad_u = (h_c.x - h_u.x) / eps;
+    let grad_v = (h_c.x - h_v.x) / eps;
+    var perturbed_n = normalize(n + (u_dir * grad_u + v_dir * grad_v) * 0.085);
 
-    let edge_x = min(cell_f.x, 1.0 - cell_f.x) * col_w;
-    let edge_y = min(cell_f.y, 1.0 - cell_f.y) * row_h;
-    let mortar = 1.0 - smoothstep(0.015, 0.042, min(edge_x, edge_y));
+    let mortar = h_c.y;
+    let block_var = h_c.z * 0.22 - 0.11;
+    let warmth = mix(vec3<f32>(0.92, 0.94, 0.98), vec3<f32>(1.06, 0.99, 0.90), fract(h_c.z * 7.3));
+    var albedo = base_tint * warmth * (0.90 + block_var + (grain - 0.5) * 0.18 + (fine - 0.5) * 0.09);
 
-    let block_var = hash21(cell_id) * 0.18 - 0.09;
-    var albedo = base_tint * (0.90 + block_var + (grain - 0.5) * 0.16 + (fine - 0.5) * 0.08);
-
-    // Darken mortar crevices
-    albedo = mix(albedo, base_tint * 0.36, mortar * 0.85);
-    var ao = 1.0 - mortar * 0.52;
-    var roughness = clamp(0.80 + (fine - 0.5) * 0.16 + mortar * 0.15, 0.45, 0.98);
+    // Richer dark mortar crevices
+    albedo = mix(albedo, base_tint * 0.28, mortar * 0.88);
+    var ao = 1.0 - mortar * 0.58;
+    var roughness = clamp(0.76 + (fine - 0.5) * 0.18 + mortar * 0.18, 0.42, 0.98);
 
     // Carved lower stone frieze trim on elevated slabs
     let metre_pos = local_pos * extents;
     let half_ext = extents * 0.5;
-    if allow_frieze && extents.y < 1.2 && n.z > 0.5 && metre_pos.y < -half_ext.y * 0.12 {
-        let band = smoothstep(-half_ext.y * 0.10, -half_ext.y * 0.30, metre_pos.y);
-        let glyph = smoothstep(0.30, 0.55, abs(fract(world_pos.x * 2.2) - 0.5) * 2.0);
-        albedo = mix(albedo, albedo * (0.64 + 0.22 * glyph), band * 0.65);
-        ao *= mix(1.0, 0.82 + 0.18 * glyph, band);
+    if allow_frieze && extents.y < 1.2 && n.z > 0.5 && metre_pos.y < -half_ext.y * 0.08 {
+        let band = smoothstep(-half_ext.y * 0.06, -half_ext.y * 0.28, metre_pos.y);
+        let rune = smoothstep(0.26, 0.54, abs(fract(world_pos.x * 2.4) - 0.5) * 2.0);
+        albedo = mix(albedo, albedo * (0.58 + 0.28 * rune), band * 0.72);
+        ao *= mix(1.0, 0.76 + 0.24 * rune, band);
+        perturbed_n = normalize(perturbed_n + vec3<f32>(0.0, (rune - 0.5) * band * 0.18, 0.0));
     }
 
-    // Subtle world-space chamfer wear highlight along edges of stone slabs
-    let d_edge = min(half_ext.x - abs(metre_pos.x), half_ext.y - abs(metre_pos.y));
-    let edge_wear = 1.0 - smoothstep(0.01, 0.075, d_edge);
-    albedo += base_tint * edge_wear * 0.14;
+    // World-space chamfer wear highlight along edges of foreground stone slabs (skip background ruins)
+    if allow_frieze || moss_strength > 0.70 {
+        let d_edge = min(half_ext.x - abs(metre_pos.x), half_ext.y - abs(metre_pos.y));
+        let edge_wear = 1.0 - smoothstep(0.01, 0.075, d_edge);
+        albedo += base_tint * edge_wear * 0.18;
+    }
 
     // Lush moss blanket along upward surfaces & top edges
-    let top_mask = smoothstep(0.45, 0.86, n.y);
-    let overhang_moss = smoothstep(half_ext.y - 0.13, half_ext.y - 0.01, metre_pos.y)
-        * step(0.4, fbm2(world_pos.xz * 2.2 + vec2<f32>(3.1, 7.4)));
-    let moss_noise = fbm2(world_pos.xz * 2.6 + vec2<f32>(1.7, 5.2));
+    let top_mask = smoothstep(0.42, 0.85, n.y);
+    let overhang_noise = fbm2(world_pos.xz * 2.5 + vec2<f32>(3.1, 7.4));
+    let overhang_moss = smoothstep(half_ext.y - 0.15, half_ext.y - 0.01, metre_pos.y)
+        * smoothstep(0.38, 0.62, overhang_noise);
+    let moss_noise = fbm2(world_pos.xz * 2.9 + vec2<f32>(1.7, 5.2));
     let moss = clamp(
-        (top_mask * smoothstep(0.32, 0.68, moss_noise) + overhang_moss * 0.72) * moss_strength,
+        (top_mask * smoothstep(0.28, 0.64, moss_noise) + overhang_moss * 0.82) * moss_strength,
         0.0,
         1.0,
     );
-    let moss_col = mix(vec3<f32>(0.04, 0.13, 0.02), vec3<f32>(0.11, 0.25, 0.03), fine);
+    let moss_col = mix(vec3<f32>(0.035, 0.13, 0.015), vec3<f32>(0.12, 0.29, 0.035), fine);
     albedo = mix(albedo, moss_col, moss);
-    roughness = mix(roughness, 0.92, moss);
+    roughness = mix(roughness, 0.90, moss);
+    perturbed_n = normalize(mix(perturbed_n, n, moss * 0.55));
 
-    return array<vec4<f32>, 2>(
+    return MasonrySample(
         vec4<f32>(albedo, roughness),
         vec4<f32>(0.02, ao, 0.0, 0.0),
+        perturbed_n,
     );
 }
 
 @fragment
 fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.world_normal);
+    let base_n = normalize(in.world_normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let mat_id = u32(round(in.extents_mat.w));
     let extents = in.extents_mat.xyz;
     let time = frame.camera_pos.w;
 
+    var n = base_n;
     var albedo = in.color.rgb;
     var roughness = 0.65;
     var metallic = 0.05;
@@ -345,86 +387,107 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         // Wooden crate with diagonal cross-plank + riveted iron corner frame
         let metre_pos = in.local_pos * extents;
         let half_ext = extents * 0.5;
-        let an = abs(n);
+        let an = abs(base_n);
         var uv_m = metre_pos.xy;
         var span = half_ext.xy;
+        var u_dir = vec3<f32>(1.0, 0.0, 0.0);
+        var v_dir = vec3<f32>(0.0, 1.0, 0.0);
         if an.x > an.z && an.x > an.y {
             uv_m = metre_pos.zy;
             span = half_ext.zy;
+            u_dir = vec3<f32>(0.0, 0.0, 1.0);
+            v_dir = vec3<f32>(0.0, 1.0, 0.0);
         } else if an.y > an.z {
             uv_m = metre_pos.xz;
             span = half_ext.xz;
+            u_dir = vec3<f32>(1.0, 0.0, 0.0);
+            v_dir = vec3<f32>(0.0, 0.0, 1.0);
         }
 
         let rim = min(0.20, min(span.x, span.y) * 0.28);
         let dx = span.x - abs(uv_m.x);
         let dy = span.y - abs(uv_m.y);
         let in_frame = dx < rim || dy < rim;
-        let corner = dx < rim * 1.45 && dy < rim * 1.45;
+        let corner = dx < rim * 1.48 && dy < rim * 1.48;
+
+        // Raised metallic corner rivets
+        let r_off = rim * 0.58;
+        let r_dist = length(vec2<f32>(abs(uv_m.x) - (span.x - r_off), abs(uv_m.y) - (span.y - r_off)));
+        let rivet = 1.0 - smoothstep(0.018, 0.036, r_dist);
+        let rivet_ring = smoothstep(0.025, 0.044, r_dist) * (1.0 - smoothstep(0.044, 0.062, r_dist));
 
         // Diagonal wooden brace across inner panel
         let diag = abs((uv_m.x / max(span.x, 0.01)) - (uv_m.y / max(span.y, 0.01)));
         let is_brace = diag < 0.22;
+        let brace_edge = 1.0 - smoothstep(0.18, 0.24, diag);
 
         let grain = fbm2(vec2<f32>(uv_m.x * 3.0, uv_m.y * 18.0));
-        let plank_seam = 1.0 - smoothstep(0.008, 0.022, abs(fract(uv_m.y * 2.5) - 0.5) * 0.4);
-        var wood = mix(vec3<f32>(0.29, 0.16, 0.08), vec3<f32>(0.44, 0.26, 0.13), grain);
+        let plank_coord = uv_m.y * 2.5;
+        let plank_seam = 1.0 - smoothstep(0.008, 0.024, abs(fract(plank_coord) - 0.5) * 0.4);
+        var wood = mix(vec3<f32>(0.30, 0.16, 0.075), vec3<f32>(0.47, 0.27, 0.125), grain);
         if is_brace {
-            wood *= 0.88;
+            wood *= 0.90;
         }
-        wood *= (1.0 - plank_seam * 0.45);
+        wood *= (1.0 - plank_seam * 0.50);
 
         let iron_noise = fbm2(uv_m * 16.0);
-        let iron = mix(vec3<f32>(0.16, 0.20, 0.26), vec3<f32>(0.26, 0.31, 0.38), iron_noise);
+        var iron = mix(vec3<f32>(0.15, 0.19, 0.25), vec3<f32>(0.26, 0.32, 0.39), iron_noise);
+        iron = mix(iron, vec3<f32>(0.52, 0.58, 0.66), rivet * 0.75);
+        iron *= (1.0 - rivet_ring * 0.45);
         let iron_mask = select(0.0, 1.0, in_frame || corner);
 
+        let wood_bump = (fract(plank_coord) - 0.5) * plank_seam * 0.65 + (brace_edge - 0.5) * 0.12;
+        let iron_bump = select(0.0, 0.22, corner) + rivet * 0.35;
+        n = normalize(base_n + v_dir * wood_bump + (u_dir + v_dir) * iron_bump * 0.35);
+
         albedo = mix(wood, iron, iron_mask);
-        metallic = mix(0.0, 0.84, iron_mask);
-        roughness = mix(0.76, 0.34, iron_mask);
-        ao = mix(1.0 - plank_seam * 0.30, 0.92, iron_mask);
+        metallic = mix(0.0, 0.86, iron_mask);
+        roughness = mix(0.74, mix(0.34, 0.20, rivet), iron_mask);
+        ao = mix(1.0 - plank_seam * 0.35, 0.92 - rivet_ring * 0.25, iron_mask);
     } else if mat_id == 1u || mat_id == 2u {
         // StoneFloor (1) or StonePlatform (2)
-        let base_tint = select(vec3<f32>(0.22, 0.19, 0.15), vec3<f32>(0.28, 0.24, 0.19), mat_id == 2u);
-        let moss_strength = select(0.78, 0.90, mat_id == 2u);
+        let base_tint = select(vec3<f32>(0.22, 0.19, 0.15), vec3<f32>(0.29, 0.25, 0.20), mat_id == 2u);
+        let moss_strength = select(0.80, 0.94, mat_id == 2u);
         let s = stone_masonry_sample(
             in.world_pos,
             in.local_pos,
             extents,
-            n,
+            base_n,
             base_tint,
             mat_id == 2u,
             moss_strength,
         );
-        albedo = s[0].rgb;
-        roughness = s[0].a;
-        metallic = s[1].x;
-        ao = s[1].y;
+        albedo = s.albedo_rough.rgb;
+        roughness = s.albedo_rough.a;
+        metallic = s.metal_ao.x;
+        ao = s.metal_ao.y;
+        n = s.normal;
     } else if mat_id == 3u {
         // BouncePad: aged hammered copper/brass + warm amber spring glow
         let grain = fbm2(in.world_pos.xz * 12.0);
-        albedo = mix(vec3<f32>(0.58, 0.30, 0.12), vec3<f32>(0.80, 0.45, 0.18), grain);
-        metallic = 0.86;
-        roughness = 0.28;
-        let pulse = 0.75 + 0.25 * sin(time * 4.0);
-        let top_glow = smoothstep(0.4, 0.85, n.y);
-        emissive = vec3<f32>(1.0, 0.42, 0.08) * top_glow * 0.85 * pulse;
+        albedo = mix(vec3<f32>(0.58, 0.30, 0.12), vec3<f32>(0.82, 0.46, 0.18), grain);
+        metallic = 0.88;
+        roughness = 0.26;
+        let pulse = 0.78 + 0.22 * sin(time * 4.0);
+        let top_glow = smoothstep(0.4, 0.85, base_n.y);
+        emissive = vec3<f32>(1.0, 0.44, 0.08) * top_glow * 0.90 * pulse;
     } else if mat_id == 4u {
-        // Grate: brushed forged slate-cyan steel with glowing cyan edge highlight
-        let brush = fbm2(vec2<f32>(in.world_pos.x * 24.0, in.world_pos.y * 6.0));
-        albedo = mix(vec3<f32>(0.22, 0.36, 0.46), vec3<f32>(0.36, 0.58, 0.70), brush);
-        metallic = 0.84;
-        roughness = 0.28;
-        let fresnel = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), 2.5);
-        emissive = vec3<f32>(0.12, 0.65, 0.92) * (0.10 + 0.35 * fresnel);
+        // Grate: forged dark gunmetal-slate brushed steel + crisp cyan rim energy accent
+        let brush = fbm2(vec2<f32>(in.world_pos.x * 26.0, in.world_pos.y * 8.0));
+        albedo = mix(vec3<f32>(0.08, 0.12, 0.16), vec3<f32>(0.17, 0.24, 0.31), brush);
+        metallic = 0.88;
+        roughness = 0.26;
+        let fresnel = pow(clamp(1.0 - max(dot(base_n, v), 0.0), 0.0, 1.0), 3.0);
+        emissive = vec3<f32>(0.08, 0.68, 0.94) * (0.04 + 0.42 * fresnel);
     } else if mat_id == 5u {
         // PickupOrb: radiant crystalline core / energy sphere
-        let ndv = max(dot(n, v), 0.0);
+        let ndv = max(dot(base_n, v), 0.0);
         let rim = pow(1.0 - ndv, 2.2);
-        let pulse = 0.88 + 0.12 * sin(time * 3.6);
+        let pulse = 0.90 + 0.10 * sin(time * 3.6);
         albedo = in.color.rgb;
         metallic = 0.1;
-        roughness = 0.12;
-        emissive = in.color.rgb * (in.params.x * (0.75 + 1.15 * pow(ndv, 1.6) + 0.9 * rim)) * pulse;
+        roughness = 0.10;
+        emissive = in.color.rgb * (in.params.x * (0.85 + 1.25 * pow(ndv, 1.5) + 0.95 * rim)) * pulse;
     } else if mat_id == 6u {
         // GoalFrame: carved stone shrine with warm gold-brass inlay
         let trim = smoothstep(0.28, 0.42, abs(in.local_pos.x));
@@ -432,68 +495,90 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
             in.world_pos,
             in.local_pos,
             extents,
-            n,
+            base_n,
             vec3<f32>(0.42, 0.38, 0.32),
             false,
             0.35,
         );
-        let brass = vec3<f32>(0.76, 0.56, 0.24);
-        albedo = mix(s[0].rgb, brass, trim * 0.45);
-        roughness = mix(s[0].a, 0.30, trim * 0.45);
-        metallic = mix(s[1].x, 0.82, trim * 0.45);
-        ao = s[1].y;
+        let brass = vec3<f32>(0.78, 0.58, 0.25);
+        albedo = mix(s.albedo_rough.rgb, brass, trim * 0.48);
+        roughness = mix(s.albedo_rough.a, 0.28, trim * 0.48);
+        metallic = mix(s.metal_ao.x, 0.84, trim * 0.48);
+        ao = s.metal_ao.y;
+        n = mix(s.normal, base_n, trim * 0.48);
     } else if mat_id == 7u {
         // GoalCore: shimmering emerald energy portal
-        let ndv = max(dot(n, v), 0.0);
+        let ndv = max(dot(base_n, v), 0.0);
         let wave = 0.5 + 0.5 * sin(in.world_pos.y * 9.5 - time * 3.5 + in.world_pos.x * 4.0);
         let wisp = fbm2(vec2<f32>(in.world_pos.x * 4.0, in.world_pos.y * 3.0 - time * 1.4));
-        albedo = vec3<f32>(0.05, 0.85, 0.36);
+        albedo = vec3<f32>(0.05, 0.88, 0.38);
         metallic = 0.0;
-        roughness = 0.15;
-        let beam = 0.60 + 0.45 * wave * wisp + 0.45 * pow(ndv, 1.3);
-        emissive = mix(vec3<f32>(0.03, 0.82, 0.32), vec3<f32>(0.24, 1.0, 0.54), wave * wisp)
+        roughness = 0.12;
+        let beam = 0.72 + 0.50 * wave * wisp + 0.55 * pow(ndv, 1.3);
+        emissive = mix(vec3<f32>(0.04, 0.85, 0.34), vec3<f32>(0.32, 1.0, 0.58), wave * wisp)
             * (in.params.x * beam);
     } else if mat_id == 8u {
-        // RuinStone backdrop masonry
+        // RuinStone backdrop masonry (cooler/mistier separation behind foreground)
         let s = stone_masonry_sample(
             in.world_pos,
             in.local_pos,
             extents,
-            n,
-            in.color.rgb * 0.32,
+            base_n,
+            in.color.rgb * 0.31,
             false,
-            0.55,
+            0.60,
         );
-        albedo = s[0].rgb;
-        roughness = s[0].a;
-        metallic = s[1].x;
-        ao = s[1].y;
+        albedo = s.albedo_rough.rgb;
+        roughness = s.albedo_rough.a;
+        metallic = s.metal_ao.x;
+        ao = s.metal_ao.y;
+        n = s.normal;
     } else if mat_id == 9u {
         // RuinBrass backdrop pipes & collars
         let grain = fbm2(in.world_pos.xy * 8.0);
         albedo = mix(in.color.rgb * 0.34, in.color.rgb * 0.56, grain);
-        metallic = 0.84;
-        roughness = 0.34;
+        metallic = 0.86;
+        roughness = 0.32;
     } else {
         // Foliage moss & fern tufts
         let leaf = fbm2(in.world_pos.xy * 11.0);
-        albedo = mix(vec3<f32>(0.04, 0.13, 0.02), vec3<f32>(0.12, 0.27, 0.04), leaf);
+        albedo = mix(vec3<f32>(0.04, 0.14, 0.02), vec3<f32>(0.13, 0.30, 0.04), leaf);
         metallic = 0.0;
-        roughness = 0.86;
+        roughness = 0.85;
+    }
+
+    // Contact AO beneath player & foreground dynamic crates on horizontal surfaces
+    var contact_ao = 1.0;
+    if base_n.y > 0.35 && abs(in.world_pos.z) < 2.2 {
+        for (var i = 0; i < 4; i = i + 1) {
+            let occ = frame.occluders[i];
+            if occ.w > 0.0 {
+                let dy = in.world_pos.y - occ.y;
+                if dy < 0.25 && dy > -0.55 {
+                    let dx = (in.world_pos.x - occ.x) / occ.w;
+                    let dz = (in.world_pos.z - occ.z) / max(occ.w * 0.9, 0.25);
+                    let r2 = dx * dx + dz * dz;
+                    let vert = 1.0 - smoothstep(0.0, 0.45, abs(dy));
+                    let fall = exp(-r2 * 1.45) * vert * 0.62;
+                    contact_ao *= (1.0 - fall);
+                }
+            }
+        }
     }
 
     let l_sun = normalize(-frame.sun_dir.xyz);
-    let shadow_vis = sample_shadow_pcf(in.world_pos, n);
+    let shadow_vis = sample_shadow_pcf(in.world_pos, base_n);
     let sun_lit = eval_pbr_light(n, v, l_sun, frame.sun_color.rgb, albedo, metallic, roughness) * shadow_vis;
 
     // Hemisphere ambient (sunlit golden sky above, cool forest bounce below)
     let hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
     let ambient_col = mix(frame.hemi_ground.rgb, frame.hemi_sky.rgb, hemi_t);
-    let ambient = ambient_col * albedo * (1.0 - metallic * 0.45) * ao;
+    let ambient = ambient_col * albedo * (1.0 - metallic * 0.45) * ao * contact_ao;
 
-    // Gentle back-rim fill so foreground stone/crates separate cleanly from ruins
-    let rim = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), 3.2);
-    let rim_light = vec3<f32>(0.95, 0.86, 0.64) * rim * (0.08 + 0.10 * max(n.y, 0.0));
+    // Gentle back-rim fill on foreground props so stone/crates separate cleanly from ruins
+    let fg_mask = select(1.0, 0.0, mat_id >= 8u);
+    let rim = pow(clamp(1.0 - max(dot(n, v), 0.0), 0.0, 1.0), 3.0);
+    let rim_light = vec3<f32>(0.96, 0.87, 0.64) * rim * (0.09 + 0.12 * max(n.y, 0.0)) * contact_ao * fg_mask;
 
     // Up to 4 local dynamic point lights (pickups + emerald goal)
     var local_lights = vec3<f32>(0.0);
@@ -511,15 +596,32 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
         }
     }
 
-    var color = sun_lit + ambient + rim_light + local_lights + emissive;
+    var color = sun_lit * mix(0.55, 1.0, contact_ao) + ambient + rim_light + local_lights + emissive;
 
     // Atmospheric depth fog for 2.5D background layers (zero fog on z ~ 0 playplane)
-    let dist_behind = max(0.0, -in.world_pos.z - 1.6);
-    let fog = clamp(1.0 - exp(-dist_behind * 0.085) + in.params.y * 0.15, 0.0, 0.82);
+    let dist_behind = max(0.0, -in.world_pos.z - 1.5);
+    let fog = clamp(1.0 - exp(-dist_behind * 0.095) + in.params.y * 0.16, 0.0, 0.84);
     let fog_color = mix(frame.sky_mid.rgb, frame.sky_top.rgb, clamp((in.world_pos.y + 1.0) / 8.0, 0.0, 1.0)) * frame.sun_color.w;
     color = mix(color, fog_color, fog * step(2.0, -in.world_pos.z));
 
     return vec4<f32>(color, 1.0);
+}
+
+@fragment
+fn fs_diorama_aura(in: DioramaOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.world_normal);
+    let v = normalize(frame.camera_pos.xyz - in.world_pos);
+    let time = frame.camera_pos.w;
+    let ndv = clamp(dot(n, v), 0.0, 1.0);
+    let fresnel = pow(1.0 - ndv, 1.85);
+    let swirl = 0.5 + 0.5 * sin(in.local_pos.y * 10.0 - time * 4.5 + in.local_pos.x * 6.0);
+    let shimmer = fbm2(in.world_pos.xy * 6.5 - vec2<f32>(time * 0.8, time * 1.1));
+    let rim_glow = fresnel * (1.25 + 0.55 * swirl);
+    let core_haze = pow(ndv, 2.2) * (0.20 + 0.25 * shimmer);
+    let energy = (rim_glow + core_haze) * max(in.params.x, 1.0);
+    let alpha = clamp(fresnel * 0.72 + core_haze * 0.30, 0.05, 0.78);
+    let col = in.color.rgb * energy + vec3<f32>(0.55, 0.85, 1.0) * (fresnel * 0.45);
+    return vec4<f32>(col, alpha);
 }
 
 // ---------------- Signature Glossy Translucent Jelly Shader ----------------
@@ -581,25 +683,26 @@ fn fs_diorama_jelly(in: JellyOut) -> @location(0) vec4<f32> {
     color += rim_color * fresnel * (0.48 + 0.40 * n_dot_l);
 
     if is_liquid {
-        // Extra bioluminescent inner radiance for melted cobalt-cyan fluid
-        color += vec3<f32>(0.04, 0.36, 0.80) * (0.34 + 0.30 * pow(ndv, 1.5));
+        // Extra bioluminescent inner radiance + shimmering water caustic for melted cobalt-cyan fluid
+        let caustic = fbm2(in.world_pos.xy * 7.5 + vec2<f32>(frame.camera_pos.w * 0.9, 0.0));
+        color += vec3<f32>(0.05, 0.42, 0.88) * (0.36 + 0.34 * pow(ndv, 1.4) + 0.25 * caustic);
     }
 
     // Minimal cute vertical oval eyes on the +Z front face in elastic emerald mode
     if !is_liquid && !is_heavy && in.local_normal.z > 0.35 {
         let facing = clamp(in.params.z, -1.0, 1.0);
-        let center_x = facing * 0.14;
-        let eye_y = 0.24;
-        let eye_sep = 0.22;
+        let center_x = facing * 0.16;
+        let eye_y = 0.22;
+        let eye_sep = 0.23;
         for (var side = -1; side <= 1; side = side + 2) {
             let ex = center_x + f32(side) * eye_sep;
-            let d = vec2<f32>((in.local_pos.x - ex) / 0.095, (in.local_pos.y - eye_y) / 0.16);
+            let d = vec2<f32>((in.local_pos.x - ex) / 0.11, (in.local_pos.y - eye_y) / 0.18);
             let r2 = dot(d, d);
-            let eye_mask = 1.0 - smoothstep(0.72, 1.05, r2);
-            let glint_d = vec2<f32>((in.local_pos.x - (ex - 0.025)) / 0.032, (in.local_pos.y - (eye_y + 0.05)) / 0.042);
-            let glint = (1.0 - smoothstep(0.6, 1.0, dot(glint_d, glint_d))) * eye_mask;
-            color = mix(color, vec3<f32>(0.01, 0.04, 0.015), eye_mask * 0.95);
-            color += vec3<f32>(1.6, 1.6, 1.6) * glint;
+            let eye_mask = 1.0 - smoothstep(0.70, 1.04, r2);
+            let glint_d = vec2<f32>((in.local_pos.x - (ex - 0.028)) / 0.036, (in.local_pos.y - (eye_y + 0.055)) / 0.048);
+            let glint = (1.0 - smoothstep(0.55, 1.0, dot(glint_d, glint_d))) * eye_mask;
+            color = mix(color, vec3<f32>(0.008, 0.03, 0.012), eye_mask * 0.96);
+            color += vec3<f32>(1.85, 1.85, 1.85) * glint;
         }
     }
 

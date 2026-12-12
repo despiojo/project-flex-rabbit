@@ -24,6 +24,7 @@ pub enum SurfaceMaterial {
     RuinStone = 8,
     RuinBrass = 9,
     Foliage = 10,
+    PickupAura = 11,
 }
 
 impl SurfaceMaterial {
@@ -455,18 +456,17 @@ pub fn build_ruin_backdrop(bounds_x: [f32; 2], camera_focus_x: f32) -> Vec<Diora
                 ));
             }
         }
-        if variant != 2 {
-            for &(vx, vh) in &[(-1.85_f32, 0.34_f32), (1.85, 0.28)] {
-                props.push(box_prop(
-                    Vec3::new(x + vx, capital_y - vh * 0.5, z + 0.43),
-                    [0.09, vh, 0.06],
-                    Quat::from_rotation_z(vx * 0.03),
-                    fern_color,
-                    SurfaceMaterial::Foliage,
-                    DioramaShape::BeveledBox,
-                    0.18,
-                ));
-            }
+        // Ruined masonry block ledge along Layer 1 corners (stays at y >= 0, z < -2.5)
+        if bay.rem_euclid(2) == 1 {
+            props.push(box_prop(
+                Vec3::new(x + 2.7, 0.48, z + 0.25),
+                [0.85, 0.48, 0.45],
+                Quat::IDENTITY,
+                mid_stone,
+                SurfaceMaterial::RuinStone,
+                DioramaShape::BeveledBox,
+                0.18,
+            ));
         }
     }
 
