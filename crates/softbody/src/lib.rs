@@ -234,10 +234,17 @@ struct SoftBodyState {
     last_look_x: f32,
     wave_phase: f32,
     jump_charge: f32,
-    was_charging: bool,
+    prev_jump_held: bool,
+    coyote_timer: f32,
+    jump_buffer_timer: f32,
+    sticky_suppress_timer: f32,
+    jump_cut_active: bool,
+    player_jumped_arc: bool,
+    landing_squash_timer: f32,
     spring_snap_timer: f32,
     prev_contacts: Vec<(ColliderHandle, Vector)>,
     prev_ground_contacts: usize,
+    was_grounded: bool,
     current_volume_ratio: f32,
     submerged_nodes: usize,
     vortex_nodes: usize,
@@ -258,10 +265,17 @@ impl SoftBodyState {
             last_look_x: 1.0,
             wave_phase: 0.0,
             jump_charge: 0.0,
-            was_charging: false,
+            prev_jump_held: false,
+            coyote_timer: 0.0,
+            jump_buffer_timer: 0.0,
+            sticky_suppress_timer: 0.0,
+            jump_cut_active: false,
+            player_jumped_arc: false,
+            landing_squash_timer: 0.0,
             spring_snap_timer: 0.0,
             prev_contacts: Vec::new(),
             prev_ground_contacts: 0,
+            was_grounded: false,
             current_volume_ratio: 1.0,
             submerged_nodes: 0,
             vortex_nodes: 0,
@@ -288,8 +302,16 @@ impl SoftBodyState {
         self.bonds.fill(None);
         self.prev_contacts.clear();
         self.prev_ground_contacts = 0;
+        self.was_grounded = false;
         self.jump_charge = 0.0;
-        self.was_charging = false;
+        self.prev_jump_held = false;
+        self.coyote_timer = 0.0;
+        self.jump_buffer_timer = 0.0;
+        self.sticky_suppress_timer = 0.0;
+        self.jump_cut_active = false;
+        self.player_jumped_arc = false;
+        self.landing_squash_timer = 0.0;
+        self.spring_snap_timer = 0.0;
     }
 }
 
@@ -1403,7 +1425,10 @@ fn step_soft_body(
     let com_vel = state.com_vel();
     let in_contact = !state.prev_contacts.is_empty();
     let bonded_count = state.bonds.iter().filter(|b| b.is_some()).count();
-    let supported = state.prev_ground_contacts >= 2 || bonded_count >= 2;
+    let grounded = state.prev_ground_contacts >= 1;
+    let w_min_x = fields.water_center[0] - fields.water_half_extents[0];
+    let w_max_x = fields.water_center[0] + fields.water_half_extents[0];
+    let w_surface_y = fields.water_center[1] + fields.water_half_extents[1];
 
     if !input.sticky {
         state.bonds.fill(None);
@@ -1412,69 +1437,159 @@ fn step_soft_body(
         state.last_look_x = input.move_x.signum();
     }
 
-    // Charge / release muscle jump
-    let mut jump_impulse: Option<Vector> = None;
-    if input.jump && supported {
-        state.jump_charge = (state.jump_charge + dt / 0.24).min(1.0);
-        state.was_charging = true;
-    } else if !input.jump && state.was_charging {
-        let charge = state.jump_charge.max(0.48);
-        let mut avg_n = Vector::ZERO;
-        for (_, n) in &state.prev_contacts {
-            avg_n += *n;
-        }
-        if avg_n.length_squared() > 1e-6 {
-            avg_n = avg_n.normalize();
-        } else {
-            avg_n = Vector::Y;
-        }
-        let dir = (avg_n * 0.45 + Vector::Y * 0.88 + Vector::X * input.move_x * 0.30).normalize();
-        let dv = 5.6 + 4.4 * charge;
-        jump_impulse = Some(dir * dv);
-        state.spring_snap_timer = 0.14;
-        state.jump_charge = 0.0;
-        state.was_charging = false;
-        state.bonds.fill(None);
-    } else if !input.jump {
-        state.jump_charge = (state.jump_charge - dt * 4.0).max(0.0);
-        state.was_charging = false;
-    }
+    // Update coyote time, jump buffer, landing squash & release timers
+    state.sticky_suppress_timer = (state.sticky_suppress_timer - dt).max(0.0);
     state.spring_snap_timer = (state.spring_snap_timer - dt).max(0.0);
+    state.landing_squash_timer = (state.landing_squash_timer - dt).max(0.0);
+    if grounded {
+        if !state.was_grounded && com_vel.y < -2.4 {
+            state.landing_squash_timer = 0.10;
+        }
+        state.coyote_timer = 0.11;
+        state.jump_cut_active = false;
+        state.player_jumped_arc = false;
+    } else {
+        state.coyote_timer = (state.coyote_timer - dt).max(0.0);
+    }
+    if com_vel.y <= 0.0 {
+        state.jump_cut_active = false;
+    }
+
+    let jump_pressed = input.jump && !state.prev_jump_held;
+    state.prev_jump_held = input.jump;
+    if jump_pressed {
+        state.jump_buffer_timer = 0.14;
+    } else {
+        state.jump_buffer_timer = (state.jump_buffer_timer - dt).max(0.0);
+    }
+
+    // Immediate jump execution: ground/coyote -> sticky wall-jump -> water-surface leap
+    let mut jump_impulse: Option<Vector> = None;
+    if state.jump_buffer_timer > 0.0 {
+        let cancel_fall = -com_vel.y.min(0.0);
+        if grounded || state.coyote_timer > 0.0 {
+            let mut ground_n = Vector::ZERO;
+            for &(_, n) in &state.prev_contacts {
+                if n.y > 0.35 {
+                    ground_n += n;
+                }
+            }
+            let avg_n = if ground_n.length_squared() > 1e-6 {
+                ground_n.normalize()
+            } else {
+                Vector::Y
+            };
+            let dir = (avg_n * 0.22 + Vector::Y * 0.96 + Vector::X * input.move_x * 0.18).normalize();
+            jump_impulse = Some(dir * 8.6 + Vector::Y * cancel_fall);
+            state.spring_snap_timer = 0.16;
+            state.jump_cut_active = true;
+            state.player_jumped_arc = true;
+            state.coyote_timer = 0.0;
+            state.jump_buffer_timer = 0.0;
+            state.bonds.fill(None);
+        } else if bonded_count >= 1 {
+            let mut wall_n = Vector::ZERO;
+            for &(_, n) in &state.prev_contacts {
+                wall_n += n;
+            }
+            if wall_n.length_squared() <= 1e-6 {
+                for b in state.bonds.iter().flatten() {
+                    if let Some(co) = world.colliders.get(b.collider) {
+                        wall_n += com - co.position().transform_point(b.local_anchor);
+                    }
+                }
+            }
+            if wall_n.x.abs() < 0.25 {
+                wall_n.x = -state.last_look_x * 0.65;
+            }
+            let away = wall_n.normalize_or(Vector::Y);
+            let dir = (away * 0.62 + Vector::Y * 0.94).normalize();
+            jump_impulse = Some(dir * 8.4 + Vector::Y * cancel_fall);
+            state.sticky_suppress_timer = 0.16;
+            state.spring_snap_timer = 0.16;
+            state.jump_cut_active = true;
+            state.player_jumped_arc = true;
+            state.jump_buffer_timer = 0.0;
+            state.bonds.fill(None);
+        } else if state.submerged_nodes >= 1 && !input.soften && com.y > w_surface_y - 0.85 {
+            jump_impulse = Some(Vector::new(input.move_x * 2.4, 9.4 + cancel_fall, 0.0));
+            state.spring_snap_timer = 0.14;
+            state.jump_cut_active = true;
+            state.player_jumped_arc = true;
+            state.jump_buffer_timer = 0.0;
+        }
+    }
+    state.jump_charge = (state.jump_buffer_timer / 0.14).clamp(0.0, 1.0);
 
     if input.move_x.abs() > 0.05 && (in_contact || bonded_count > 0) {
         state.wave_phase += input.move_x * dt * 15.0;
     }
 
     // Compute per-node forces & semi-implicit Euler prediction
-    let grav_scale = if input.inflate {
+    let mut grav_scale = if input.inflate {
         1.45
     } else if input.soften {
         0.95
     } else {
         1.0
     };
+    if !grounded && bonded_count == 0 && state.submerged_nodes == 0 {
+        if state.jump_cut_active && com_vel.y > 0.6 && !input.jump {
+            grav_scale *= 2.25;
+        } else if state.player_jumped_arc && com_vel.y < -0.4 {
+            grav_scale *= 1.32;
+        }
+    }
     let z_center_acc = -32.0 * (com.z - z_target) - 6.5 * com_vel.z;
-    let torque_gain = if in_contact {
-        if input.inflate {
-            34.0
-        } else if input.soften {
-            12.0
-        } else {
-            26.0
-        }
+    let max_vx = if input.inflate {
+        6.4
+    } else if input.soften {
+        5.6
     } else {
-        3.0
+        7.2
     };
-    let drive_accel = if in_contact || bonded_count > 0 {
-        if input.soften {
-            24.0
-        } else if bonded_count > 0 {
-            16.0
+    let (drive_acc_x, torque_gain, auto_brake_acc_x) = if input.move_x.abs() > 0.05 {
+        let reversing = com_vel.x * input.move_x < -0.25;
+        let along = com_vel.x * input.move_x.signum();
+        let taper = if reversing {
+            1.0
         } else {
-            13.5
-        }
+            ((max_vx - along) / 2.2).clamp(0.0, 1.0)
+        };
+        let base_drive = if in_contact || bonded_count > 0 {
+            let d = if input.soften {
+                24.0
+            } else if bonded_count > 0 {
+                19.0
+            } else if input.inflate {
+                18.5
+            } else {
+                20.5
+            };
+            if reversing { d * 2.2 } else { d }
+        } else {
+            let d = 13.5;
+            if reversing { d * 1.45 } else { d }
+        };
+        let base_torque = if in_contact {
+            let t = if input.inflate {
+                34.0
+            } else if input.soften {
+                12.0
+            } else {
+                26.0
+            };
+            if reversing { t * 1.6 } else { t }
+        } else {
+            3.0
+        };
+        (input.move_x * base_drive * taper, input.move_x * base_torque * taper, 0.0)
+    } else if (grounded || state.coyote_timer > 0.0) && bonded_count == 0 && state.submerged_nodes == 0 {
+        (0.0, -com_vel.x * 24.0, -com_vel.x * 14.0)
+    } else if !in_contact && bonded_count == 0 && state.submerged_nodes == 0 {
+        (0.0, 0.0, -com_vel.x * 1.1)
     } else {
-        4.5
+        (0.0, 0.0, 0.0)
     };
     let vortex_gain = if input.soften {
         1.35
@@ -1485,9 +1600,6 @@ fn step_soft_body(
     };
 
     let mut prev_pos = state.pos.clone();
-    let w_min_x = fields.water_center[0] - fields.water_half_extents[0];
-    let w_max_x = fields.water_center[0] + fields.water_half_extents[0];
-    let w_surface_y = fields.water_center[1] + fields.water_half_extents[1];
     let mut submerged = 0_usize;
     let mut vortex_hits = 0_usize;
 
@@ -1499,8 +1611,8 @@ fn step_soft_body(
         acc.z += z_center_acc;
 
         let r_xy = Vector::new(p.x - com.x, p.y - com.y, 0.0);
-        acc += Vector::new(r_xy.y, -r_xy.x, 0.0) * (input.move_x * torque_gain);
-        acc.x += input.move_x * drive_accel;
+        acc += Vector::new(r_xy.y, -r_xy.x, 0.0) * torque_gain;
+        acc.x += drive_acc_x + auto_brake_acc_x;
         if bonded_count > 0 || input.sticky {
             acc.y += input.move_y * 17.5;
         }
@@ -1535,7 +1647,13 @@ fn step_soft_body(
             state.vel[i] += dv;
         }
         state.vel[i] += acc * dt;
-        let drag = if in_water { 4.2 } else { 0.55 };
+        let drag = if in_water && !(state.player_jumped_arc && state.vel[i].y > 1.5) {
+            4.2
+        } else if bonded_count > 0 && input.move_x.abs() <= 0.05 && input.move_y.abs() <= 0.05 {
+            4.5
+        } else {
+            0.55
+        };
         state.vel[i] *= 1.0 - drag * dt;
         state.pos[i] += state.vel[i] * dt;
     }
@@ -1619,7 +1737,8 @@ fn step_soft_body(
             );
         }
 
-        let snap_t = state.spring_snap_timer / 0.14;
+        let snap_t = state.spring_snap_timer / 0.16;
+        let squash_t = state.landing_squash_timer / 0.10;
         for (mi, m) in topology.muscles.iter().enumerate() {
             let mut scale = if input.soften {
                 if m.abs_dir_y > 0.35 { 0.26 } else { 1.25 }
@@ -1628,17 +1747,17 @@ fn step_soft_body(
             } else {
                 1.0
             };
-            if state.jump_charge > 0.0 {
+            if squash_t > 0.0 {
                 if m.abs_dir_y > 0.35 {
-                    scale *= 1.0 - 0.44 * state.jump_charge;
+                    scale *= 1.0 - 0.18 * squash_t;
                 } else {
-                    scale *= 1.0 + 0.15 * state.jump_charge;
+                    scale *= 1.0 + 0.09 * squash_t;
                 }
             } else if snap_t > 0.0 {
                 if m.abs_dir_y > 0.35 {
-                    scale *= 1.0 + 0.16 * snap_t;
+                    scale *= 1.0 + 0.22 * snap_t;
                 } else {
-                    scale *= 1.0 - 0.08 * snap_t;
+                    scale *= 1.0 - 0.10 * snap_t;
                 }
             }
             solve_distance(
@@ -1659,7 +1778,7 @@ fn step_soft_body(
             &mut lambda_vol,
         );
 
-        if input.sticky {
+        if input.sticky && state.sticky_suppress_timer <= 0.0 {
             for i in 0..state.pos.len() {
                 let Some(bond) = state.bonds[i] else {
                     continue;
@@ -1754,6 +1873,7 @@ fn step_soft_body(
                 node_contact_collider[i] = Some((ch, n, surface_pt));
 
                 if input.sticky
+                    && state.sticky_suppress_timer <= 0.0
                     && state.bonds[i].is_none()
                     && (ch != fields.floor_collider || input.move_x.abs() < 0.1)
                 {
@@ -1829,6 +1949,7 @@ fn step_soft_body(
         *vel_i = v;
     }
 
+    state.was_grounded = grounded;
     state.current_volume_ratio =
         (signed_volume(&state.pos, &topology.triangles) / topology.rest_volume).max(0.0);
     Ok(())

@@ -387,3 +387,231 @@ fn wind_vortex_swirls_and_companion_campaign_stages_work() {
     sim.step().expect("check stage goal");
     assert!(sim.stage_won(), "expected placing creature inside goal_bounds to win stage");
 }
+
+#[test]
+fn jump_fires_immediately_on_press_and_supports_variable_height() {
+    let settle_on_floor = || {
+        let mut s = SoftPlaygroundWorld::new();
+        s.place_creature([-2.0, 0.70, 0.0]);
+        for _ in 0..35 {
+            s.step().expect("settle on floor");
+        }
+        s
+    };
+
+    let mut short_hop = settle_on_floor();
+    let mut full_jump = settle_on_floor();
+
+    // Instant launch within 1 frame of pressing jump (while still held!)
+    full_jump.set_input(CreatureInput {
+        jump: true,
+        ..Default::default()
+    });
+    full_jump.step().expect("immediate launch step");
+    assert!(
+        full_jump.com_vel().y > 4.5,
+        "expected immediate upward jump velocity on first press frame, got vy={}",
+        full_jump.com_vel().y
+    );
+
+    // Early release after 2 frames vs holding jump for 45 frames
+    short_hop.set_input(CreatureInput {
+        jump: true,
+        ..Default::default()
+    });
+    for _ in 0..2 {
+        short_hop.step().expect("short hop press");
+    }
+    short_hop.set_input(CreatureInput::default());
+
+    let mut short_apex = f32::MIN;
+    let mut full_apex = f32::MIN;
+    for step in 0..45 {
+        if step > 0 {
+            short_hop.step().expect("short hop flight");
+            full_jump.step().expect("full jump flight");
+        }
+        short_apex = short_apex.max(short_hop.com()[1]);
+        full_apex = full_apex.max(full_jump.com()[1]);
+    }
+    assert!(
+        full_apex > short_apex + 0.35,
+        "expected holding jump ({full_apex}) to reach > 0.35 m higher than early release ({short_apex})"
+    );
+}
+
+#[test]
+fn coyote_time_and_jump_buffer_trigger_clean_jumps() {
+    // 1. Jump buffer: pressing jump slightly before touching down launches cleanly upon landing
+    let mut buffered = SoftPlaygroundWorld::new();
+    buffered.place_creature([-2.0, 0.78, 0.0]);
+    for _ in 0..6 {
+        buffered.step().expect("initial drop");
+    }
+    buffered.set_input(CreatureInput {
+        jump: true,
+        ..Default::default()
+    });
+    let mut max_vy_after_touchdown = f32::MIN;
+    for _ in 0..18 {
+        buffered.step().expect("buffered landing and jump");
+        max_vy_after_touchdown = max_vy_after_touchdown.max(buffered.com_vel().y);
+    }
+    assert!(
+        max_vy_after_touchdown > 4.5,
+        "expected buffered pre-landing press to trigger full upward launch (max_vy={max_vy_after_touchdown})"
+    );
+
+    // 2. Coyote time: rolling briskly off the clean left edge of the main floor (x=-8.0, y_top=0.0)
+    let mut coyote = SoftPlaygroundWorld::new();
+    coyote.place_creature([-7.1, 0.65, 0.0]);
+    coyote.set_input(CreatureInput {
+        move_x: -1.0,
+        ..Default::default()
+    });
+    while coyote.telemetry().contact_count == 0 && coyote.telemetry().steps < 20 {
+        coyote.step().expect("touch down before ledge");
+    }
+    assert!(
+        coyote.telemetry().contact_count > 0,
+        "expected ground contact before walking off ledge"
+    );
+    while coyote.telemetry().contact_count > 0 && coyote.telemetry().steps < 90 {
+        coyote.step().expect("roll off left ledge");
+    }
+    assert_eq!(
+        coyote.telemetry().contact_count,
+        0,
+        "expected creature to become airborne past x=-8.0 ledge (x={})",
+        coyote.com()[0]
+    );
+    // Two frames after leaving ground (within 110 ms coyote window), press jump!
+    for _ in 0..2 {
+        coyote.step().expect("airborne within coyote window");
+    }
+    coyote.set_input(CreatureInput {
+        move_x: -1.0,
+        jump: true,
+        ..Default::default()
+    });
+    coyote.step().expect("coyote jump");
+    assert!(
+        coyote.com_vel().y > 4.5,
+        "expected coyote-time jump to trigger after leaving ledge, got vy={}",
+        coyote.com_vel().y
+    );
+}
+
+#[test]
+fn ground_braking_stops_rolling_and_turnaround_reverses_quickly() {
+    let mut sim = SoftPlaygroundWorld::new();
+    sim.place_creature([-5.8, 0.65, 0.0]);
+    for _ in 0..30 {
+        sim.step().expect("settle");
+    }
+    sim.set_input(CreatureInput {
+        move_x: 1.0,
+        ..Default::default()
+    });
+    for _ in 0..45 {
+        sim.step().expect("accelerate right");
+    }
+    let vx_cruise = sim.com_vel().x;
+    assert!(vx_cruise > 3.5, "expected brisk cruise vx > 3.5, got {vx_cruise}");
+
+    // Braking: releasing movement input stops sliding briskly
+    let mut brake = sim;
+    brake.set_input(CreatureInput::default());
+    for _ in 0..20 {
+        brake.step().expect("brake to stop");
+    }
+    assert!(
+        brake.com_vel().x.abs() < 0.75,
+        "expected ground braking to drop vx below 0.75 within 0.33s, got {}",
+        brake.com_vel().x
+    );
+
+    // Turnaround: reversing direction flips velocity sharply
+    let mut turn = SoftPlaygroundWorld::new();
+    turn.place_creature([-5.8, 0.65, 0.0]);
+    for _ in 0..30 {
+        turn.step().expect("settle");
+    }
+    turn.set_input(CreatureInput {
+        move_x: 1.0,
+        ..Default::default()
+    });
+    for _ in 0..45 {
+        turn.step().expect("build rightward speed");
+    }
+    turn.set_input(CreatureInput {
+        move_x: -1.0,
+        ..Default::default()
+    });
+    for _ in 0..18 {
+        turn.step().expect("turnaround left");
+    }
+    assert!(
+        turn.com_vel().x < -1.5,
+        "expected turnaround boost to reverse vx < -1.5 within 0.30s, got {}",
+        turn.com_vel().x
+    );
+}
+
+#[test]
+fn sticky_wall_jump_launches_away_from_wall_and_water_hop_exits_basin() {
+    // 1. Sticky wall jump from climb wall at x=30.4
+    let mut wall = SoftPlaygroundWorld::new();
+    wall.place_creature([29.35, 2.0, 0.0]);
+    wall.set_input(CreatureInput {
+        move_x: 1.0,
+        move_y: 1.0,
+        sticky: true,
+        ..Default::default()
+    });
+    for _ in 0..120 {
+        wall.step().expect("latch onto climb wall");
+    }
+    assert!(
+        wall.telemetry().bond_count >= 1,
+        "expected active sticky bonds before wall jump"
+    );
+    wall.set_input(CreatureInput {
+        move_x: 1.0,
+        sticky: true,
+        jump: true,
+        ..Default::default()
+    });
+    wall.step().expect("execute sticky wall jump");
+    let v = wall.com_vel();
+    assert!(
+        v.x < -1.5 && v.y > 4.0,
+        "expected sticky wall-jump away from right wall (-x, +y), got {v:?}"
+    );
+    assert_eq!(wall.telemetry().bond_count, 0, "wall jump must release bonds");
+
+    // 2. Water-surface hop in Zone 6b basin
+    let mut water = SoftPlaygroundWorld::new();
+    water.place_creature([53.9, 1.40, 0.0]);
+    water.set_input(CreatureInput {
+        inflate: true,
+        ..Default::default()
+    });
+    for _ in 0..40 {
+        water.step().expect("float near water surface");
+    }
+    water.set_input(CreatureInput {
+        move_x: 1.0,
+        jump: true,
+        ..Default::default()
+    });
+    let mut max_y = f32::MIN;
+    for _ in 0..35 {
+        water.step().expect("water surface leap");
+        max_y = max_y.max(water.com()[1]);
+    }
+    assert!(
+        max_y > 2.25,
+        "expected water-surface leap above rim (y > 2.25), got max_y={max_y}"
+    );
+}

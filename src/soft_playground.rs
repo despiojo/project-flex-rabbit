@@ -78,6 +78,8 @@ pub fn run(campaign: bool) -> Result<(), Box<dyn std::error::Error>> {
         sim,
         campaign,
         input: CreatureInput::default(),
+        soften_held: false,
+        inflate_held: false,
         left: false,
         right: false,
         up: false,
@@ -87,6 +89,7 @@ pub fn run(campaign: bool) -> Result<(), Box<dyn std::error::Error>> {
         camera_view: CameraView::Perspective3D,
         cam_x: com[0],
         cam_y: com[1],
+        cam_lookahead_x: 0.0,
         last: Instant::now(),
         accumulator: 0.0,
         mode,
@@ -629,6 +632,8 @@ struct SoftPlayground {
     sim: SoftPlaygroundWorld,
     campaign: bool,
     input: CreatureInput,
+    soften_held: bool,
+    inflate_held: bool,
     left: bool,
     right: bool,
     up: bool,
@@ -638,6 +643,7 @@ struct SoftPlayground {
     camera_view: CameraView,
     cam_x: f32,
     cam_y: f32,
+    cam_lookahead_x: f32,
     last: Instant,
     accumulator: f64,
     mode: Mode,
@@ -657,7 +663,10 @@ impl SoftPlayground {
         let com = self.sim.com().to_array();
         self.cam_x = com[0];
         self.cam_y = com[1];
+        self.cam_lookahead_x = 0.0;
         self.input = CreatureInput::default();
+        self.soften_held = false;
+        self.inflate_held = false;
         self.left = false;
         self.right = false;
         self.up = false;
@@ -993,12 +1002,32 @@ impl SoftPlayground {
         }
 
         let com = self.sim.com().to_array();
+        let interactive = matches!(self.mode, Mode::Interactive);
+        if interactive && com[1] < -5.5 {
+            if self.campaign {
+                let stage = self.sim.current_stage();
+                self.select_stage(stage);
+            } else if com[0] > 55.0 {
+                self.sim.place_creature([55.6, 2.3, 0.0]);
+                self.reset_camera_and_input();
+            } else {
+                self.sim.reset();
+                self.reset_camera_and_input();
+            }
+        }
+        let com = self.sim.com().to_array();
+        let vel = self.sim.com_vel().to_array();
         if recording && (com[0] - self.cam_x).abs() > 3.0 {
             self.cam_x = com[0];
             self.cam_y = com[1];
+            self.cam_lookahead_x = 0.0;
         } else {
-            self.cam_x += (com[0] - self.cam_x) * 0.14;
-            self.cam_y += (com[1] - self.cam_y) * 0.14;
+            let target_look = (vel[0] * 0.22).clamp(-1.4, 1.4);
+            self.cam_lookahead_x += (target_look - self.cam_lookahead_x) * 0.08;
+            self.cam_x += (com[0] + self.cam_lookahead_x - self.cam_x) * 0.15;
+            let dy = com[1] - self.cam_y;
+            let y_blend = if dy.abs() > 0.45 { 0.14 } else { 0.04 };
+            self.cam_y += dy * y_blend;
         }
 
         let alpha = if self.paused || recording {
@@ -1129,6 +1158,8 @@ impl ApplicationHandler<AppEvent> for SoftPlayground {
                 self.right = false;
                 self.up = false;
                 self.down = false;
+                self.soften_held = false;
+                self.inflate_held = false;
                 self.input = CreatureInput::default();
             }
             WindowEvent::KeyboardInput { event, .. } if !event.repeat && interactive => {
@@ -1144,8 +1175,16 @@ impl ApplicationHandler<AppEvent> for SoftPlayground {
                     ) => self.input.sticky = down,
                     PhysicalKey::Code(
                         KeyCode::KeyC | KeyCode::ControlLeft | KeyCode::ControlRight,
-                    ) => self.input.soften = down,
-                    PhysicalKey::Code(KeyCode::KeyX | KeyCode::KeyF) => self.input.inflate = down,
+                    ) => {
+                        self.soften_held = down;
+                        self.input.soften = down;
+                        self.input.inflate = !down && self.inflate_held;
+                    }
+                    PhysicalKey::Code(KeyCode::KeyX | KeyCode::KeyF) => {
+                        self.inflate_held = down;
+                        self.input.inflate = down;
+                        self.input.soften = !down && self.soften_held;
+                    }
                     PhysicalKey::Code(KeyCode::KeyB) if down => self.show_debug = !self.show_debug,
                     PhysicalKey::Code(KeyCode::KeyQ | KeyCode::KeyV) if down => {
                         self.camera_view = self.camera_view.next();

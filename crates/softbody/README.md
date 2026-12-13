@@ -35,7 +35,7 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground
 |-------|--------|
 | `A` / `D` o `←` / `→` | Rodar (torque superficial) y onda peristáltica inferior |
 | `W` / `S` o `↑` / `↓` | Impulso vertical al trepar con `sticky` activo o nadar |
-| `Espacio` | Mantener para contraer músculos y soltar para saltar (impulso Newton 3ª ley a cajas dinámicas) |
+| `Espacio` | Salto inmediato de altura variable (*coyote* 110 ms, *buffer* 140 ms), salto de pared con supresión adhesiva (160 ms) y salto desde superficie del agua |
 | `E` o `Shift` | Mantener para activar enlaces adhesivos en paredes, techo y péndulo |
 | `C` o `Ctrl` | Ablandar presión (`soften`) para túnel de `0,48 m`, buceo bajo compuerta y deriva en el vórtice |
 | `X` o `F` | Inflar (`inflate`) con mayor presión y masa efectiva para balancín, muro de ladrillos y rasgado del puente |
@@ -47,7 +47,7 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground
 
 ## Resultados medidos y límites
 
-Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 10/10 correctas):
+Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 14/14 correctas):
 
 - **Conservación de volumen y abombamiento 3D**: tras caída libre desde
   `[-2,0, 2,6, 0,0]` durante 300 pasos, `volume_ratio` permanece en `[0,80, 1,20]`
@@ -89,6 +89,10 @@ Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest
   criatura autónoma de 42 nodos (`companion_render_mesh`, renderizado multi-blob)
   se mantiene finita sobre la plataforma generando su malla de `3.840` vértices,
   y entrar en `goal_bounds()` activa `stage_won()`.
+- **Respuesta de control (*gameplay feel*)**: salto inmediato al pulsar con
+  corte al soltar (arco corto vs. sostenido), *coyote time* (110 ms) y *jump
+  buffer* (140 ms), frenado activo en suelo con inversión rápida de marcha,
+  salto lateral desde muro adhesivo y salida por salto sobre el agua en Zona 6b.
 
 **Límites conocidos**:
 
