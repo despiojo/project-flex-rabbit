@@ -374,15 +374,19 @@ fn build_scene_geometry(
         let len = delta.length();
         if len > 0.02 {
             let dir = delta / len;
-            let rot = Quat::from_rotation_arc(Vec3::Y, dir);
-            let r = 0.026 + 0.014 * (1.0 - tendril.tension);
+            let rot = if dir.y < -0.999 {
+                Quat::from_rotation_x(std::f32::consts::PI)
+            } else {
+                Quat::from_rotation_arc(Vec3::Y, dir)
+            };
+            let r = 0.042 + 0.026 * (1.0 - tendril.tension);
             poses.push(BoxPose {
                 position: ((p_node + p_wall) * 0.5).to_array(),
                 rotation: rot.to_array(),
                 half_extents: [r, len * 0.5 + 0.02, r],
-                color: Some([0.14, 0.90, 0.52, 1.0]),
+                color: Some(blob_color),
                 material: SurfaceMaterial::StickyGel,
-                shape: DioramaShape::Cylinder,
+                shape: DioramaShape::HourglassStrand,
                 emissive: 0.70 + 0.75 * tendril.tension,
                 casts_shadow: false,
                 ..Default::default()
@@ -391,7 +395,7 @@ fn build_scene_geometry(
         poses.push(BoxPose {
             position: tendril.wall_pos,
             half_extents: [0.064, 0.064, 0.064],
-            color: Some([0.22, 1.0, 0.64, 1.0]),
+            color: Some(blob_color),
             material: SurfaceMaterial::StickyGel,
             shape: DioramaShape::Sphere,
             emissive: 1.55,
@@ -400,7 +404,7 @@ fn build_scene_geometry(
         });
     }
 
-    // Passive viscous peel filaments & meniscus beads on surface liftoff
+    // Passive viscous peel filaments & meniscus beads on surface liftoff (hourglass liquid bridge)
     for strand in sim.viscous_peel_strands(alpha) {
         let p_surf = Vec3::from_array(strand.surface_pos);
         let p_raw = Vec3::from_array(strand.node_pos);
@@ -408,32 +412,36 @@ fn build_scene_geometry(
         let raw_len = to_surf.length();
         if raw_len > 0.03 {
             let dir = to_surf / raw_len;
-            // Anchor cylinder start slightly inside the jelly skin so filaments melt smoothly from the belly
-            let p_node = p_raw + dir * (flex_softbody::NODE_RADIUS * 0.45).min(raw_len * 0.35);
+            // Anchor bridge slightly inside the jelly skin so hourglass suction cone melts cleanly into belly
+            let p_node = p_raw + dir * (flex_softbody::NODE_RADIUS * 0.35).min(raw_len * 0.30);
             let delta = p_surf - p_node;
             let len = delta.length();
             if len > 0.025 {
-                let rot = Quat::from_rotation_arc(Vec3::Y, dir);
-                let r = 0.008 + 0.015 * (1.0 - strand.tension);
+                let rot = if dir.y < -0.999 {
+                    Quat::from_rotation_x(std::f32::consts::PI)
+                } else {
+                    Quat::from_rotation_arc(Vec3::Y, dir)
+                };
+                let r = 0.036 + 0.032 * (1.0 - strand.tension);
                 let mut color = strand.color;
-                color[3] = 0.84 * (1.0 - 0.35 * strand.tension);
+                color[3] = 0.88 * (1.0 - 0.30 * strand.tension);
                 poses.push(BoxPose {
                     position: ((p_node + p_surf) * 0.5).to_array(),
                     rotation: rot.to_array(),
-                    half_extents: [r, len * 0.5 + 0.006, r],
+                    half_extents: [r, len * 0.5 + 0.008, r],
                     color: Some(color),
                     material: SurfaceMaterial::SlimeDroplet,
-                    shape: DioramaShape::Cylinder,
+                    shape: DioramaShape::HourglassStrand,
                     casts_shadow: false,
                     ..Default::default()
                 });
-                let bead_r = 0.024 * (1.0 - 0.45 * strand.tension);
+                let bead_r = 0.028 * (1.0 - 0.35 * strand.tension);
                 poses.push(BoxPose {
                     position: strand.surface_pos,
                     half_extents: [bead_r, bead_r * 0.55, bead_r],
                     color: Some(color),
                     material: SurfaceMaterial::SlimeDroplet,
-                    shape: DioramaShape::Sphere,
+                    shape: DioramaShape::Teardrop,
                     casts_shadow: false,
                     ..Default::default()
                 });
@@ -441,17 +449,20 @@ fn build_scene_geometry(
         }
     }
 
-    // Ballistic glossy slime droplets on heavy impacts & launches
+    // Ballistic & wall-dripping teardrop mucus globs
     for droplet in sim.slime_droplets(alpha) {
         let vel = Vec3::from_array(droplet.velocity);
         let speed = vel.length();
-        let (rot, stretch_y) = if speed > 0.35 {
-            (
-                Quat::from_rotation_arc(Vec3::Y, vel / speed),
-                (1.0 + speed * 0.14).clamp(1.0, 2.2),
-            )
+        let (rot, stretch_y) = if speed > 0.25 {
+            let v_dir = vel / speed;
+            let q = if v_dir.y < -0.999 {
+                Quat::from_rotation_x(std::f32::consts::PI)
+            } else {
+                Quat::from_rotation_arc(Vec3::Y, v_dir)
+            };
+            (q, (1.15 + speed * 0.14).clamp(1.15, 2.15))
         } else {
-            (Quat::IDENTITY, 1.0)
+            (Quat::IDENTITY, 1.1)
         };
         let mut color = droplet.color;
         color[3] = droplet.alpha;
@@ -459,10 +470,10 @@ fn build_scene_geometry(
         poses.push(BoxPose {
             position: droplet.position,
             rotation: rot.to_array(),
-            half_extents: [r * 0.88, r * stretch_y, r * 0.88],
+            half_extents: [r * 0.92, r * stretch_y, r * 0.92],
             color: Some(color),
             material: SurfaceMaterial::SlimeDroplet,
-            shape: DioramaShape::Sphere,
+            shape: DioramaShape::Teardrop,
             casts_shadow: false,
             ..Default::default()
         });
@@ -950,7 +961,7 @@ impl SoftPlayground {
                 filename: "11_viscous_slime_trail.png",
                 stage: None,
                 start: Some([-2.0, 2.2, 0.0]),
-                steps: 90,
+                steps: 95,
                 input: CreatureInput {
                     move_x: 1.0,
                     ..Default::default()
@@ -958,8 +969,8 @@ impl SoftPlayground {
                 closeup: true,
                 show_muscles: false,
                 show_adhesion: false,
-                eye_offset: [-2.0, 1.35, 4.9],
-                target_offset: [-0.85, -0.22, 0.0],
+                eye_offset: [-1.85, 1.25, 4.5],
+                target_offset: [-0.75, -0.25, 0.0],
             },
         ];
 

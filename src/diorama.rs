@@ -48,6 +48,8 @@ pub enum DioramaShape {
     Sphere,
     Crystal,
     Cylinder,
+    HourglassStrand,
+    Teardrop,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -270,6 +272,159 @@ pub fn cylinder_mesh(slices: u16) -> MeshData {
     for slice in 0..slices {
         indices.extend_from_slice(&[bottom_center, bottom_ring + slice, bottom_ring + slice + 1]);
     }
+
+    MeshData { vertices, indices }
+}
+
+/// Unit-bounded Y-aligned liquid bridge (`[-0.5, 0.5]^3`) with flared suction ends and pinched waist.
+pub fn hourglass_strand_mesh(slices: u16, stacks: u16) -> MeshData {
+    let slices = slices.max(6);
+    let stacks = stacks.max(4);
+    let mut vertices = Vec::with_capacity((slices as usize + 1) * (stacks as usize + 3) + 2);
+    let mut indices = Vec::with_capacity(slices as usize * (stacks as usize + 1) * 6);
+
+    for stack in 0..=stacks {
+        let v = stack as f32 / stacks as f32;
+        let y = 0.5 - v;
+        let t = (2.0 * y).clamp(-1.0, 1.0);
+        let r = 0.13 + 0.37 * t * t * t * t;
+        let dr_dy = 2.96 * t * t * t;
+        for slice in 0..=slices {
+            let u = slice as f32 / slices as f32;
+            let theta = std::f32::consts::TAU * u;
+            let (sin_t, cos_t) = theta.sin_cos();
+            let normal = Vec3::new(cos_t, -dr_dy, sin_t).normalize_or_zero();
+            vertices.push(DioramaVertex {
+                position: [cos_t * r, y, sin_t * r],
+                normal: normal.to_array(),
+                uv: [u, v],
+            });
+        }
+    }
+
+    let stride = slices + 1;
+    for stack in 0..stacks {
+        let row0 = stack * stride;
+        let row1 = row0 + stride;
+        for slice in 0..slices {
+            let a = row0 + slice;
+            let b = row1 + slice;
+            indices.extend_from_slice(&[a, a + 1, b, a + 1, b + 1, b]);
+        }
+    }
+
+    // Top cap (+Y)
+    let top_center = vertices.len() as u16;
+    vertices.push(DioramaVertex {
+        position: [0.0, 0.5, 0.0],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.5, 0.5],
+    });
+    let top_ring = vertices.len() as u16;
+    for slice in 0..=slices {
+        let theta = std::f32::consts::TAU * (slice as f32 / slices as f32);
+        let (sin_t, cos_t) = theta.sin_cos();
+        vertices.push(DioramaVertex {
+            position: [cos_t * 0.5, 0.5, sin_t * 0.5],
+            normal: [0.0, 1.0, 0.0],
+            uv: [cos_t * 0.5 + 0.5, sin_t * 0.5 + 0.5],
+        });
+    }
+    for slice in 0..slices {
+        indices.extend_from_slice(&[top_center, top_ring + slice + 1, top_ring + slice]);
+    }
+
+    // Bottom cap (-Y)
+    let bottom_center = vertices.len() as u16;
+    vertices.push(DioramaVertex {
+        position: [0.0, -0.5, 0.0],
+        normal: [0.0, -1.0, 0.0],
+        uv: [0.5, 0.5],
+    });
+    let bottom_ring = vertices.len() as u16;
+    for slice in 0..=slices {
+        let theta = std::f32::consts::TAU * (slice as f32 / slices as f32);
+        let (sin_t, cos_t) = theta.sin_cos();
+        vertices.push(DioramaVertex {
+            position: [cos_t * 0.5, -0.5, sin_t * 0.5],
+            normal: [0.0, -1.0, 0.0],
+            uv: [cos_t * 0.5 + 0.5, sin_t * 0.5 + 0.5],
+        });
+    }
+    for slice in 0..slices {
+        indices.extend_from_slice(&[bottom_center, bottom_ring + slice, bottom_ring + slice + 1]);
+    }
+
+    MeshData { vertices, indices }
+}
+
+/// Unit-bounded teardrop (`[-0.5, 0.5]^3`) with bulbous +Y head and pinched -Y tail.
+pub fn teardrop_mesh(stacks: u16, slices: u16) -> MeshData {
+    let stacks = stacks.max(6);
+    let slices = slices.max(6);
+    let stride = (slices + 1) as usize;
+    let ring_count = (stacks + 1) as usize;
+    let mut positions = Vec::with_capacity(ring_count * stride);
+    let mut uvs = Vec::with_capacity(ring_count * stride);
+
+    for stack in 0..=stacks {
+        let v = stack as f32 / stacks as f32;
+        let phi = std::f32::consts::PI * v;
+        let (sin_p, cos_p) = phi.sin_cos();
+        let y = 0.5 * cos_p;
+        let u_head = ((1.0 + cos_p) * 0.5).clamp(0.0, 1.0);
+        let r = 0.5 * sin_p * (0.18 + 0.82 * u_head.powf(0.65));
+        for slice in 0..=slices {
+            let u = slice as f32 / slices as f32;
+            let theta = std::f32::consts::TAU * u;
+            let (sin_t, cos_t) = theta.sin_cos();
+            positions.push(Vec3::new(cos_t * r, y, sin_t * r));
+            uvs.push([u, v]);
+        }
+    }
+
+    let mut indices = Vec::with_capacity(stacks as usize * slices as usize * 6);
+    for stack in 0..stacks {
+        let row0 = stack * (slices + 1);
+        let row1 = row0 + (slices + 1);
+        for slice in 0..slices {
+            let a = row0 + slice;
+            let b = row1 + slice;
+            indices.extend_from_slice(&[a, a + 1, b, a + 1, b + 1, b]);
+        }
+    }
+
+    let mut normals = vec![Vec3::ZERO; positions.len()];
+    for tri in indices.as_chunks::<3>().0 {
+        let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let fn_vec = (positions[ib] - positions[ia]).cross(positions[ic] - positions[ia]);
+        normals[ia] += fn_vec;
+        normals[ib] += fn_vec;
+        normals[ic] += fn_vec;
+    }
+    // Weld seam normals across u=0 and u=1 and enforce exact pole normals
+    for stack in 0..=stacks as usize {
+        let first = stack * stride;
+        let last = first + slices as usize;
+        let combined = normals[first] + normals[last];
+        normals[first] = combined;
+        normals[last] = combined;
+    }
+    for s in 0..stride {
+        normals[s] = Vec3::Y;
+        normals[stacks as usize * stride + s] = Vec3::NEG_Y;
+    }
+
+    let vertices = positions
+        .into_iter()
+        .zip(normals)
+        .zip(uvs)
+        .map(|((p, n), uv)| DioramaVertex {
+            position: p.to_array(),
+            normal: n.normalize_or(Vec3::Y).to_array(),
+            uv,
+        })
+        .collect();
 
     MeshData { vertices, indices }
 }
@@ -584,6 +739,8 @@ mod tests {
         assert_valid_mesh(&sphere_mesh(16, 24));
         assert_valid_mesh(&crystal_mesh());
         assert_valid_mesh(&cylinder_mesh(16));
+        assert_valid_mesh(&hourglass_strand_mesh(16, 12));
+        assert_valid_mesh(&teardrop_mesh(14, 16));
     }
 
     #[test]

@@ -1903,7 +1903,7 @@ impl Renderer {
 
             // Stretching viscous peel filaments
             if let Some((start, count)) = diorama_counts.slime_strands {
-                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::Cylinder)];
+                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::HourglassStrand)];
                 pass.set_pipeline(&d.aura_pipeline);
                 pass.set_bind_group(0, frame_bg, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -1914,7 +1914,7 @@ impl Renderer {
 
             // Ballistic slime droplets & peel menisci
             if let Some((start, count)) = diorama_counts.slime_droplets {
-                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::Sphere)];
+                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::Teardrop)];
                 pass.set_pipeline(&d.aura_pipeline);
                 pass.set_bind_group(0, frame_bg, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -2649,7 +2649,7 @@ struct ShapeRange {
 }
 
 struct DioramaCounts {
-    shapes: [ShapeRange; 4],
+    shapes: [ShapeRange; 6],
     slime_trails: Option<(u32, u32)>,
     slime_strands: Option<(u32, u32)>,
     slime_droplets: Option<(u32, u32)>,
@@ -2675,7 +2675,7 @@ struct DioramaTargets {
 
 struct DioramaRenderer {
     msaa_samples: u32,
-    shape_meshes: [ShapeMeshGpu; 4],
+    shape_meshes: [ShapeMeshGpu; 6],
     instances: wgpu::Buffer,
     instance_capacity: usize,
     blob_vertices: wgpu::Buffer,
@@ -2735,6 +2735,8 @@ fn shape_index(shape: crate::diorama::DioramaShape) -> usize {
         crate::diorama::DioramaShape::Sphere => 1,
         crate::diorama::DioramaShape::Crystal => 2,
         crate::diorama::DioramaShape::Cylinder => 3,
+        crate::diorama::DioramaShape::HourglassStrand => 4,
+        crate::diorama::DioramaShape::Teardrop => 5,
     }
 }
 
@@ -2785,6 +2787,8 @@ impl DioramaRenderer {
             upload_shape("diorama sphere", crate::diorama::sphere_mesh(16, 24)),
             upload_shape("diorama crystal", crate::diorama::crystal_mesh()),
             upload_shape("diorama cylinder", crate::diorama::cylinder_mesh(16)),
+            upload_shape("diorama hourglass strand", crate::diorama::hourglass_strand_mesh(16, 12)),
+            upload_shape("diorama teardrop", crate::diorama::teardrop_mesh(14, 16)),
         ];
 
         let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -3695,8 +3699,8 @@ impl DioramaRenderer {
         size: PhysicalSize<u32>,
         focus_x: f32,
     ) -> Result<DioramaCounts, String> {
-        let mut shadow_buckets: [Vec<DioramaInstance>; 4] = Default::default();
-        let mut unlit_buckets: [Vec<DioramaInstance>; 4] = Default::default();
+        let mut shadow_buckets: [Vec<DioramaInstance>; 6] = Default::default();
+        let mut unlit_buckets: [Vec<DioramaInstance>; 6] = Default::default();
         let mut slime_trail_instances = Vec::new();
         let mut slime_strand_instances = Vec::new();
         let mut slime_droplet_instances = Vec::new();
@@ -3740,7 +3744,10 @@ impl DioramaRenderer {
             } else if prop.material == crate::diorama::SurfaceMaterial::SlimeTrail {
                 slime_trail_instances.push(inst);
             } else if prop.material == crate::diorama::SurfaceMaterial::SlimeDroplet {
-                if prop.shape == crate::diorama::DioramaShape::Cylinder {
+                if matches!(
+                    prop.shape,
+                    crate::diorama::DioramaShape::HourglassStrand | crate::diorama::DioramaShape::Cylinder
+                ) {
                     slime_strand_instances.push(inst);
                 } else {
                     slime_droplet_instances.push(inst);
@@ -3753,8 +3760,8 @@ impl DioramaRenderer {
         }
 
         let mut all_instances = Vec::with_capacity(props.len() + 1);
-        let mut shapes = [ShapeRange::default(); 4];
-        for i in 0..4 {
+        let mut shapes = [ShapeRange::default(); 6];
+        for i in 0..6 {
             let start = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
             let shadow_count = u32::try_from(shadow_buckets[i].len()).map_err(|_| "Demasiadas instancias sombra")?;
             all_instances.append(&mut shadow_buckets[i]);

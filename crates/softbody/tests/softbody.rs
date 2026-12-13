@@ -734,3 +734,73 @@ fn slime_decals_move_with_dynamic_seesaw_and_crates() {
         "expected decal on dynamic seesaw to follow plank tilt (dy={pos_delta}, dnx={normal_delta})"
     );
 }
+
+#[test]
+fn viscous_mound_slumps_wide_and_oozes_without_beach_ball_spin() {
+    let mut sim = SoftPlaygroundWorld::new();
+    sim.place_creature([-5.0, 1.2, 0.0]);
+    for _ in 0..60 {
+        sim.step().expect("settle into slumped dome");
+    }
+    let settled = sim.telemetry();
+    assert!(
+        settled.y_half_span < settled.z_half_span * 0.92,
+        "expected resting viscous mound to slump wider than tall (y_half={}, z_half={})",
+        settled.y_half_span,
+        settled.z_half_span
+    );
+
+    sim.set_input(CreatureInput {
+        move_x: 1.0,
+        ..Default::default()
+    });
+    for _ in 0..55 {
+        sim.step().expect("ooze forward along flat floor");
+    }
+    let com = sim.com();
+    assert!(
+        com.x > -3.0 && com.y < 0.85,
+        "expected viscous crawl past x=-3.0 while hugging ground (com={com:?})"
+    );
+}
+
+#[test]
+fn wall_droplets_stick_and_drip_down_vertical_walls() {
+    let mut sim = SoftPlaygroundWorld::new();
+    sim.place_creature([29.2, 1.8, 0.0]);
+    sim.set_input(CreatureInput {
+        move_x: 1.0,
+        jump: true,
+        ..Default::default()
+    });
+    for step in 0..60 {
+        if step == 15 {
+            sim.set_input(CreatureInput {
+                move_x: 1.0,
+                ..Default::default()
+            });
+        }
+        sim.step().expect("slam and drip down vertical wall");
+    }
+
+    let decals = sim.slime_decals(1.0);
+    assert!(
+        decals.iter().all(|d| d.position.iter().all(|v| v.is_finite())),
+        "expected all slime decals to stay finite"
+    );
+    assert!(
+        decals
+            .iter()
+            .any(|d| d.position[0] > 28.8 && d.normal[1].abs() < 0.45),
+        "expected wall-anchored vertical mucus decals on Zone 5 wall, got decals={:?}",
+        decals
+            .iter()
+            .filter(|d| d.position[0] > 28.0)
+            .map(|d| (d.position, d.normal))
+            .collect::<Vec<_>>()
+    );
+
+    sim.reset();
+    assert!(sim.slime_decals(1.0).is_empty());
+    assert!(sim.slime_droplets(1.0).is_empty());
+}

@@ -47,7 +47,7 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground
 
 ## Resultados medidos y límites
 
-Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 16/16 correctas):
+Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 18/18 correctas):
 
 - **Conservación de volumen y abombamiento 3D**: tras caída libre desde
   `[-2,0, 2,6, 0,0]` durante 300 pasos, `volume_ratio` permanece en `[0,80, 1,20]`
@@ -98,6 +98,12 @@ Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest
   `y = 2,4 m`), amortiguación Rayleigh interna de membrana, filamentos pasivos
   de despegue, gotitas balísticas al impactar/saltar y charcos anclados en el
   sistema local de suelo y cuerpos dinámicos (balancín y cajas).
+- **Montículo reptante sin giro de pelota y gotas que escurren por muros**:
+  en modo normal el par rodante se anula (`base_torque = 0,0`), la masa se
+  aplana en cúpula ancha (`y_half_span < z_half_span * 0,92`) y avanza mediante
+  cizalla superior + onda peristáltica (`0,24`), mientras las gotas que chocan
+  contra paredes verticales se adhieren y escurren hacia abajo dejando rastro
+  con mallas 3D `HourglassStrand` y `Teardrop`.
 
 **Límites conocidos**:
 

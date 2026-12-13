@@ -760,48 +760,83 @@ fn fs_diorama_aura(in: DioramaOut) -> @location(0) vec4<f32> {
     }
 
     if mat_id == 18u {
-        // SlimeTrail (18): seamless glossy hydrogel slick & wet Beer-Lambert absorption
+        // SlimeTrail (18): surface-tension viscous mucus glob with wet meniscus & bubbles
         let radial = in.local_pos.xz * 2.0;
         let seed = in.params.x * 13.7;
         let angle = atan2(radial.y, radial.x);
-        let wobble = (fbm2(vec2<f32>(cos(angle) * 1.4 + seed, sin(angle) * 1.4 - seed)) - 0.5) * 0.30
-            + (fbm2(radial * 2.3 + vec2<f32>(seed, -seed * 0.7)) - 0.5) * 0.16;
+        let lobes = 0.14 * cos(angle * 2.0 + seed)
+            + 0.11 * sin(angle * 3.0 - seed * 1.3)
+            + 0.06 * cos(angle * 5.0 + seed * 2.1);
+        let wobble = lobes + (fbm2(radial * 2.4 + vec2<f32>(seed, -seed * 0.7)) - 0.5) * 0.22;
         let dist = length(radial) + wobble;
-        let mask = 1.0 - smoothstep(0.34, 0.95, dist);
-        if mask <= 0.01 {
+        if dist >= 0.99 {
             discard;
         }
-        let bulge_grad = radial * 0.34;
-        let wn = normalize(n + vec3<f32>(-bulge_grad.x, 0.42, -bulge_grad.y));
+        let body_mask = 1.0 - smoothstep(0.82, 0.92, dist);
+        let rim_shadow = smoothstep(0.84, 0.93, dist) * (1.0 - smoothstep(0.93, 0.99, dist));
+
+        // Orthonormal tangent basis around world surface normal (works on floors, ramps, seesaws & vertical walls)
+        let up_ref = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.9);
+        let t1 = normalize(cross(up_ref, n));
+        let t2 = cross(n, t1);
+        let r_dir = radial / max(length(radial), 1e-4);
+        let meniscus = smoothstep(0.35, 0.88, dist) * 1.85;
+        let eps = 0.06;
+        let rc = fbm2(radial * 3.2 + vec2<f32>(seed, seed * 0.4));
+        let ru = fbm2((radial + vec2<f32>(eps, 0.0)) * 3.2 + vec2<f32>(seed, seed * 0.4));
+        let rv = fbm2((radial + vec2<f32>(0.0, eps)) * 3.2 + vec2<f32>(seed, seed * 0.4));
+        let surf_grad = vec2<f32>((rc - ru) / eps, (rc - rv) / eps) * 0.08;
+        let wn = normalize(
+            n - t1 * (r_dir.x * meniscus - surf_grad.x) - t2 * (r_dir.y * meniscus - surf_grad.y),
+        );
+
         let l_sun = normalize(-frame.sun_dir.xyz);
         let h = normalize(v + l_sun);
         let ndv = max(dot(wn, v), 0.01);
         let ndl = max(dot(wn, l_sun), 0.0);
-        let clearcoat = pow(max(dot(wn, h), 0.0), 145.0) * 3.2 + pow(max(dot(wn, h), 0.0), 28.0) * 0.16;
+        let clearcoat = pow(max(dot(wn, h), 0.0), 128.0) * 3.6 + pow(max(dot(wn, h), 0.0), 36.0) * 0.08;
         let fresnel = pow(1.0 - ndv, 3.2);
-        let inner_var = fbm2(radial * 3.1 + vec2<f32>(seed * 0.5, seed));
-        let sigma = max(vec3<f32>(1.0) - in.color.rgb, vec3<f32>(0.08)) * 3.1;
-        let beer = exp(-sigma * (0.45 + (1.0 - clamp(dist, 0.0, 1.0)) * 1.15));
-        let wet_core = in.color.rgb * beer * (0.42 + 0.48 * ndl + 0.14 * inner_var);
-        let rim_glint = in.color.rgb * 0.72 * fresnel * 0.42;
-        let col = wet_core + rim_glint + frame.sun_color.rgb * clearcoat;
-        let alpha = clamp(mask * in.color.a * (0.42 + 0.42 * (1.0 - smoothstep(0.0, 0.88, dist))), 0.0, 0.88);
+
+        // Procedural trapped micro-bubbles suspended inside thicker mucus
+        let bub_uv = radial * 5.2 + vec2<f32>(seed * 0.7, -seed * 0.3);
+        let bub_id = floor(bub_uv);
+        let bub_f = fract(bub_uv) - vec2<f32>(0.5);
+        let bub_seed = hash21(bub_id + vec2<f32>(seed));
+        let bub_d = length(bub_f);
+        let bubble = select(0.0, 1.0 - smoothstep(0.10, 0.26, bub_d), bub_seed > 0.78) * body_mask;
+        let bub_spec = select(0.0, 1.0 - smoothstep(0.02, 0.13, length(bub_f - vec2<f32>(-0.07, 0.07))), bub_seed > 0.78) * body_mask;
+
+        let sigma = max(vec3<f32>(1.0) - in.color.rgb, vec3<f32>(0.08)) * 3.8;
+        let beer = exp(-sigma * (0.75 + (1.0 - clamp(dist, 0.0, 1.0)) * 1.85));
+        let wet_core = in.color.rgb * beer * (0.24 + 0.38 * ndl + 0.14 * rc);
+        let rim_glint = in.color.rgb * 0.90 * fresnel * 0.48;
+        var col = (wet_core + rim_glint) * body_mask
+            + vec3<f32>(0.015, 0.04, 0.02) * rim_shadow * 0.85
+            + frame.sun_color.rgb * (clearcoat * body_mask + bub_spec * 0.95)
+            + in.color.rgb * bubble * 0.18;
+        let alpha = clamp(
+            (body_mask * (0.78 + 0.16 * (1.0 - smoothstep(0.0, 0.85, dist))) + rim_shadow * 0.58) * in.color.a,
+            0.0,
+            0.94,
+        );
         return vec4<f32>(col, alpha);
     }
 
     if mat_id == 19u {
-        // SlimeDroplet (19): wet viscous gel droplet & stretching peel filament
+        // SlimeDroplet (19): glossy liquid teardrop & hourglass mucus bridge
         let l_sun = normalize(-frame.sun_dir.xyz);
         let h = normalize(v + l_sun);
         let ndv = max(dot(n, v), 0.01);
         let ndl = max(dot(n, l_sun), 0.0);
-        let fresnel = pow(1.0 - ndv, 2.6);
-        let clearcoat = pow(max(dot(n, h), 0.0), 120.0) * 2.6;
-        let sigma = max(vec3<f32>(1.0) - in.color.rgb, vec3<f32>(0.08)) * 2.6;
-        let core = in.color.rgb * exp(-sigma * (0.25 + pow(ndv, 1.1))) * (0.55 + 0.45 * ndl);
-        let rim = (in.color.rgb * 1.45 + vec3<f32>(0.12)) * fresnel * 0.75;
+        let fresnel = pow(1.0 - ndv, 2.5);
+        let clearcoat = pow(max(dot(n, h), 0.0), 110.0) * 3.4 + pow(max(dot(n, h), 0.0), 24.0) * 0.22;
+        let shimmer_uv = in.world_pos.xy * 6.0 - vec2<f32>(0.0, time * 0.9);
+        let visc = fbm2(shimmer_uv);
+        let sigma = max(vec3<f32>(1.0) - in.color.rgb, vec3<f32>(0.08)) * 2.8;
+        let core = in.color.rgb * exp(-sigma * (0.28 + pow(ndv, 1.1))) * (0.52 + 0.48 * ndl + 0.14 * visc);
+        let rim = (in.color.rgb * 1.55 + vec3<f32>(0.18)) * fresnel * 0.88;
         let col = core + rim + frame.sun_color.rgb * clearcoat;
-        let alpha = clamp(in.color.a * (0.55 + 0.35 * ndv), 0.0, 0.88);
+        let alpha = clamp(in.color.a * (0.64 + 0.30 * ndv), 0.0, 0.92);
         return vec4<f32>(col, alpha);
     }
 
@@ -859,7 +894,15 @@ fn vs_diorama_jelly(v: BlobVertexInput, inst: InstanceInput) -> JellyOut {
 
 @fragment
 fn fs_diorama_jelly(in: JellyOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.world_normal);
+    let base_n = normalize(in.world_normal);
+    let time = frame.camera_pos.w;
+    let eps = 0.04;
+    let wobble_uv = in.local_pos.xy * 4.8 + vec2<f32>(time * 0.32, -time * 0.24 + in.local_pos.z * 2.1);
+    let wc = fbm2(wobble_uv);
+    let wu = fbm2(wobble_uv + vec2<f32>(eps, 0.0));
+    let wv = fbm2(wobble_uv + vec2<f32>(0.0, eps));
+    let bump = vec3<f32>((wc - wu) / eps, (wc - wv) / eps, 0.0) * 0.045;
+    let n = normalize(base_n + bump);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let l_sun = normalize(-frame.sun_dir.xyz);
     let ndv = max(dot(n, v), 0.001);
@@ -869,33 +912,39 @@ fn fs_diorama_jelly(in: JellyOut) -> @location(0) vec4<f32> {
     let is_liquid = in.params.w > 0.5 && in.params.w < 1.5;
     let is_heavy = in.params.w >= 1.5;
 
-    // Beer-Lambert exponential subsurface gel absorption + per-creature Fresnel rim
+    // Beer-Lambert exponential subsurface gel absorption + suspended mucus micro-bubbles
     let base = in.color.rgb;
-    let caustic_uv = in.local_pos.xy * 4.2 + vec2<f32>(frame.camera_pos.w * 0.45, -frame.camera_pos.w * 0.25);
+    let caustic_uv = in.local_pos.xy * 4.2 + vec2<f32>(time * 0.45, -time * 0.25);
     let inner_caustic = smoothstep(0.42, 0.82, fbm2(caustic_uv));
+    let jb_uv = in.local_pos.xy * 9.5 + vec2<f32>(in.local_pos.z * 3.0, -time * 0.18);
+    let jb_seed = hash21(floor(jb_uv));
+    let jb_dist = length(fract(jb_uv) - vec2<f32>(0.5));
+    let gel_bubble = select(0.0, 1.0 - smoothstep(0.05, 0.22, jb_dist), jb_seed > 0.86);
     let thickness = pow(ndv, 1.15);
-    let sigma = max(vec3<f32>(1.0) - base, vec3<f32>(0.08)) * 3.2;
-    let absorbed_core = base * exp(-sigma * (0.20 + thickness * 1.55));
+    let sigma = max(vec3<f32>(1.0) - base, vec3<f32>(0.08)) * 3.4;
+    let absorbed_core = base * exp(-sigma * (0.34 + thickness * 1.85));
     let n_dot_l = max(dot(n, l_sun), 0.0);
     let wrap_diffuse = clamp((dot(n, l_sun) + 0.55) / 1.55, 0.0, 1.0);
     let back_sss = pow(clamp(dot(v, -normalize(l_sun + n * 0.45)), 0.0, 1.0), 3.0);
 
-    var color = absorbed_core * (frame.hemi_sky.rgb * 0.72 + frame.sun_color.rgb * wrap_diffuse * shadow_vis * 0.36);
-    color += base * (inner_caustic * 0.22 * (1.0 - thickness * 0.4) + back_sss * 0.46);
+    var color = absorbed_core * (frame.hemi_sky.rgb * 0.68 + frame.sun_color.rgb * wrap_diffuse * shadow_vis * 0.34);
+    color += base * (inner_caustic * 0.20 * (1.0 - thickness * 0.4) + back_sss * 0.38)
+        + base * gel_bubble * 0.16;
 
-    // Wet clearcoat specular highlight (crisp primary sun pill + soft secondary highlight)
+    // Wet clearcoat specular highlight attenuated on underside belly so contact stays rich emerald
+    let top_glint_mask = smoothstep(-0.25, 0.35, n.y);
     let h = normalize(v + l_sun);
-    let clearcoat = pow(max(dot(n, h), 0.0), 155.0) * 2.5 + pow(max(dot(n, h), 0.0), 28.0) * 0.20;
+    let clearcoat = (pow(max(dot(n, h), 0.0), 175.0) * 2.2 + pow(max(dot(n, h), 0.0), 32.0) * 0.06) * top_glint_mask;
     color += frame.sun_color.rgb * clearcoat * shadow_vis;
 
     // Fresnel sunlit rim derived from creature tint
-    let normal_rim = clamp(base * 1.65 + vec3<f32>(0.08), vec3<f32>(0.0), vec3<f32>(1.15));
+    let normal_rim = clamp(base * 1.45 + vec3<f32>(0.04), vec3<f32>(0.0), vec3<f32>(1.05));
     let rim_color = select(
         select(normal_rim, vec3<f32>(1.0, 0.72, 0.24), is_heavy),
         vec3<f32>(0.22, 0.86, 1.0),
         is_liquid,
     );
-    color += rim_color * fresnel * (0.68 + 0.45 * n_dot_l);
+    color += rim_color * fresnel * (0.52 + 0.42 * n_dot_l) * (0.45 + 0.55 * top_glint_mask);
 
     if is_liquid {
         // Extra bioluminescent inner radiance + shimmering water caustic for melted cobalt-cyan fluid
