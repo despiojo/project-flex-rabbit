@@ -47,7 +47,7 @@ cargo +1.99.1-x86_64-pc-windows-msvc run --release --locked -- --soft-playground
 
 ## Resultados medidos y límites
 
-Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 14/14 correctas):
+Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest-path crates\softbody\Cargo.toml` — 16/16 correctas):
 
 - **Conservación de volumen y abombamiento 3D**: tras caída libre desde
   `[-2,0, 2,6, 0,0]` durante 300 pasos, `volume_ratio` permanece en `[0,80, 1,20]`
@@ -93,6 +93,11 @@ Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest
   corte al soltar (arco corto vs. sostenido), *coyote time* (110 ms) y *jump
   buffer* (140 ms), frenado activo en suelo con inversión rápida de marcha,
   salto lateral desde muro adhesivo y salida por salto sobre el agua en Zona 6b.
+- **Contacto viscoso y rastro en el entorno**: aterrizaje con absorción de
+  rebote (*splat* con velocidad residual `< 1,35 m/s` tras caída desde
+  `y = 2,4 m`), amortiguación Rayleigh interna de membrana, filamentos pasivos
+  de despegue, gotitas balísticas al impactar/saltar y charcos anclados en el
+  sistema local de suelo y cuerpos dinámicos (balancín y cajas).
 
 **Límites conocidos**:
 

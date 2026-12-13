@@ -336,7 +336,7 @@ fn build_scene_geometry(
     } else if input.inflate {
         ([0.88, 0.36, 0.05, 1.0], false, true)
     } else {
-        ([0.06, 0.58, 0.18, 1.0], false, false)
+        ([0.04, 0.48, 0.14, 1.0], false, false)
     };
     let facing_x = if vel[0].abs() > 0.15 {
         vel[0].signum()
@@ -395,6 +395,97 @@ fn build_scene_geometry(
             material: SurfaceMaterial::StickyGel,
             shape: DioramaShape::Sphere,
             emissive: 1.55,
+            casts_shadow: false,
+            ..Default::default()
+        });
+    }
+
+    // Passive viscous peel filaments & meniscus beads on surface liftoff
+    for strand in sim.viscous_peel_strands(alpha) {
+        let p_surf = Vec3::from_array(strand.surface_pos);
+        let p_raw = Vec3::from_array(strand.node_pos);
+        let to_surf = p_surf - p_raw;
+        let raw_len = to_surf.length();
+        if raw_len > 0.03 {
+            let dir = to_surf / raw_len;
+            // Anchor cylinder start slightly inside the jelly skin so filaments melt smoothly from the belly
+            let p_node = p_raw + dir * (flex_softbody::NODE_RADIUS * 0.45).min(raw_len * 0.35);
+            let delta = p_surf - p_node;
+            let len = delta.length();
+            if len > 0.025 {
+                let rot = Quat::from_rotation_arc(Vec3::Y, dir);
+                let r = 0.008 + 0.015 * (1.0 - strand.tension);
+                let mut color = strand.color;
+                color[3] = 0.84 * (1.0 - 0.35 * strand.tension);
+                poses.push(BoxPose {
+                    position: ((p_node + p_surf) * 0.5).to_array(),
+                    rotation: rot.to_array(),
+                    half_extents: [r, len * 0.5 + 0.006, r],
+                    color: Some(color),
+                    material: SurfaceMaterial::SlimeDroplet,
+                    shape: DioramaShape::Cylinder,
+                    casts_shadow: false,
+                    ..Default::default()
+                });
+                let bead_r = 0.024 * (1.0 - 0.45 * strand.tension);
+                poses.push(BoxPose {
+                    position: strand.surface_pos,
+                    half_extents: [bead_r, bead_r * 0.55, bead_r],
+                    color: Some(color),
+                    material: SurfaceMaterial::SlimeDroplet,
+                    shape: DioramaShape::Sphere,
+                    casts_shadow: false,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    // Ballistic glossy slime droplets on heavy impacts & launches
+    for droplet in sim.slime_droplets(alpha) {
+        let vel = Vec3::from_array(droplet.velocity);
+        let speed = vel.length();
+        let (rot, stretch_y) = if speed > 0.35 {
+            (
+                Quat::from_rotation_arc(Vec3::Y, vel / speed),
+                (1.0 + speed * 0.14).clamp(1.0, 2.2),
+            )
+        } else {
+            (Quat::IDENTITY, 1.0)
+        };
+        let mut color = droplet.color;
+        color[3] = droplet.alpha;
+        let r = droplet.radius;
+        poses.push(BoxPose {
+            position: droplet.position,
+            rotation: rot.to_array(),
+            half_extents: [r * 0.88, r * stretch_y, r * 0.88],
+            color: Some(color),
+            material: SurfaceMaterial::SlimeDroplet,
+            shape: DioramaShape::Sphere,
+            casts_shadow: false,
+            ..Default::default()
+        });
+    }
+
+    // Surface-anchored glossy wet slime trails & impact splat puddles
+    for decal in sim.slime_decals(alpha) {
+        let normal = Vec3::from_array(decal.normal).normalize_or(Vec3::Y);
+        let rot = if normal.y < -0.999 {
+            Quat::from_rotation_x(std::f32::consts::PI)
+        } else {
+            Quat::from_rotation_arc(Vec3::Y, normal)
+        };
+        let mut color = decal.color;
+        color[3] = decal.alpha;
+        poses.push(BoxPose {
+            position: (Vec3::from_array(decal.position) + normal * (decal.thickness * 0.22)).to_array(),
+            rotation: rot.to_array(),
+            half_extents: [decal.radius * decal.stretch_x, decal.thickness, decal.radius],
+            color: Some(color),
+            material: SurfaceMaterial::SlimeTrail,
+            shape: DioramaShape::Sphere,
+            emissive: decal.seed,
             casts_shadow: false,
             ..Default::default()
         });
@@ -854,6 +945,21 @@ impl SoftPlayground {
                 show_adhesion: false,
                 eye_offset: [1.4, 2.1, 11.4],
                 target_offset: [2.2, 0.35, 0.0],
+            },
+            ShotSpec {
+                filename: "11_viscous_slime_trail.png",
+                stage: None,
+                start: Some([-2.0, 2.2, 0.0]),
+                steps: 90,
+                input: CreatureInput {
+                    move_x: 1.0,
+                    ..Default::default()
+                },
+                closeup: true,
+                show_muscles: false,
+                show_adhesion: false,
+                eye_offset: [-2.0, 1.35, 4.9],
+                target_offset: [-0.85, -0.22, 0.0],
             },
         ];
 

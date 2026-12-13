@@ -1879,6 +1879,17 @@ impl Renderer {
                 }
             }
 
+            // Glossy wet slime decals anchored underneath creature on terrain & dynamic bodies
+            if let Some((start, count)) = diorama_counts.slime_trails {
+                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::Sphere)];
+                pass.set_pipeline(&d.aura_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, d.instances.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..mesh.index_count, 0, start..start + count);
+            }
+
             // Glossy translucent jelly player + companion / cohesive metaball liquid
             if !diorama_counts.blobs.is_empty() {
                 pass.set_pipeline(&d.jelly_pipeline);
@@ -1888,6 +1899,28 @@ impl Renderer {
                 for &(first_v, v_count, instance) in &diorama_counts.blobs {
                     pass.draw(first_v..first_v + v_count, instance..instance + 1);
                 }
+            }
+
+            // Stretching viscous peel filaments
+            if let Some((start, count)) = diorama_counts.slime_strands {
+                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::Cylinder)];
+                pass.set_pipeline(&d.aura_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, d.instances.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..mesh.index_count, 0, start..start + count);
+            }
+
+            // Ballistic slime droplets & peel menisci
+            if let Some((start, count)) = diorama_counts.slime_droplets {
+                let mesh = &d.shape_meshes[shape_index(crate::diorama::DioramaShape::Sphere)];
+                pass.set_pipeline(&d.aura_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, d.instances.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+                pass.draw_indexed(0..mesh.index_count, 0, start..start + count);
             }
 
             // Translucent glowing energy auras around ability pickups
@@ -2617,6 +2650,9 @@ struct ShapeRange {
 
 struct DioramaCounts {
     shapes: [ShapeRange; 4],
+    slime_trails: Option<(u32, u32)>,
+    slime_strands: Option<(u32, u32)>,
+    slime_droplets: Option<(u32, u32)>,
     aura_spheres: Option<(u32, u32)>,
     water_boxes: Option<(u32, u32)>,
     blobs: Vec<(u32, u32, u32)>,
@@ -3661,6 +3697,9 @@ impl DioramaRenderer {
     ) -> Result<DioramaCounts, String> {
         let mut shadow_buckets: [Vec<DioramaInstance>; 4] = Default::default();
         let mut unlit_buckets: [Vec<DioramaInstance>; 4] = Default::default();
+        let mut slime_trail_instances = Vec::new();
+        let mut slime_strand_instances = Vec::new();
+        let mut slime_droplet_instances = Vec::new();
         let mut aura_instances = Vec::new();
         let mut water_instances = Vec::new();
         let mut occluders = [[0.0_f32; 4]; 4];
@@ -3698,6 +3737,14 @@ impl DioramaRenderer {
                 aura_instances.push(inst);
             } else if prop.material == crate::diorama::SurfaceMaterial::Water {
                 water_instances.push(inst);
+            } else if prop.material == crate::diorama::SurfaceMaterial::SlimeTrail {
+                slime_trail_instances.push(inst);
+            } else if prop.material == crate::diorama::SurfaceMaterial::SlimeDroplet {
+                if prop.shape == crate::diorama::DioramaShape::Cylinder {
+                    slime_strand_instances.push(inst);
+                } else {
+                    slime_droplet_instances.push(inst);
+                }
             } else if prop.casts_shadow {
                 shadow_buckets[idx].push(inst);
             } else {
@@ -3722,22 +3769,23 @@ impl DioramaRenderer {
                 total_count,
             };
         }
-        let aura_spheres = if !aura_instances.is_empty() {
-            let start = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
-            let count = u32::try_from(aura_instances.len()).map_err(|_| "Demasiadas instancias aura")?;
-            all_instances.append(&mut aura_instances);
-            Some((start, count))
-        } else {
-            None
+        let push_range = |list: &mut Vec<DioramaInstance>,
+                          dst: &mut Vec<DioramaInstance>,
+                          label: &str|
+         -> Result<Option<(u32, u32)>, String> {
+            if list.is_empty() {
+                return Ok(None);
+            }
+            let start = u32::try_from(dst.len()).map_err(|_| "Demasiadas instancias diorama")?;
+            let count = u32::try_from(list.len()).map_err(|_| format!("Demasiadas instancias {label}"))?;
+            dst.append(list);
+            Ok(Some((start, count)))
         };
-        let water_boxes = if !water_instances.is_empty() {
-            let start = u32::try_from(all_instances.len()).map_err(|_| "Demasiadas instancias diorama")?;
-            let count = u32::try_from(water_instances.len()).map_err(|_| "Demasiadas instancias agua")?;
-            all_instances.append(&mut water_instances);
-            Some((start, count))
-        } else {
-            None
-        };
+        let slime_trails = push_range(&mut slime_trail_instances, &mut all_instances, "slime_trails")?;
+        let slime_strands = push_range(&mut slime_strand_instances, &mut all_instances, "slime_strands")?;
+        let slime_droplets = push_range(&mut slime_droplet_instances, &mut all_instances, "slime_droplets")?;
+        let aura_spheres = push_range(&mut aura_instances, &mut all_instances, "aura")?;
+        let water_boxes = push_range(&mut water_instances, &mut all_instances, "agua")?;
 
         let mut blob_draws = Vec::with_capacity(blobs.len());
         if !blobs.is_empty() {
@@ -3837,6 +3885,9 @@ impl DioramaRenderer {
 
         Ok(DioramaCounts {
             shapes,
+            slime_trails,
+            slime_strands,
+            slime_droplets,
             aura_spheres,
             water_boxes,
             blobs: blob_draws,

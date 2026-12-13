@@ -615,3 +615,122 @@ fn sticky_wall_jump_launches_away_from_wall_and_water_hop_exits_basin() {
         "expected water-surface leap above rim (y > 2.25), got max_y={max_y}"
     );
 }
+
+#[test]
+fn viscous_landing_absorbs_bounce_and_leaves_anchored_slime_trail_and_droplets() {
+    let mut sim = SoftPlaygroundWorld::new();
+    sim.place_creature([-2.0, 2.4, 0.0]);
+
+    let mut landed = false;
+    let mut max_rebound_vy = 0.0_f32;
+    let mut max_contacts = 0_usize;
+    let mut max_droplets = 0_usize;
+    let mut max_peel = 0_usize;
+
+    for _ in 0..60 {
+        sim.step().expect("viscous drop");
+        let t = sim.telemetry();
+        if t.contact_count > 0 {
+            landed = true;
+            max_contacts = max_contacts.max(t.contact_count);
+        }
+        if landed {
+            max_rebound_vy = max_rebound_vy.max(sim.com_vel().y);
+        }
+        max_droplets = max_droplets.max(sim.slime_droplets(1.0).len());
+        max_peel = max_peel.max(sim.viscous_peel_strands(1.0).len());
+    }
+
+    assert!(landed, "expected creature to land on floor within 60 steps");
+    assert!(
+        max_rebound_vy < 1.35,
+        "expected viscous landing to absorb beach-ball rebound (max_rebound_vy={max_rebound_vy})"
+    );
+    assert!(
+        max_contacts >= 3,
+        "expected softened/viscous footprint >= 3 contact nodes, got {max_contacts}"
+    );
+    assert!(
+        !sim.slime_decals(1.0).is_empty(),
+        "expected landing splat decal on floor"
+    );
+    assert!(
+        max_droplets >= 2,
+        "expected ballistic gel droplets on impact, got {max_droplets}"
+    );
+
+    sim.set_input(CreatureInput {
+        move_x: 1.0,
+        ..Default::default()
+    });
+    for _ in 0..75 {
+        sim.step().expect("viscous crawl across floor");
+        max_peel = max_peel.max(sim.viscous_peel_strands(1.0).len());
+    }
+    sim.set_input(CreatureInput {
+        move_x: 1.0,
+        jump: true,
+        ..Default::default()
+    });
+    for _ in 0..10 {
+        sim.step().expect("viscous peel on liftoff");
+        max_peel = max_peel.max(sim.viscous_peel_strands(1.0).len());
+    }
+
+    assert!(
+        sim.slime_decals(1.0).len() >= 5,
+        "expected growing slime trail across floor, got {} decals",
+        sim.slime_decals(1.0).len()
+    );
+    assert!(
+        max_peel >= 1,
+        "expected passive viscous peel filaments during crawl/liftoff, got {max_peel}"
+    );
+
+    sim.reset();
+    assert!(sim.slime_decals(1.0).is_empty());
+    assert!(sim.slime_droplets(1.0).is_empty());
+    assert!(sim.viscous_peel_strands(1.0).is_empty());
+}
+
+#[test]
+fn slime_decals_move_with_dynamic_seesaw_and_crates() {
+    let mut sim = SoftPlaygroundWorld::new();
+    sim.place_creature([9.3, 2.2, 0.0]);
+    for _ in 0..45 {
+        sim.step().expect("settle on dynamic seesaw");
+    }
+
+    let initial_decal = sim
+        .slime_decals(1.0)
+        .into_iter()
+        .find(|d| d.position[1] > 0.25 && (8.5..=14.3).contains(&d.position[0]))
+        .expect("expected slime decal anchored onto dynamic seesaw plank");
+    let angle_before = sim.telemetry().seesaw_angle;
+
+    sim.set_input(CreatureInput {
+        move_x: 1.0,
+        inflate: true,
+        ..Default::default()
+    });
+    for _ in 0..240 {
+        sim.step().expect("tilt dynamic seesaw");
+    }
+    let angle_after = sim.telemetry().seesaw_angle;
+    assert!(
+        (angle_after - angle_before).abs() > 0.05,
+        "expected seesaw hinge angle to change (before={angle_before}, after={angle_after})"
+    );
+
+    let updated_decal = sim
+        .slime_decals(1.0)
+        .into_iter()
+        .find(|d| (d.seed - initial_decal.seed).abs() < 1e-6 && (8.0..=15.0).contains(&d.position[0]))
+        .expect("expected anchored seesaw decal to persist across tilt");
+    let pos_delta = (updated_decal.position[1] - initial_decal.position[1]).abs();
+    let normal_delta = (updated_decal.normal[0] - initial_decal.normal[0]).abs();
+    assert!(
+        pos_delta > 0.02 || normal_delta > 0.04,
+        "expected decal on dynamic seesaw to follow plank tilt (dy={pos_delta}, dnx={normal_delta})"
+    );
+}

@@ -105,6 +105,35 @@ pub struct TendrilAnchor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlimeDecal {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub radius: f32,
+    pub stretch_x: f32,
+    pub thickness: f32,
+    pub color: [f32; 4],
+    pub alpha: f32,
+    pub seed: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlimeDroplet {
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub radius: f32,
+    pub color: [f32; 4],
+    pub alpha: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeelStrandVisual {
+    pub node_pos: [f32; 3],
+    pub surface_pos: [f32; 3],
+    pub tension: f32,
+    pub color: [f32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlaygroundBody {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
@@ -206,6 +235,39 @@ struct AdhesionBond {
 }
 
 #[derive(Clone, Copy)]
+struct PeelStrand {
+    collider: ColliderHandle,
+    local_anchor: Vector,
+    color: [f32; 4],
+    age: f32,
+}
+
+#[derive(Clone, Copy)]
+struct StoredSlimeDecal {
+    collider: ColliderHandle,
+    local_pos: Vector,
+    local_normal: Vector,
+    radius: f32,
+    stretch_x: f32,
+    thickness: f32,
+    color: [f32; 4],
+    age: f32,
+    max_age: f32,
+    seed: f32,
+}
+
+#[derive(Clone, Copy)]
+struct StoredSlimeDroplet {
+    pos: Vector,
+    prev_pos: Vector,
+    vel: Vector,
+    radius: f32,
+    color: [f32; 4],
+    age: f32,
+    max_age: f32,
+}
+
+#[derive(Clone, Copy)]
 struct TrackedBody {
     handle: RigidBodyHandle,
     half_extents: [f32; 3],
@@ -231,6 +293,10 @@ struct SoftBodyState {
     prev_step_pos: Vec<Vector>,
     vel: Vec<Vector>,
     bonds: Vec<Option<AdhesionBond>>,
+    peel_strands: Vec<Option<PeelStrand>>,
+    step_contact_samples: Vec<(ColliderHandle, Vector, Vector)>,
+    step_impact_speed: f32,
+    step_jump_launched: bool,
     last_look_x: f32,
     wave_phase: f32,
     jump_charge: f32,
@@ -257,11 +323,16 @@ impl SoftBodyState {
         let prev_step_pos = pos.clone();
         let vel = vec![Vector::ZERO; pos.len()];
         let bonds = vec![None; pos.len()];
+        let peel_strands = vec![None; pos.len()];
         Self {
             pos,
             prev_step_pos,
             vel,
             bonds,
+            peel_strands,
+            step_contact_samples: Vec::new(),
+            step_impact_speed: 0.0,
+            step_jump_launched: false,
             last_look_x: 1.0,
             wave_phase: 0.0,
             jump_charge: 0.0,
@@ -300,6 +371,10 @@ impl SoftBodyState {
         }
         self.vel.fill(Vector::ZERO);
         self.bonds.fill(None);
+        self.peel_strands.fill(None);
+        self.step_contact_samples.clear();
+        self.step_impact_speed = 0.0;
+        self.step_jump_launched = false;
         self.prev_contacts.clear();
         self.prev_ground_contacts = 0;
         self.was_grounded = false;
@@ -354,6 +429,10 @@ pub struct SoftPlaygroundWorld {
 
     // Previous rigid body poses for smooth 60 Hz frame interpolation
     prev_body_poses: Vec<([f32; 3], [f32; 4])>,
+
+    // Surface-anchored viscous slime residue & airborne droplets
+    slime_decals: Vec<StoredSlimeDecal>,
+    slime_droplets: Vec<StoredSlimeDroplet>,
 
     // Runtime & telemetry state
     input: CreatureInput,
@@ -818,6 +897,8 @@ impl SoftPlaygroundWorld {
             player,
             companion,
             prev_body_poses: Vec::new(),
+            slime_decals: Vec::new(),
+            slime_droplets: Vec::new(),
             input: CreatureInput::default(),
             steps: 0,
             last_substep_us: 0.0,
@@ -885,6 +966,12 @@ impl SoftPlaygroundWorld {
         self.companion
             .prev_step_pos
             .copy_from_slice(&self.companion.pos);
+        self.player.step_contact_samples.clear();
+        self.player.step_impact_speed = 0.0;
+        self.player.step_jump_launched = false;
+        self.companion.step_contact_samples.clear();
+        self.companion.step_impact_speed = 0.0;
+        self.companion.step_jump_launched = false;
         self.snapshot_prev_bodies();
 
         for _ in 0..SUBSTEPS {
@@ -898,6 +985,7 @@ impl SoftPlaygroundWorld {
             };
         }
         self.steps += 1;
+        self.update_slime_effects();
         Ok(())
     }
 
@@ -1138,6 +1226,196 @@ impl SoftPlaygroundWorld {
         out
     }
 
+    pub fn viscous_peel_strands(&self, alpha: f32) -> Vec<PeelStrandVisual> {
+        let a = alpha.clamp(0.0, 1.0);
+        let mut out = Vec::new();
+        for state in [&self.player, &self.companion] {
+            for (i, strand) in state.peel_strands.iter().enumerate() {
+                let Some(strand) = strand else {
+                    continue;
+                };
+                let Some((c_pos, c_rot)) = self.collider_interpolated_pose(strand.collider, a) else {
+                    continue;
+                };
+                let p = state.prev_step_pos[i].lerp(state.pos[i], a);
+                let anchor = c_pos + c_rot * strand.local_anchor;
+                let len = p.distance(anchor);
+                if len > NODE_RADIUS + 0.045 {
+                    out.push(PeelStrandVisual {
+                        node_pos: p.to_array(),
+                        surface_pos: anchor.to_array(),
+                        tension: ((len - NODE_RADIUS) / (0.36 - NODE_RADIUS)).clamp(0.0, 1.0),
+                        color: strand.color,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    pub fn slime_decals(&self, alpha: f32) -> Vec<SlimeDecal> {
+        let a = alpha.clamp(0.0, 1.0);
+        let mut out = Vec::with_capacity(self.slime_decals.len());
+        for d in &self.slime_decals {
+            let Some((c_pos, c_rot)) = self.collider_interpolated_pose(d.collider, a) else {
+                continue;
+            };
+            let world_pos = c_pos + c_rot * d.local_pos;
+            let world_normal = (c_rot * d.local_normal).normalize_or(Vector::Y);
+            let remaining = (d.max_age - d.age).max(0.0);
+            let fade = (remaining / 4.0).clamp(0.0, 1.0);
+            out.push(SlimeDecal {
+                position: world_pos.to_array(),
+                normal: world_normal.to_array(),
+                radius: d.radius,
+                stretch_x: d.stretch_x,
+                thickness: d.thickness,
+                color: d.color,
+                alpha: fade * 0.88,
+                seed: d.seed,
+            });
+        }
+        out
+    }
+
+    pub fn slime_droplets(&self, alpha: f32) -> Vec<SlimeDroplet> {
+        let a = alpha.clamp(0.0, 1.0);
+        self.slime_droplets
+            .iter()
+            .map(|d| {
+                let remaining = (d.max_age - d.age).max(0.0);
+                let fade = (remaining / 0.45).clamp(0.0, 1.0);
+                SlimeDroplet {
+                    position: d.prev_pos.lerp(d.pos, a).to_array(),
+                    velocity: d.vel.to_array(),
+                    radius: d.radius,
+                    color: d.color,
+                    alpha: fade * 0.90,
+                }
+            })
+            .collect()
+    }
+
+    fn collider_interpolated_pose(
+        &self,
+        collider: ColliderHandle,
+        alpha: f32,
+    ) -> Option<(Vector, Quat)> {
+        let co = self.world.colliders.get(collider)?;
+        let cur_p = co.position().translation;
+        let cur_r = Quat::from_xyzw(
+            co.position().rotation.x,
+            co.position().rotation.y,
+            co.position().rotation.z,
+            co.position().rotation.w,
+        )
+        .normalize();
+        if alpha >= 1.0 {
+            return Some((cur_p, cur_r));
+        }
+        if let Some(bh) = co.parent()
+            && let Some(idx) = self.tracked_bodies.iter().position(|tb| tb.handle == bh)
+            && let Some(&(p0, r0)) = self.prev_body_poses.get(idx)
+        {
+            let ipos = Vector::from_array(p0).lerp(cur_p, alpha);
+            let irot = Quat::from_array(r0).slerp(cur_r, alpha).normalize();
+            return Some((ipos, irot));
+        }
+        Some((cur_p, cur_r))
+    }
+
+    fn update_slime_effects(&mut self) {
+        for d in &mut self.slime_decals {
+            d.age += STEP_DT;
+        }
+        let world = &self.world;
+        self.slime_decals
+            .retain(|d| d.age < d.max_age && world.colliders.get(d.collider).is_some());
+
+        let player_color = state_slime_color(self.input);
+        emit_slime_from_creature(
+            &self.player,
+            player_color,
+            self.input.soften,
+            self.steps,
+            1,
+            &self.world,
+            &mut self.slime_decals,
+            &mut self.slime_droplets,
+        );
+        let comp_color = [0.92, 0.16, 0.48, 1.0];
+        emit_slime_from_creature(
+            &self.companion,
+            comp_color,
+            false,
+            self.steps,
+            2,
+            &self.world,
+            &mut self.slime_decals,
+            &mut self.slime_droplets,
+        );
+
+        let mut next_droplets = Vec::with_capacity(self.slime_droplets.len());
+        for (d_idx, mut d) in self.slime_droplets.drain(..).enumerate() {
+            d.prev_pos = d.pos;
+            d.vel.y -= 13.5 * STEP_DT;
+            d.vel *= 1.0 - 0.6 * STEP_DT;
+            d.pos += d.vel * STEP_DT;
+            d.age += STEP_DT;
+            if d.age >= d.max_age || d.pos.y < -8.0 {
+                continue;
+            }
+            let mut hit_info: Option<(ColliderHandle, Vector, Vector)> = None;
+            for (ch, co) in self.world.colliders.iter() {
+                if co.is_sensor() {
+                    continue;
+                }
+                let aabb = co.compute_aabb();
+                if d.pos.x < aabb.mins.x - d.radius
+                    || d.pos.x > aabb.maxs.x + d.radius
+                    || d.pos.y < aabb.mins.y - d.radius
+                    || d.pos.y > aabb.maxs.y + d.radius
+                    || d.pos.z < aabb.mins.z - d.radius
+                    || d.pos.z > aabb.maxs.z + d.radius
+                {
+                    continue;
+                }
+                let proj = co.shape().project_point(co.position(), d.pos, false);
+                if proj.is_inside || proj.point.distance(d.pos) <= d.radius {
+                    let n = if proj.is_inside {
+                        (proj.point - d.pos).normalize_or(Vector::Y)
+                    } else {
+                        (d.pos - proj.point).normalize_or(Vector::Y)
+                    };
+                    hit_info = Some((ch, proj.point, n));
+                    break;
+                }
+            }
+            if let Some((ch, pt, n)) = hit_info {
+                push_slime_decal(
+                    &mut self.slime_decals,
+                    &self.world,
+                    ch,
+                    pt,
+                    n,
+                    d.radius * 2.5,
+                    1.08,
+                    0.018,
+                    d.color,
+                    16.0,
+                    hash01(self.steps * 19 + d_idx as u64),
+                    0.14,
+                );
+            } else {
+                next_droplets.push(d);
+            }
+        }
+        self.slime_droplets = next_droplets;
+        while self.slime_droplets.len() > 48 {
+            self.slime_droplets.remove(0);
+        }
+    }
+
     pub fn adhesion_lines(&self, alpha: f32) -> Vec<DebugSegment> {
         let a = alpha.clamp(0.0, 1.0);
         let mut lines = Vec::new();
@@ -1304,8 +1582,24 @@ impl SoftPlaygroundWorld {
         let p_input = self.input;
         let c_input = self.companion_input(sim_time);
 
-        step_soft_body(&mut self.player, &self.topology, &mut self.world, &fields, p_input, 0.0)?;
-        step_soft_body(&mut self.companion, &self.topology, &mut self.world, &fields, c_input, 0.25)?;
+        step_soft_body(
+            &mut self.player,
+            &self.topology,
+            &mut self.world,
+            &fields,
+            p_input,
+            0.0,
+            state_slime_color(p_input),
+        )?;
+        step_soft_body(
+            &mut self.companion,
+            &self.topology,
+            &mut self.world,
+            &fields,
+            c_input,
+            0.25,
+            [0.92, 0.16, 0.48, 1.0],
+        )?;
 
         self.world.step();
         if self.steps >= 4 {
@@ -1412,6 +1706,191 @@ fn vortex_accel_at(pos: Vector, center: Vector, radius: f32, sim_time: f32, gain
     (swirl + updraft) * falloff
 }
 
+fn state_slime_color(input: CreatureInput) -> [f32; 4] {
+    if input.soften {
+        [0.04, 0.44, 0.88, 1.0]
+    } else if input.inflate {
+        [0.88, 0.36, 0.05, 1.0]
+    } else {
+        [0.04, 0.48, 0.14, 1.0]
+    }
+}
+
+fn hash01(seed: u64) -> f32 {
+    let mut x = seed ^ 0x9e37_79b9_7f4a_7c15;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    ((x >> 40) as f32) / 16_777_216.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_slime_decal(
+    decals: &mut Vec<StoredSlimeDecal>,
+    world: &PhysicsWorld,
+    collider: ColliderHandle,
+    world_pos: Vector,
+    world_normal: Vector,
+    radius: f32,
+    stretch_x: f32,
+    thickness: f32,
+    color: [f32; 4],
+    max_age: f32,
+    seed: f32,
+    min_spacing: f32,
+) {
+    let Some(co) = world.colliders.get(collider) else {
+        return;
+    };
+    let local_pos = co.position().inverse_transform_point(world_pos);
+    let rot = Quat::from_xyzw(
+        co.position().rotation.x,
+        co.position().rotation.y,
+        co.position().rotation.z,
+        co.position().rotation.w,
+    )
+    .normalize();
+    let local_normal = (rot.inverse() * world_normal).normalize_or(Vector::Y);
+    if min_spacing > 0.0 {
+        let min_sq = min_spacing * min_spacing;
+        if decals
+            .iter()
+            .any(|d| d.collider == collider && d.local_pos.distance_squared(local_pos) < min_sq)
+        {
+            return;
+        }
+    }
+    decals.push(StoredSlimeDecal {
+        collider,
+        local_pos,
+        local_normal,
+        radius,
+        stretch_x,
+        thickness,
+        color,
+        age: 0.0,
+        max_age,
+        seed,
+    });
+    while decals.len() > 180 {
+        decals.remove(0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_slime_from_creature(
+    state: &SoftBodyState,
+    body_color: [f32; 4],
+    soften: bool,
+    step_idx: u64,
+    tag: u64,
+    world: &PhysicsWorld,
+    decals: &mut Vec<StoredSlimeDecal>,
+    droplets: &mut Vec<StoredSlimeDroplet>,
+) {
+    let com = state.com();
+    let com_vel = state.com_vel();
+    let spawn_droplets = |origin: Vector,
+                          n: Vector,
+                          count: usize,
+                          spread_x: f32,
+                          base_vy: f32,
+                          max_age: f32,
+                          seed_salt: u64,
+                          droplets: &mut Vec<StoredSlimeDroplet>| {
+        for k in 0..count {
+            let s0 = hash01(step_idx * 131 + tag * 17 + seed_salt + k as u64 * 29);
+            let s1 = hash01(step_idx * 257 + tag * 31 + seed_salt + k as u64 * 53);
+            let s2 = hash01(step_idx * 389 + tag * 43 + seed_salt + k as u64 * 71);
+            let vel = Vector::new(
+                (s0 * 2.0 - 1.0) * spread_x + com_vel.x * 0.35,
+                base_vy + s1 * 2.4,
+                (s2 * 2.0 - 1.0) * 1.2,
+            );
+            let pos = origin + n * 0.08;
+            droplets.push(StoredSlimeDroplet {
+                pos,
+                prev_pos: pos,
+                vel,
+                radius: 0.038 + s2 * 0.028,
+                color: body_color,
+                age: 0.0,
+                max_age,
+            });
+        }
+    };
+
+    if !state.step_contact_samples.is_empty() && state.submerged_nodes < 12 {
+        let primary_ch = state.step_contact_samples[0].0;
+        let mut sum_p = Vector::ZERO;
+        let mut sum_n = Vector::ZERO;
+        let mut count = 0_usize;
+        for &(ch, p, n) in &state.step_contact_samples {
+            if ch == primary_ch {
+                sum_p += p;
+                sum_n += n;
+                count += 1;
+            }
+        }
+        let avg_pos = sum_p / count.max(1) as f32;
+        let avg_n = sum_n.normalize_or(Vector::Y);
+
+        if state.step_impact_speed > 1.8 {
+            let splat_r = (0.34 + (state.step_impact_speed - 1.8) * 0.05).clamp(0.36, 0.56);
+            push_slime_decal(
+                decals,
+                world,
+                primary_ch,
+                avg_pos,
+                avg_n,
+                splat_r,
+                1.15,
+                0.018,
+                body_color,
+                26.0,
+                hash01(step_idx * 97 + tag),
+                0.10,
+            );
+            let drop_count = (5 + ((state.step_impact_speed - 1.8) as usize).min(3)).min(8);
+            spawn_droplets(avg_pos, avg_n, drop_count, 2.8, 1.6, 2.2, 11, droplets);
+        } else if state.step_jump_launched {
+            spawn_droplets(avg_pos, avg_n, 4, 2.0, 1.2, 2.0, 23, droplets);
+        }
+
+        let smear_r = if soften { 0.28 } else { 0.22 };
+        let stretch_x = (1.15 + com_vel.x.abs() * 0.08).clamp(1.15, 1.60);
+        push_slime_decal(
+            decals,
+            world,
+            primary_ch,
+            avg_pos,
+            avg_n,
+            smear_r,
+            stretch_x,
+            0.014,
+            body_color,
+            22.0,
+            hash01(step_idx * 61 + tag),
+            0.20,
+        );
+    } else if state.step_jump_launched && state.submerged_nodes < 12 {
+        spawn_droplets(
+            com - Vector::Y * 0.38,
+            Vector::Y,
+            3,
+            1.8,
+            0.8,
+            1.8,
+            37,
+            droplets,
+        );
+    }
+
+    while droplets.len() > 48 {
+        droplets.remove(0);
+    }
+}
+
 fn step_soft_body(
     state: &mut SoftBodyState,
     topology: &SoftBodyTopology,
@@ -1419,6 +1898,7 @@ fn step_soft_body(
     fields: &WorldFields,
     input: CreatureInput,
     z_target: f32,
+    body_color: [f32; 4],
 ) -> Result<(), String> {
     let dt = SUBSTEP_DT;
     let com = state.com();
@@ -1442,8 +1922,9 @@ fn step_soft_body(
     state.spring_snap_timer = (state.spring_snap_timer - dt).max(0.0);
     state.landing_squash_timer = (state.landing_squash_timer - dt).max(0.0);
     if grounded {
-        if !state.was_grounded && com_vel.y < -2.4 {
-            state.landing_squash_timer = 0.10;
+        if !state.was_grounded && com_vel.y < -1.8 {
+            state.landing_squash_timer = 0.24;
+            state.step_impact_speed = state.step_impact_speed.max(-com_vel.y);
         }
         state.coyote_timer = 0.11;
         state.jump_cut_active = false;
@@ -1564,7 +2045,7 @@ fn step_soft_body(
             } else if input.inflate {
                 18.5
             } else {
-                20.5
+                24.5
             };
             if reversing { d * 2.2 } else { d }
         } else {
@@ -1577,7 +2058,7 @@ fn step_soft_body(
             } else if input.soften {
                 12.0
             } else {
-                26.0
+                20.0
             };
             if reversing { t * 1.6 } else { t }
         } else {
@@ -1661,6 +2142,7 @@ fn step_soft_body(
     state.vortex_nodes = vortex_hits;
 
     if let Some(dv) = jump_impulse {
+        state.step_jump_launched = true;
         let total_launch_j = dv * TOTAL_MASS;
         let dyn_hits: Vec<(RigidBodyHandle, Vector)> = state
             .prev_contacts
@@ -1691,7 +2173,7 @@ fn step_soft_body(
         } else if input.inflate {
             (5.5e-5 / (dt * dt), 2.2e-4 / (dt * dt), 8.0e-5 / (dt * dt), 1.0e-5 / (dt * dt), 1.40, 0.92)
         } else {
-            (6.5e-4 / (dt * dt), 4.5e-3 / (dt * dt), 1.2e-3 / (dt * dt), 1.0e-5 / (dt * dt), 1.05, 0.88)
+            (1.35e-3 / (dt * dt), 1.15e-2 / (dt * dt), 2.4e-3 / (dt * dt), 1.4e-5 / (dt * dt), 0.98, 1.12)
         };
     let alpha_stick = 1.4e-4 / (dt * dt);
 
@@ -1714,7 +2196,7 @@ fn step_soft_body(
                 && state.pos[edge.b].y < com.y + 0.08
             {
                 let mx = 0.5 * (state.pos[edge.a].x + state.pos[edge.b].x);
-                rest *= 1.0 + 0.13 * (state.wave_phase - mx * 4.5).sin();
+                rest *= 1.0 + 0.18 * (state.wave_phase - mx * 4.5).sin();
             }
             solve_distance(
                 &mut state.pos,
@@ -1738,7 +2220,7 @@ fn step_soft_body(
         }
 
         let snap_t = state.spring_snap_timer / 0.16;
-        let squash_t = state.landing_squash_timer / 0.10;
+        let squash_t = state.landing_squash_timer / 0.24;
         for (mi, m) in topology.muscles.iter().enumerate() {
             let mut scale = if input.soften {
                 if m.abs_dir_y > 0.35 { 0.26 } else { 1.25 }
@@ -1749,9 +2231,9 @@ fn step_soft_body(
             };
             if squash_t > 0.0 {
                 if m.abs_dir_y > 0.35 {
-                    scale *= 1.0 - 0.18 * squash_t;
+                    scale *= 1.0 - 0.12 * squash_t;
                 } else {
-                    scale *= 1.0 + 0.09 * squash_t;
+                    scale *= 1.0 + 0.08 * squash_t;
                 }
             } else if snap_t > 0.0 {
                 if m.abs_dir_y > 0.35 {
@@ -1893,7 +2375,16 @@ fn step_soft_body(
             if n.y > 0.45 {
                 state.prev_ground_contacts += 1;
             }
+            if state.step_contact_samples.len() < 64 {
+                state.step_contact_samples.push((ch, surface_pt, n));
+            }
             let co = &world.colliders[ch];
+            state.peel_strands[i] = Some(PeelStrand {
+                collider: ch,
+                local_anchor: co.position().inverse_transform_point(surface_pt),
+                color: body_color,
+                age: 0.0,
+            });
             let bh = co.parent();
             let body_vel = bh
                 .and_then(|h| world.bodies.get(h))
@@ -1901,6 +2392,10 @@ fn step_soft_body(
             let dp = state.pos[i] - prev_pos[i];
             let rel_dp = dp - body_vel * dt;
             let dp_n = rel_dp.dot(n);
+            if dp_n > 0.0 && !state.player_jumped_arc && !input.inflate {
+                let splat_damp = if input.soften { 0.88 } else { 0.82 };
+                prev_pos[i] += n * (dp_n * splat_damp);
+            }
             let tangent_dp = rel_dp - n * dp_n;
             let t_len = tangent_dp.length();
             let normal_push = node_contact_dp_n[i].length();
@@ -1941,12 +2436,81 @@ fn step_soft_body(
         }
     }
 
-    for ((vel_i, &p_cur), &p_old) in state.vel.iter_mut().zip(&state.pos).zip(&prev_pos) {
+    for (i, (&p_cur, &p_old)) in state.pos.iter().zip(&prev_pos).enumerate() {
         let mut v = (p_cur - p_old) / dt;
         if v.length() > 28.0 {
             v = v.normalize() * 28.0;
         }
-        *vel_i = v;
+        state.vel[i] = v;
+    }
+
+    // Absorb upward elastic rebound during the viscous landing splat window
+    if state.landing_squash_timer > 0.0 && !state.player_jumped_arc && !input.inflate {
+        let cur_com_vy = state.com_vel().y;
+        if cur_com_vy > 0.0 {
+            let damp = (85.0 * dt).min(0.92);
+            let vy_drop = cur_com_vy * damp;
+            for vel_i in &mut state.vel {
+                if vel_i.y > 0.0 {
+                    vel_i.y = (vel_i.y - vy_drop).max(0.0);
+                }
+            }
+        }
+    }
+
+    // Internal membrane edge Rayleigh damping (kills beach-ball rebound inside hydrogel)
+    let visc_k = if input.soften {
+        0.14
+    } else if input.inflate {
+        0.06
+    } else {
+        0.28
+    };
+    for edge in &topology.edges {
+        let dir = (state.pos[edge.b] - state.pos[edge.a]).normalize_or_zero();
+        let v_along = (state.vel[edge.b] - state.vel[edge.a]).dot(dir);
+        let imp = dir * (v_along * visc_k);
+        state.vel[edge.a] += imp;
+        state.vel[edge.b] -= imp;
+    }
+
+    // Passive viscous peel filaments & micro-suction for detaching rim nodes
+    let max_stretch = if input.soften {
+        0.42
+    } else if input.inflate {
+        0.24
+    } else {
+        0.36
+    };
+    for (i, contact) in node_contact_collider.iter().enumerate() {
+        if contact.is_some() {
+            continue;
+        }
+        let Some(mut strand) = state.peel_strands[i] else {
+            continue;
+        };
+        let Some(co) = world.colliders.get(strand.collider) else {
+            state.peel_strands[i] = None;
+            continue;
+        };
+        let anchor = co.position().transform_point(strand.local_anchor);
+        let delta = anchor - state.pos[i];
+        let dist = delta.length();
+        strand.age += dt;
+        if dist >= max_stretch || strand.age >= 0.35 || dist <= 1e-6 {
+            state.peel_strands[i] = None;
+        } else {
+            if !state.player_jumped_arc
+                && jump_impulse.is_none()
+                && !input.inflate
+                && state.submerged_nodes == 0
+                && dist > NODE_RADIUS * 1.05
+            {
+                let pull = (14.0 * dt * (1.0 - dist / max_stretch)).min(1.6 * dt * 60.0);
+                state.vel[i] += (delta / dist) * pull;
+            }
+            state.peel_strands[i] = Some(strand);
+        }
     }
 
     state.was_grounded = grounded;

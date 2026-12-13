@@ -600,11 +600,11 @@ fn fs_diorama(in: DioramaOut) -> @location(0) vec4<f32> {
     } else if mat_id == 16u {
         // StickyGel (16): translucent bio-adhesive tendril & glowing contact meniscus
         let pulse = 0.85 + 0.15 * sin(time * 7.0 + in.world_pos.y * 9.0);
-        albedo = vec3<f32>(0.08, 0.78, 0.44);
+        albedo = in.color.rgb * 0.78;
         metallic = 0.02;
         roughness = 0.08;
         ao = 1.0;
-        emissive = vec3<f32>(0.16, 0.95, 0.52) * max(in.params.x, 0.5) * pulse;
+        emissive = (in.color.rgb * 0.95 + vec3<f32>(0.06, 0.18, 0.10)) * max(in.params.x, 0.5) * pulse;
     } else if in.color.r > 0.70 {
         // Elastic matte buoy (e.g., RubberBuoy) with object-locked subtle rubber texture
         let grain = fbm2((in.local_pos.xy * extents.xy) * 14.0);
@@ -756,6 +756,52 @@ fn fs_diorama_aura(in: DioramaOut) -> @location(0) vec4<f32> {
             + frame.sun_color.rgb * spec
             + vec3<f32>(0.90, 0.98, 1.0) * foam * 0.75;
         let alpha = clamp(0.24 + depth_t * 0.14 + fresnel * 0.28 + foam * 0.36 + top_face * 0.08, 0.24, 0.72);
+        return vec4<f32>(col, alpha);
+    }
+
+    if mat_id == 18u {
+        // SlimeTrail (18): seamless glossy hydrogel slick & wet Beer-Lambert absorption
+        let radial = in.local_pos.xz * 2.0;
+        let seed = in.params.x * 13.7;
+        let angle = atan2(radial.y, radial.x);
+        let wobble = (fbm2(vec2<f32>(cos(angle) * 1.4 + seed, sin(angle) * 1.4 - seed)) - 0.5) * 0.30
+            + (fbm2(radial * 2.3 + vec2<f32>(seed, -seed * 0.7)) - 0.5) * 0.16;
+        let dist = length(radial) + wobble;
+        let mask = 1.0 - smoothstep(0.34, 0.95, dist);
+        if mask <= 0.01 {
+            discard;
+        }
+        let bulge_grad = radial * 0.34;
+        let wn = normalize(n + vec3<f32>(-bulge_grad.x, 0.42, -bulge_grad.y));
+        let l_sun = normalize(-frame.sun_dir.xyz);
+        let h = normalize(v + l_sun);
+        let ndv = max(dot(wn, v), 0.01);
+        let ndl = max(dot(wn, l_sun), 0.0);
+        let clearcoat = pow(max(dot(wn, h), 0.0), 145.0) * 3.2 + pow(max(dot(wn, h), 0.0), 28.0) * 0.16;
+        let fresnel = pow(1.0 - ndv, 3.2);
+        let inner_var = fbm2(radial * 3.1 + vec2<f32>(seed * 0.5, seed));
+        let sigma = max(vec3<f32>(1.0) - in.color.rgb, vec3<f32>(0.08)) * 3.1;
+        let beer = exp(-sigma * (0.45 + (1.0 - clamp(dist, 0.0, 1.0)) * 1.15));
+        let wet_core = in.color.rgb * beer * (0.42 + 0.48 * ndl + 0.14 * inner_var);
+        let rim_glint = in.color.rgb * 0.72 * fresnel * 0.42;
+        let col = wet_core + rim_glint + frame.sun_color.rgb * clearcoat;
+        let alpha = clamp(mask * in.color.a * (0.42 + 0.42 * (1.0 - smoothstep(0.0, 0.88, dist))), 0.0, 0.88);
+        return vec4<f32>(col, alpha);
+    }
+
+    if mat_id == 19u {
+        // SlimeDroplet (19): wet viscous gel droplet & stretching peel filament
+        let l_sun = normalize(-frame.sun_dir.xyz);
+        let h = normalize(v + l_sun);
+        let ndv = max(dot(n, v), 0.01);
+        let ndl = max(dot(n, l_sun), 0.0);
+        let fresnel = pow(1.0 - ndv, 2.6);
+        let clearcoat = pow(max(dot(n, h), 0.0), 120.0) * 2.6;
+        let sigma = max(vec3<f32>(1.0) - in.color.rgb, vec3<f32>(0.08)) * 2.6;
+        let core = in.color.rgb * exp(-sigma * (0.25 + pow(ndv, 1.1))) * (0.55 + 0.45 * ndl);
+        let rim = (in.color.rgb * 1.45 + vec3<f32>(0.12)) * fresnel * 0.75;
+        let col = core + rim + frame.sun_color.rgb * clearcoat;
+        let alpha = clamp(in.color.a * (0.55 + 0.35 * ndv), 0.0, 0.88);
         return vec4<f32>(col, alpha);
     }
 

@@ -31,6 +31,8 @@ pub enum SurfaceMaterial {
     EyePupil = 15,
     StickyGel = 16,
     Water = 17,
+    SlimeTrail = 18,
+    SlimeDroplet = 19,
 }
 
 impl SurfaceMaterial {
