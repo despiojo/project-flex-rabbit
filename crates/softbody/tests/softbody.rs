@@ -658,6 +658,15 @@ fn viscous_landing_absorbs_bounce_and_leaves_anchored_slime_trail_and_droplets()
         max_droplets >= 2,
         "expected ballistic gel droplets on impact, got {max_droplets}"
     );
+    let player_resting_pins = sim
+        .viscous_peel_strands(1.0)
+        .into_iter()
+        .filter(|s| s.node_pos[0] < 10.0)
+        .count();
+    assert_eq!(
+        player_resting_pins, 0,
+        "expected settled resting blob to have zero under-belly peel pins, got {player_resting_pins}"
+    );
 
     sim.set_input(CreatureInput {
         move_x: 1.0,
@@ -803,4 +812,42 @@ fn wall_droplets_stick_and_drip_down_vertical_walls() {
     sim.reset();
     assert!(sim.slime_decals(1.0).is_empty());
     assert!(sim.slime_droplets(1.0).is_empty());
+
+    // Soften funnel squeeze must emit zero peel spikes, and crate faces must clip decal radii
+    sim.place_creature([16.5, 2.0, 0.0]);
+    sim.set_input(CreatureInput {
+        move_x: 1.0,
+        soften: true,
+        ..Default::default()
+    });
+    for _ in 0..45 {
+        sim.step().expect("soften funnel squeeze");
+        let player_strands = sim
+            .viscous_peel_strands(1.0)
+            .into_iter()
+            .filter(|s| s.node_pos[0] < 25.0)
+            .count();
+        assert_eq!(player_strands, 0, "expected soften mode to suppress peel spikes");
+    }
+
+    sim.reset();
+    sim.place_creature([23.2, 0.85, 0.0]);
+    sim.set_input(CreatureInput {
+        move_x: 1.0,
+        inflate: true,
+        ..Default::default()
+    });
+    for _ in 0..35 {
+        sim.step().expect("inflate smash crates");
+    }
+    for d in sim.slime_decals(1.0) {
+        if d.position[0] > 23.6 && d.position[0] < 27.0 && d.position[1] > 0.12 {
+            assert!(
+                d.radius * d.stretch_x <= 0.42 && d.radius <= 0.42,
+                "expected crate decal extent clipped inside 0.42 m crate half-extent, got r={}, sx={}",
+                d.radius,
+                d.stretch_x
+            );
+        }
+    }
 }

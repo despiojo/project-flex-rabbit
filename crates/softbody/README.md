@@ -104,6 +104,12 @@ Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest
   cizalla superior + onda peristáltica (`0,24`), mientras las gotas que chocan
   contra paredes verticales se adhieren y escurren hacia abajo dejando rastro
   con mallas 3D `HourglassStrand` y `Teardrop`.
+- **Succión asimétrica en suelo, recorte de decales por cara y cero pinchos en túnel**:
+  al contraer la cúpula en el suelo los nodos inferiores se anclan
+  asimétricamente (`0,14 * NODE_INV_MASS`) manteniendo la piel (`NODE_RADIUS * 0,95`)
+  asentada sin hueco de aire; `soften` suprime `peel_strands` para evitar
+  esquirlas en túneles estrechos, y `push_slime_decal` recorta cada mancha a los
+  semiejes de la cara del *collider* en contacto.
 
 **Límites conocidos**:
 

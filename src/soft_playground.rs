@@ -422,9 +422,9 @@ fn build_scene_geometry(
                 } else {
                     Quat::from_rotation_arc(Vec3::Y, dir)
                 };
-                let r = 0.036 + 0.032 * (1.0 - strand.tension);
+                let r = 0.028 + 0.024 * (1.0 - strand.tension);
                 let mut color = strand.color;
-                color[3] = 0.88 * (1.0 - 0.30 * strand.tension);
+                color[3] = 0.84 * (1.0 - 0.30 * strand.tension);
                 poses.push(BoxPose {
                     position: ((p_node + p_surf) * 0.5).to_array(),
                     rotation: rot.to_array(),
@@ -432,16 +432,6 @@ fn build_scene_geometry(
                     color: Some(color),
                     material: SurfaceMaterial::SlimeDroplet,
                     shape: DioramaShape::HourglassStrand,
-                    casts_shadow: false,
-                    ..Default::default()
-                });
-                let bead_r = 0.028 * (1.0 - 0.35 * strand.tension);
-                poses.push(BoxPose {
-                    position: strand.surface_pos,
-                    half_extents: [bead_r, bead_r * 0.55, bead_r],
-                    color: Some(color),
-                    material: SurfaceMaterial::SlimeDroplet,
-                    shape: DioramaShape::Teardrop,
                     casts_shadow: false,
                     ..Default::default()
                 });
@@ -460,9 +450,9 @@ fn build_scene_geometry(
             } else {
                 Quat::from_rotation_arc(Vec3::Y, v_dir)
             };
-            (q, (1.15 + speed * 0.14).clamp(1.15, 2.15))
+            (q, (1.02 + speed * 0.05).clamp(1.02, 1.32))
         } else {
-            (Quat::IDENTITY, 1.1)
+            (Quat::IDENTITY, 1.05)
         };
         let mut color = droplet.color;
         color[3] = droplet.alpha;
@@ -470,7 +460,7 @@ fn build_scene_geometry(
         poses.push(BoxPose {
             position: droplet.position,
             rotation: rot.to_array(),
-            half_extents: [r * 0.92, r * stretch_y, r * 0.92],
+            half_extents: [r * 0.80, r * stretch_y, r * 0.80],
             color: Some(color),
             material: SurfaceMaterial::SlimeDroplet,
             shape: DioramaShape::Teardrop,
