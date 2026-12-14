@@ -517,7 +517,10 @@ fn ground_braking_stops_rolling_and_turnaround_reverses_quickly() {
         sim.step().expect("accelerate right");
     }
     let vx_cruise = sim.com_vel().x;
-    assert!(vx_cruise > 3.5, "expected brisk cruise vx > 3.5, got {vx_cruise}");
+    assert!(
+        vx_cruise > 2.2 && vx_cruise < 4.1,
+        "expected deliberate heavy cruise vx in (2.2, 4.1), got {vx_cruise}"
+    );
 
     // Braking: releasing movement input stops sliding briskly
     let mut brake = sim;
@@ -763,13 +766,30 @@ fn viscous_mound_slumps_wide_and_oozes_without_beach_ball_spin() {
         move_x: 1.0,
         ..Default::default()
     });
-    for _ in 0..55 {
+    let mut prev_vy = sim.com_vel().y;
+    let mut max_vx = 0.0_f32;
+    let mut max_vy_jitter = 0.0_f32;
+    for step in 0..55 {
         sim.step().expect("ooze forward along flat floor");
+        let vel = sim.com_vel();
+        max_vx = max_vx.max(vel.x);
+        if step >= 20 {
+            max_vy_jitter = max_vy_jitter.max((vel.y - prev_vy).abs());
+        }
+        prev_vy = vel.y;
     }
     let com = sim.com();
     assert!(
+        max_vy_jitter < 0.25,
+        "expected jitter-free steady crawl (max |dvy| < 0.25), got {max_vy_jitter} (max_vx={max_vx}, com={com:?})"
+    );
+    assert!(
+        max_vx < 4.2,
+        "expected heavy crawl speed cap < 4.2, got {max_vx} (max_vy_jitter={max_vy_jitter}, com={com:?})"
+    );
+    assert!(
         com.x > -3.0 && com.y < 0.85,
-        "expected viscous crawl past x=-3.0 while hugging ground (com={com:?})"
+        "expected viscous crawl past x=-3.0 while hugging ground (com={com:?}, max_vx={max_vx}, max_vy_jitter={max_vy_jitter})"
     );
 }
 

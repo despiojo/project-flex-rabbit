@@ -98,10 +98,18 @@ Pruebas headless (`cargo +1.99.1-x86_64-pc-windows-msvc test --locked --manifest
   `y = 2,4 m`), amortiguación Rayleigh interna de membrana, filamentos pasivos
   de despegue, gotitas balísticas al impactar/saltar y charcos anclados en el
   sistema local de suelo y cuerpos dinámicos (balancín y cajas).
-- **Montículo reptante sin giro de pelota y gotas que escurren por muros**:
+- **Montículo reptante pesado sin giro de pelota y sin tembleque**:
   en modo normal el par rodante se anula (`base_torque = 0,0`), la masa se
-  aplana en cúpula ancha (`y_half_span < z_half_span * 0,92`) y avanza mediante
-  cizalla superior + onda peristáltica (`0,24`), mientras las gotas que chocan
+  aplana en cúpula ancha (`y_half_span < z_half_span * 0,92`) bajo mayor peso
+  (`grav_scale = 1,14`, `max_vx = 3,9 m/s`, `base_drive = 13,0`, arrastre en
+  suelo `1,5`) y desliza sobre su capa mucosa (`friction_mu = 0,0` al avanzar,
+  `1,15` al frenar) con transición continua de verticalidad muscular, anclaje
+  inferior, faldón, succión de despegue y onda peristáltica suave (`0,035`,
+  frecuencia `4,5`) más amortiguamiento de giro en Z en suelo (`0,35`),
+  verificado en `ground_braking_stops_rolling_and_turnaround_reverses_quickly`
+  (`vx_cruise` en `(2,2, 4,1)`) y
+  `viscous_mound_slumps_wide_and_oozes_without_beach_ball_spin`
+  (`max_vy_jitter < 0,25`, `max_vx < 4,2`), mientras las gotas que chocan
   contra paredes verticales se adhieren y escurren hacia abajo dejando rastro
   con mallas 3D `HourglassStrand` y `Teardrop`.
 - **Succión asimétrica en suelo, recorte de decales por cara y cero pinchos en túnel**:

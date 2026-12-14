@@ -2140,7 +2140,7 @@ fn step_soft_body(
                 Vector::Y
             };
             let dir = (avg_n * 0.22 + Vector::Y * 0.96 + Vector::X * input.move_x * 0.18).normalize();
-            jump_impulse = Some(dir * 8.6 + Vector::Y * cancel_fall);
+            jump_impulse = Some(dir * 9.15 + Vector::Y * cancel_fall);
             state.spring_snap_timer = 0.16;
             state.jump_cut_active = true;
             state.player_jumped_arc = true;
@@ -2164,7 +2164,7 @@ fn step_soft_body(
             }
             let away = wall_n.normalize_or(Vector::Y);
             let dir = (away * 0.62 + Vector::Y * 0.94).normalize();
-            jump_impulse = Some(dir * 8.4 + Vector::Y * cancel_fall);
+            jump_impulse = Some(dir * 8.85 + Vector::Y * cancel_fall);
             state.sticky_suppress_timer = 0.16;
             state.spring_snap_timer = 0.16;
             state.jump_cut_active = true;
@@ -2182,7 +2182,7 @@ fn step_soft_body(
     state.jump_charge = (state.jump_buffer_timer / 0.14).clamp(0.0, 1.0);
 
     if input.move_x.abs() > 0.05 && (in_contact || bonded_count > 0) {
-        state.wave_phase += input.move_x * dt * 15.0;
+        state.wave_phase += input.move_x * dt * 4.5;
     }
 
     // Compute per-node forces & semi-implicit Euler prediction
@@ -2191,7 +2191,7 @@ fn step_soft_body(
     } else if input.soften {
         0.95
     } else {
-        1.0
+        1.14
     };
     if !grounded && bonded_count == 0 && state.submerged_nodes == 0 {
         if state.jump_cut_active && com_vel.y > 0.6 && !input.jump {
@@ -2202,11 +2202,11 @@ fn step_soft_body(
     }
     let z_center_acc = -32.0 * (com.z - z_target) - 6.5 * com_vel.z;
     let max_vx = if input.inflate {
-        6.4
+        6.0
     } else if input.soften {
-        5.6
+        5.2
     } else {
-        7.2
+        3.9
     };
     let (drive_acc_x, torque_gain, auto_brake_acc_x) = if input.move_x.abs() > 0.05 {
         let reversing = com_vel.x * input.move_x < -0.25;
@@ -2214,21 +2214,19 @@ fn step_soft_body(
         let taper = if reversing {
             1.0
         } else {
-            ((max_vx - along) / 2.2).clamp(0.0, 1.0)
+            ((max_vx - along) / 1.8).clamp(0.0, 1.0)
         };
         let base_drive = if in_contact || bonded_count > 0 {
             let d = if input.soften {
-                24.0
-            } else if bonded_count > 0 {
-                19.0
-            } else if input.inflate {
-                18.5
+                20.0
+            } else if bonded_count > 0 || input.inflate {
+                17.5
             } else {
-                28.5
+                13.0
             };
-            if reversing { d * 2.2 } else { d }
+            if reversing { d * 2.4 } else { d }
         } else {
-            let d = 13.5;
+            let d = 11.0;
             if reversing { d * 1.45 } else { d }
         };
         let base_torque = if in_contact {
@@ -2281,7 +2279,7 @@ fn step_soft_body(
         acc += Vector::new(r_xy.y, -r_xy.x, 0.0) * torque_gain;
         let crawl_shear = if input.move_x.abs() > 0.05 && (in_contact || bonded_count > 0) && !input.inflate {
             let h_t = ((p.y - com.y) / REST_RADIUS * 0.5 + 0.5).clamp(0.0, 1.0);
-            0.52 + 0.88 * h_t
+            0.90 + 0.20 * h_t
         } else {
             1.0
         };
@@ -2291,13 +2289,15 @@ fn step_soft_body(
             && !input.inflate
             && !input.soften
             && !state.player_jumped_arc
-            && p.y < com.y - 0.04
         {
-            acc.y -= 7.5;
-            let rad_xz = Vector::new(p.x - com.x, 0.0, p.z - com.z);
-            let r_len = rad_xz.length();
-            if r_len > 1e-4 {
-                acc += (rad_xz / r_len) * 3.8;
+            let skirt_t = ((com.y - p.y) / 0.22).clamp(0.0, 1.0);
+            if skirt_t > 0.0 {
+                acc.y -= 5.8 * skirt_t;
+                let rad_xz = Vector::new(p.x - com.x, 0.0, p.z - com.z);
+                let r_len = rad_xz.length();
+                if r_len > 1e-4 {
+                    acc += (rad_xz / r_len) * (2.8 * skirt_t);
+                }
             }
         }
         if bonded_count > 0 || input.sticky {
@@ -2338,6 +2338,8 @@ fn step_soft_body(
             4.2
         } else if bonded_count > 0 && input.move_x.abs() <= 0.05 && input.move_y.abs() <= 0.05 {
             4.5
+        } else if grounded && !input.inflate && !input.soften && !state.player_jumped_arc {
+            1.5
         } else {
             0.55
         };
@@ -2379,7 +2381,8 @@ fn step_soft_body(
         } else if input.inflate {
             (1.6e-4 / (dt * dt), 1.0e-3 / (dt * dt), 2.2e-4 / (dt * dt), 1.0e-5 / (dt * dt), 1.40, 0.92)
         } else {
-            (1.8e-3 / (dt * dt), 2.8e-2 / (dt * dt), 2.2e-3 / (dt * dt), 1.8e-5 / (dt * dt), 0.96, 1.25)
+            let normal_mu = if input.move_x.abs() > 0.05 { 0.0 } else { 1.15 };
+            (1.8e-3 / (dt * dt), 2.8e-2 / (dt * dt), 2.2e-3 / (dt * dt), 1.8e-5 / (dt * dt), 0.96, normal_mu)
         };
     let alpha_stick = 1.4e-4 / (dt * dt);
 
@@ -2396,13 +2399,13 @@ fn step_soft_body(
     for iter in 0..SOLVER_ITERS {
         for (ei, edge) in topology.edges.iter().enumerate() {
             let mut rest = edge.rest_len;
-            if input.move_x.abs() > 0.1
-                && in_contact
-                && state.pos[edge.a].y < com.y + 0.08
-                && state.pos[edge.b].y < com.y + 0.08
-            {
-                let mx = 0.5 * (state.pos[edge.a].x + state.pos[edge.b].x);
-                rest *= 1.0 + 0.24 * (state.wave_phase - mx * 5.2).sin();
+            if input.move_x.abs() > 0.1 && in_contact {
+                let mid_y = 0.5 * (state.pos[edge.a].y + state.pos[edge.b].y);
+                let w_mask = ((com.y + 0.06 - mid_y) / 0.20).clamp(0.0, 1.0);
+                if w_mask > 0.0 {
+                    let mx = 0.5 * (state.pos[edge.a].x + state.pos[edge.b].x);
+                    rest *= 1.0 + 0.035 * w_mask * (state.wave_phase - mx * 2.6).sin();
+                }
             }
             solve_distance(
                 &mut state.pos,
@@ -2432,45 +2435,39 @@ fn step_soft_body(
             let cur_delta = state.pos[m.a] - state.pos[m.b];
             let cur_len = cur_delta.length().max(1e-4);
             let cur_abs_y = (cur_delta.y / cur_len).abs();
-            let vertical = cur_abs_y > 0.40;
+            let v_t = ((cur_abs_y - 0.25) / 0.45).clamp(0.0, 1.0);
+            let blend = |h: f32, v: f32| h + (v - h) * v_t;
             let mut scale = if input.soften {
-                if m.abs_dir_y > 0.35 || vertical { 0.26 } else { 1.25 }
+                let sv_t = ((m.abs_dir_y.max(cur_abs_y) - 0.25) / 0.40).clamp(0.0, 1.0);
+                1.25 + (0.26 - 1.25) * sv_t
             } else if input.inflate {
                 1.16
             } else if is_slumped_mound {
-                if vertical { 0.64 } else { 1.24 }
-            } else if bonded_count == 0 && ((snap_t > 0.0 && state.spring_snap_timer <= 0.12) || com_vel.y > 1.2) {
-                if vertical { 1.28 } else { 0.86 }
+                blend(1.22, 0.66)
+            } else if bonded_count == 0
+                && ((snap_t > 0.0 && state.spring_snap_timer <= 0.12) || com_vel.y > 1.2)
+            {
+                blend(0.86, 1.28)
             } else if bonded_count == 0 && com_vel.y < -2.2 {
-                if vertical { 1.12 } else { 0.94 }
-            } else if vertical {
-                0.88
+                blend(0.94, 1.12)
             } else {
-                1.06
+                blend(1.06, 0.88)
             };
             if squash_t > 0.0 && !input.inflate {
-                if vertical {
-                    scale *= 1.0 - 0.34 * squash_t;
-                } else {
-                    scale *= 1.0 + 0.22 * squash_t;
-                }
+                scale *= blend(1.0 + 0.22 * squash_t, 1.0 - 0.34 * squash_t);
             } else if snap_t > 0.0 {
-                if vertical {
-                    scale *= 1.0 + 0.22 * snap_t;
-                } else {
-                    scale *= 1.0 - 0.10 * snap_t;
-                }
+                scale *= blend(1.0 - 0.10 * snap_t, 1.0 + 0.22 * snap_t);
             }
-            let inv_a = if is_slumped_mound && !input.soften && !input.inflate && state.pos[m.a].y < com.y - 0.03 {
-                NODE_INV_MASS * 0.14
-            } else {
-                NODE_INV_MASS
+            let anchor_inv = |y: f32| {
+                if is_slumped_mound && !input.soften && !input.inflate {
+                    let a_t = ((com.y - y) / 0.18).clamp(0.0, 1.0);
+                    NODE_INV_MASS * (1.0 - 0.84 * a_t)
+                } else {
+                    NODE_INV_MASS
+                }
             };
-            let inv_b = if is_slumped_mound && !input.soften && !input.inflate && state.pos[m.b].y < com.y - 0.03 {
-                NODE_INV_MASS * 0.14
-            } else {
-                NODE_INV_MASS
-            };
+            let inv_a = anchor_inv(state.pos[m.a].y);
+            let inv_b = anchor_inv(state.pos[m.b].y);
             solve_distance_weighted(
                 &mut state.pos,
                 m.a,
@@ -2690,13 +2687,13 @@ fn step_soft_body(
         }
     }
 
-    // Internal membrane edge Rayleigh damping (kills beach-ball rebound inside hydrogel)
+    // Internal membrane & muscle Rayleigh damping (kills beach-ball rebound & jitter)
     let visc_k = if input.soften {
-        0.14
+        0.10
     } else if input.inflate {
-        0.06
+        0.05
     } else {
-        0.28
+        0.15
     };
     for edge in &topology.edges {
         let dir = (state.pos[edge.b] - state.pos[edge.a]).normalize_or_zero();
@@ -2704,6 +2701,43 @@ fn step_soft_body(
         let imp = dir * (v_along * visc_k);
         state.vel[edge.a] += imp;
         state.vel[edge.b] -= imp;
+    }
+    let muscle_visc_k = if input.soften {
+        0.08
+    } else if input.inflate {
+        0.05
+    } else {
+        0.24
+    };
+    for m in &topology.muscles {
+        let dir = (state.pos[m.b] - state.pos[m.a]).normalize_or_zero();
+        let v_along = (state.vel[m.b] - state.vel[m.a]).dot(dir);
+        let imp = dir * (v_along * muscle_visc_k);
+        state.vel[m.a] += imp;
+        state.vel[m.b] -= imp;
+    }
+    if grounded && !input.inflate && !input.soften && !state.player_jumped_arc {
+        let c = state.com();
+        let cv = state.com_vel();
+        let mut l_z = 0.0_f32;
+        let mut i_z = 0.0_f32;
+        for (&p, &v) in state.pos.iter().zip(&state.vel) {
+            let rx = p.x - c.x;
+            let ry = p.y - c.y;
+            let vx = v.x - cv.x;
+            let vy = v.y - cv.y;
+            l_z += rx * vy - ry * vx;
+            i_z += rx * rx + ry * ry;
+        }
+        if i_z > 1e-4 {
+            let damp_omega = (l_z / i_z) * 0.35;
+            for (p, v) in state.pos.iter().zip(&mut state.vel) {
+                let rx = p.x - c.x;
+                let ry = p.y - c.y;
+                v.x += ry * damp_omega;
+                v.y -= rx * damp_omega;
+            }
+        }
     }
 
     // Passive viscous peel filaments & micro-suction for detaching rim nodes
@@ -2733,10 +2767,18 @@ fn step_soft_body(
                     && jump_impulse.is_none()
                     && !input.inflate
                     && state.submerged_nodes == 0
-                    && dist > NODE_RADIUS * 1.05
                 {
-                    let pull = (14.0 * dt * (1.0 - dist / max_stretch)).min(1.6 * dt * 60.0);
-                    state.vel[i] += (delta / dist) * pull;
+                    let ramp_in = ((dist - NODE_RADIUS * 1.15) / 0.12).clamp(0.0, 1.0);
+                    let ramp_out = (1.0 - dist / max_stretch).clamp(0.0, 1.0);
+                    let suction_gain = if grounded && input.move_x.abs() > 0.05 {
+                        2.8
+                    } else {
+                        6.5
+                    };
+                    let pull = (suction_gain * dt * ramp_in * ramp_out).min(0.45);
+                    if pull > 0.0 {
+                        state.vel[i] += (delta / dist) * pull;
+                    }
                 }
                 state.peel_strands[i] = Some(strand);
             }
